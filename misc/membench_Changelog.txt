@@ -99,3 +99,30 @@ Testgrößen nur unnötig Breite kostete und keine zusätzliche Information
 gegenüber den Zahlenwerten selbst lieferte.
 
 ================================================================================
+
+--------------------------------------------------------------------------------
+v2.4  -  Header-Fix + Peak-Werte nach Cache-Ebene aufgeschlüsselt
+--------------------------------------------------------------------------------
+Bug: Kopfzeile zeigte noch "256 KiB --> 4 GiB", obwohl seit v2.3 bereits
+bei 64 KiB gestartet wird.
+  Fix: Text auf "64 KiB --> 4 GiB" korrigiert.
+
+Verbesserung: Die "Zusammenfassung" zeigte bisher nur einen einzelnen
+globalen Peak-Wert für Sequential bzw. Random - wenig aussagekräftig, da
+z.B. der Peak-Read praktisch immer aus dem L1-Bereich stammt und nichts
+über die tatsächliche RAM-Leistung aussagt.
+  Fix: L1-, L2- und L3-Größe werden zur Laufzeit per sysconf()
+  (_SC_LEVEL1_DCACHE_SIZE etc.) automatisch erkannt und in der
+  System-Kopfzeile angezeigt. Die Zusammenfassung listet nun pro
+  Cache-Ebene (L1 / L2 / L3 / DRAM) den jeweiligen Peak für Seq-Read/
+  Write/Copy sowie Rnd-Read/Write/Copy einzeln auf. Ebenen ohne
+  gemessene Werte (z.B. weil der Puffer kleiner als L3 ist) werden
+  ausgeblendet.
+
+Nachtrag: Auf dem 9800X3D wird L1 per sysconf() mit nur 48 KiB erkannt -
+mit der bisherigen kleinsten Test-Size von 64 KiB lag damit kein einziger
+Messpunkt mehr innerhalb von L1. TEST_SIZES um 16 KiB und 32 KiB nach
+unten erweitert, damit auch bei kleinen L1-Größen mindestens ein bis zwei
+Messpunkte sauber innerhalb der L1-Ebene liegen.
+
+================================================================================

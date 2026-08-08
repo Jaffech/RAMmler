@@ -23,7 +23,7 @@ static double BENCH_SEC = 1.5;
 #define GB              (1024ULL * 1024ULL * 1024ULL)
 
 static const size_t TEST_SIZES[] = {
-    64*KB, 128*KB, 256*KB, 512*KB,
+    16*KB, 32*KB, 64*KB, 128*KB, 256*KB, 512*KB,
     1*MB, 2*MB, 4*MB, 8*MB, 16*MB, 32*MB, 64*MB,
     128*MB, 256*MB, 512*MB,
     1*GB, 2*GB, 4*GB
@@ -65,6 +65,31 @@ typedef struct {
     double rnd_write;
     double rnd_copy;
 } BWRow;
+
+/* ─── Cache-Groessen-Erkennung ──────────────────────────────────────
+ * Nutzt sysconf() (glibc/Linux-Erweiterung), um L1/L2/L3-Groessen
+ * zur Laufzeit zu ermitteln. Fallback auf typische Desktop-Werte,
+ * falls das System nichts liefert (z.B. in manchen Containern). */
+typedef struct { size_t l1, l2, l3; } CacheInfo;
+
+static CacheInfo detect_cache_sizes(void) {
+    CacheInfo c;
+    long v;
+    v = sysconf(_SC_LEVEL1_DCACHE_SIZE); c.l1 = (v > 0) ? (size_t)v : 48*KB;
+    v = sysconf(_SC_LEVEL2_CACHE_SIZE);  c.l2 = (v > 0) ? (size_t)v : 1*MB;
+    v = sysconf(_SC_LEVEL3_CACHE_SIZE);  c.l3 = (v > 0) ? (size_t)v : 32*MB;
+    /* Plausibilitaets-Fallback falls Werte unsinnig/0/absteigend sind */
+    if (c.l2 <= c.l1) c.l2 = c.l1 * 8;
+    if (c.l3 <= c.l2) c.l3 = c.l2 * 16;
+    return c;
+}
+
+static int cache_level_of(size_t sz, const CacheInfo *c) {
+    if (sz <= c->l1) return 0;   /* L1   */
+    if (sz <= c->l2) return 1;   /* L2   */
+    if (sz <= c->l3) return 2;   /* L3   */
+    return 3;                    /* DRAM */
+}
 
 /* ─── Timer ──────────────────────────────────────────────────────── */
 static inline uint64_t ns_now(void) {
@@ -347,16 +372,20 @@ static const char *bw_color(double bw, double max, int ch) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  membench v2.3" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
-        GRAY "  Sequential & Random  |  Read / Write / Copy  |  256 KiB --> 4 GiB\n" RESET);
+        "  membench v2.4" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        GRAY "  Sequential & Random  |  Read / Write / Copy  |  16 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }
 
-static void print_sysinfo(size_t max_mb) {
+static void print_sysinfo(size_t max_mb, const CacheInfo *c) {
     struct utsname u; uname(&u);
+    char l1s[16], l2s[16], l3s[16];
+    fmt_size(l1s, c->l1); fmt_size(l2s, c->l2); fmt_size(l3s, c->l3);
     printf(BOLD WHITE "  System\n" RESET);
     printf(GRAY "  +- " RESET "Kernel      " CYAN "%s %s\n" RESET, u.sysname, u.release);
     printf(GRAY "  +- " RESET "Hostname    " CYAN "%s\n"    RESET, u.nodename);
+    printf(GRAY "  +- " RESET "Cache       " CYAN "L1 %s  |  L2 %s  |  L3 %s\n" RESET,
+           l1s, l2s, l3s);
     printf(GRAY "  `- " RESET "Max. Alloc  " CYAN "%zu MiB\n\n" RESET, max_mb);
 }
 
@@ -474,8 +503,10 @@ int main(int argc, char *argv[]) {
     memset(buf_a, 0xAA, max_size);
     memset(buf_b, 0x55, max_size);
 
+    CacheInfo cache = detect_cache_sizes();
+
     print_header();
-    print_sysinfo(max_mb);
+    print_sysinfo(max_mb, &cache);
 
     int n_valid = 0;
     for (int i = 0; i < N_SIZES; i++)
@@ -516,30 +547,50 @@ int main(int argc, char *argv[]) {
 
     /* Zusammenfassung */
     sep(1, 80);
-    printf(BOLD WHITE "  Zusammenfassung\n" RESET);
+    printf(BOLD WHITE "  Zusammenfassung  " GRAY "(Peak je Cache-Ebene)\n" RESET);
     sep(0, 80);
 
-    double pk_sr=0,pk_sw=0,pk_sc=0,pk_rr=0,pk_rw=0,pk_rc=0;
-    for (int i=0;i<N_SIZES;i++) {
+    /* Peak-Werte pro Cache-Level sammeln: [level][seq_r,seq_w,seq_c,rnd_r,rnd_w,rnd_c] */
+    double pk[4][6] = {{0}};
+    int    have[4]  = {0};
+    for (int i = 0; i < N_SIZES; i++) {
         if (rows[i].seq_read < 0) continue;
-        if (rows[i].seq_read  > pk_sr) pk_sr = rows[i].seq_read;
-        if (rows[i].seq_write > pk_sw) pk_sw = rows[i].seq_write;
-        if (rows[i].seq_copy  > pk_sc) pk_sc = rows[i].seq_copy;
-        if (rows[i].rnd_read  > pk_rr) pk_rr = rows[i].rnd_read;
-        if (rows[i].rnd_write > pk_rw) pk_rw = rows[i].rnd_write;
-        if (rows[i].rnd_copy  > pk_rc) pk_rc = rows[i].rnd_copy;
+        int lvl = cache_level_of(TEST_SIZES[i], &cache);
+        have[lvl] = 1;
+        double v[6] = { rows[i].seq_read, rows[i].seq_write, rows[i].seq_copy,
+                         rows[i].rnd_read, rows[i].rnd_write, rows[i].rnd_copy };
+        for (int j = 0; j < 6; j++)
+            if (v[j] > pk[lvl][j]) pk[lvl][j] = v[j];
     }
 
-    printf("  " GRAY "%-24s" RESET
-           "  " GREEN  "%9.3f GB/s" RESET
-           "  " BLUE   "%9.3f GB/s" RESET
-           "  " MAGENTA"%9.3f GB/s\n" RESET,
-           "Peak Sequential:", pk_sr, pk_sw, pk_sc);
-    printf("  " GRAY "%-24s" RESET
-           "  " CYAN   "%9.3f GB/s" RESET
-           "  " TEAL   "%9.3f GB/s" RESET
-           "  " ORANGE "%9.3f GB/s\n" RESET,
-           "Peak Random:", pk_rr, pk_rw, pk_rc);
+    static const char *lvl_name[4] = { "L1", "L2", "L3", "DRAM" };
+    char range[4][24];
+    { char a[16],b[16],c[16];
+      fmt_size(a, cache.l1); fmt_size(b, cache.l2); fmt_size(c, cache.l3);
+      snprintf(range[0], sizeof range[0], "<= %s", a);
+      snprintf(range[1], sizeof range[1], "<= %s", b);
+      snprintf(range[2], sizeof range[2], "<= %s", c);
+      snprintf(range[3], sizeof range[3], "> %s",  c);
+    }
+
+    printf(GRAY "  %-6s%-12s" RESET
+           BOLD GREEN  "%-11s" RESET BOLD BLUE  "%-11s" RESET BOLD MAGENTA "%-11s" RESET
+           BOLD CYAN   "%-11s" RESET BOLD TEAL   "%-11s" RESET BOLD ORANGE "%-11s\n" RESET,
+           "", "", "SeqRead", "SeqWrite", "SeqCopy", "RndRead", "RndWrite", "RndCopy");
+    sep(0, 80);
+    for (int l = 0; l < 4; l++) {
+        if (!have[l]) continue;
+        printf("  " WHITE "%-6s" RESET GRAY "%-12s" RESET
+               GREEN  "%7.1f    " RESET
+               BLUE   "%7.1f    " RESET
+               MAGENTA"%7.1f    " RESET
+               CYAN   "%7.1f    " RESET
+               TEAL   "%7.1f    " RESET
+               ORANGE "%7.1f\n"  RESET,
+               lvl_name[l], range[l],
+               pk[l][0], pk[l][1], pk[l][2], pk[l][3], pk[l][4], pk[l][5]);
+    }
+    printf(GRAY "  (Werte in GB/s)\n" RESET);
 
     printf("\n" GRAY DIM
            "  Tipp: root + Performance-Governor fuer praezisere Werte\n"

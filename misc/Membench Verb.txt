@@ -1,6 +1,5 @@
 2s verzögerung einbauen bis zum start
 Farben ändern
-Peak gegen L1 (128 KiB, 256 KiB), L2 (2 MiB, 4 MiB), L3 (16 MiB, 32 MiB), RAM (1 GiB, 2 GiB) tauschen
 Seq im Cache zu langsam
 Latenz in Seq und Random
 Tests auf Timings
