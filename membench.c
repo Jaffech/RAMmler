@@ -32,13 +32,11 @@ static const size_t TEST_SIZES[] = {
 static const size_t LAT_SIZES[] = {
     256*KB, 512*KB,
     1*MB, 2*MB, 4*MB, 6*MB, 8*MB, 12*MB, 16*MB,
-    24*MB, 32*MB, 48*MB, 64*MB, 96*MB, 128*MB,
-    192*MB, 256*MB, 384*MB, 512*MB,
-    768*MB, 1*GB, 2*GB, 4*GB
+    24*MB, 32*MB, 48*MB, 64*MB
 };
 #define N_LAT  (int)(sizeof(LAT_SIZES)/sizeof(LAT_SIZES[0]))
 
-/* (Random-Zugriffe nutzen xorshift64-PRNG direkt, keine Tabelle) */
+#define RAND_BLOCK      64
 
 /* ─── ANSI ───────────────────────────────────────────────────────── */
 #define RESET    "\033[0m"
@@ -80,6 +78,26 @@ static void sep(int style, int w) {
     printf(RESET "\n");
 }
 
+/* ─── Zufalls-Index-Tabelle ──────────────────────────────────────── */
+#define RAND_TABLE_MAX  (64*MB)
+static size_t  *g_rand_table   = NULL;
+static size_t   g_rand_table_n = 0;
+
+static void build_rand_table(size_t size) {
+    size_t tsize = size < RAND_TABLE_MAX ? size : RAND_TABLE_MAX;
+    size_t n = tsize / RAND_BLOCK;
+    if (n == g_rand_table_n) return;
+    free(g_rand_table);
+    g_rand_table = (size_t *)malloc(n * sizeof(size_t));
+    if (!g_rand_table) { g_rand_table_n = 0; return; }
+    for (size_t i = 0; i < n; i++) g_rand_table[i] = i * RAND_BLOCK;
+    for (size_t i = n - 1; i > 0; i--) {
+        size_t j = ((size_t)rand() << 15 ^ (size_t)rand()) % (i + 1);
+        size_t tmp = g_rand_table[i]; g_rand_table[i] = g_rand_table[j]; g_rand_table[j] = tmp;
+    }
+    g_rand_table_n = n;
+}
+
 /* ─── Sequential Benchmarks ──────────────────────────────────────── */
 
 static double seq_read_bench(const char *buf, size_t size) {
@@ -113,96 +131,54 @@ static double seq_copy_bench(char *dst, const char *src, size_t size) {
     return (double)total / elapsed / 1e9;
 }
 
-/* ─── Random Benchmarks ──────────────────────────────────────────────
- *
- * Wir benutzen einen xorshift64-PRNG direkt in der Schleife, damit
- * die Zugriffe wirklich gleichmäßig über den gesamten Buffer verteilt
- * werden – egal ob 256 KiB oder 4 GiB.  Eine vorab berechnete
- * Shuffle-Tabelle wäre auf > 96 MiB zu klein oder zu teuer (RAM).
- *
- * Stride-Maske: size muss eine 2er-Potenz sein oder wir nutzen
- * Modulo. Da TEST_SIZES alle 2er-Potenzen sind, nehmen wir & (size-1).
- * Zugriffsgranularität: 64 Byte (eine Cache-Line).
- * ────────────────────────────────────────────────────────────────── */
-
-static inline uint64_t xorshift64(uint64_t *s) {
-    *s ^= *s << 13;
-    *s ^= *s >> 7;
-    *s ^= *s << 17;
-    return *s;
-}
-
-/* Gibt einen Cache-Line-aligned Offset zurück, der im Buffer liegt. */
-static inline size_t rnd_off(uint64_t *rng, size_t mask) {
-    return (size_t)(xorshift64(rng) & mask);
-}
+/* ─── Random Benchmarks ──────────────────────────────────────────── */
 
 static double rnd_read_bench(const char *buf, size_t size) {
-    uint64_t rng = 0xdeadbeefcafe1234ULL ^ (uint64_t)(uintptr_t)buf;
-    size_t mask = (size - 1) & ~(size_t)63;   /* 64-Byte aligned */
+    build_rand_table(size);
+    size_t n = g_rand_table_n; if (!n) return 0.0;
     volatile uint64_t sink = 0; uint64_t iters = 0;
-    uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC * 1e9);
+    uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC*1e9);
     while (ns_now() < deadline) {
-        /* Unroll x8 um Schleifenoverhead zu reduzieren */
-        for (int k = 0; k < 256; k++) {
-            sink ^= *(const volatile uint64_t *)(buf + rnd_off(&rng, mask));
-            sink ^= *(const volatile uint64_t *)(buf + rnd_off(&rng, mask));
-            sink ^= *(const volatile uint64_t *)(buf + rnd_off(&rng, mask));
-            sink ^= *(const volatile uint64_t *)(buf + rnd_off(&rng, mask));
-            sink ^= *(const volatile uint64_t *)(buf + rnd_off(&rng, mask));
-            sink ^= *(const volatile uint64_t *)(buf + rnd_off(&rng, mask));
-            sink ^= *(const volatile uint64_t *)(buf + rnd_off(&rng, mask));
-            sink ^= *(const volatile uint64_t *)(buf + rnd_off(&rng, mask));
+        for (size_t i = 0; i < n; i++) {
+            size_t off = g_rand_table[i] % size;
+            sink ^= *(const volatile uint64_t *)(buf + off);
         }
-        iters += 256 * 8;
+        iters += n;
     }
     uint64_t t1 = ns_now(); (void)sink;
-    return (double)iters * 8 / ((t1 - t0) / 1e9) / 1e9;
+    return (double)iters * RAND_BLOCK / ((t1-t0)/1e9) / 1e9;
 }
 
 static double rnd_write_bench(char *buf, size_t size) {
-    uint64_t rng = 0xcafe0123456789abULL ^ (uint64_t)(uintptr_t)buf;
-    size_t mask = (size - 1) & ~(size_t)63;
+    build_rand_table(size);
+    size_t n = g_rand_table_n; if (!n) return 0.0;
     uint64_t iters = 0;
-    uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC * 1e9);
+    uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC*1e9);
     while (ns_now() < deadline) {
-        for (int k = 0; k < 256; k++) {
-            *(volatile uint64_t *)(buf + rnd_off(&rng, mask)) = rng;
-            *(volatile uint64_t *)(buf + rnd_off(&rng, mask)) = rng;
-            *(volatile uint64_t *)(buf + rnd_off(&rng, mask)) = rng;
-            *(volatile uint64_t *)(buf + rnd_off(&rng, mask)) = rng;
-            *(volatile uint64_t *)(buf + rnd_off(&rng, mask)) = rng;
-            *(volatile uint64_t *)(buf + rnd_off(&rng, mask)) = rng;
-            *(volatile uint64_t *)(buf + rnd_off(&rng, mask)) = rng;
-            *(volatile uint64_t *)(buf + rnd_off(&rng, mask)) = rng;
+        for (size_t i = 0; i < n; i++) {
+            size_t off = g_rand_table[i] % size;
+            *(volatile uint64_t *)(buf + off) = (uint64_t)i;
         }
-        iters += 256 * 8;
+        iters += n;
     }
     uint64_t t1 = ns_now();
-    return (double)iters * 8 / ((t1 - t0) / 1e9) / 1e9;
+    return (double)iters * RAND_BLOCK / ((t1-t0)/1e9) / 1e9;
 }
 
 static double rnd_copy_bench(char *dst, const char *src, size_t size) {
-    uint64_t rng = 0x0f1e2d3c4b5a6978ULL ^ (uint64_t)(uintptr_t)src;
-    size_t mask = (size - 1) & ~(size_t)63;
+    build_rand_table(size);
+    size_t n = g_rand_table_n; if (!n) return 0.0;
     volatile uint64_t sink = 0; uint64_t iters = 0;
-    uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC * 1e9);
+    uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC*1e9);
     while (ns_now() < deadline) {
-        for (int k = 0; k < 256; k++) {
-            size_t o;
-            o = rnd_off(&rng, mask); *(volatile uint64_t *)(dst+o) = *(const volatile uint64_t *)(src+o);
-            o = rnd_off(&rng, mask); *(volatile uint64_t *)(dst+o) = *(const volatile uint64_t *)(src+o);
-            o = rnd_off(&rng, mask); *(volatile uint64_t *)(dst+o) = *(const volatile uint64_t *)(src+o);
-            o = rnd_off(&rng, mask); *(volatile uint64_t *)(dst+o) = *(const volatile uint64_t *)(src+o);
-            o = rnd_off(&rng, mask); *(volatile uint64_t *)(dst+o) = *(const volatile uint64_t *)(src+o);
-            o = rnd_off(&rng, mask); *(volatile uint64_t *)(dst+o) = *(const volatile uint64_t *)(src+o);
-            o = rnd_off(&rng, mask); *(volatile uint64_t *)(dst+o) = *(const volatile uint64_t *)(src+o);
-            o = rnd_off(&rng, mask); *(volatile uint64_t *)(dst+o) = *(const volatile uint64_t *)(src+o);
+        for (size_t i = 0; i < n; i++) {
+            size_t off = g_rand_table[i] % size;
+            *(volatile uint64_t *)(dst+off) = *(const volatile uint64_t *)(src+off);
         }
-        iters += 256 * 8;
+        iters += n;
     }
     uint64_t t1 = ns_now(); (void)sink;
-    return (double)iters * 8 / ((t1 - t0) / 1e9) / 1e9;
+    return (double)iters * RAND_BLOCK / ((t1-t0)/1e9) / 1e9;
 }
 
 /* ─── Latenz (Pointer Chasing) ───────────────────────────────────── */
@@ -263,7 +239,7 @@ static const char *bw_color(double bw, double max, int ch) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  membench v2.1" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  membench v2.0" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  256 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }
@@ -307,31 +283,23 @@ static void print_bw_section(const char *title, BWRow *rows,
     }
 }
 
-static void print_latency(size_t max_alloc_bytes) {
-    /* Labels passend zu LAT_SIZES[] */
+static void print_latency(void) {
     const char *lat_labels[] = {
         "256 KiB","512 KiB",
         "  1 MiB","  2 MiB","  4 MiB","  6 MiB","  8 MiB"," 12 MiB"," 16 MiB",
-        " 24 MiB"," 32 MiB"," 48 MiB"," 64 MiB"," 96 MiB","128 MiB",
-        "192 MiB","256 MiB","384 MiB","512 MiB",
-        "768 MiB","  1 GiB","  2 GiB","  4 GiB"
+        " 24 MiB"," 32 MiB"," 48 MiB"," 64 MiB"
     };
     double lats[N_LAT]; double max_lat = 0;
-    int measured = 0;
     for (int i = 0; i < N_LAT; i++) {
-        lats[i] = -1.0;
-        if (LAT_SIZES[i] > max_alloc_bytes) continue;
         printf(GRAY "  Latenz %-8s...    " RESET "\r", lat_labels[i]);
         fflush(stdout);
         lats[i] = bench_latency(LAT_SIZES[i]);
-        measured++;
         if (lats[i] > max_lat) max_lat = lats[i];
     }
     sep(0, 80);
     printf(BOLD WHITE "  Latenz-Kurve  " GRAY "(Pointer Chasing)\n" RESET);
     sep(0, 80);
     for (int i = 0; i < N_LAT; i++) {
-        if (lats[i] < 0) continue;
         double lat = lats[i];
         const char *color =
             lat <  5  ? GREEN  :
@@ -348,7 +316,6 @@ static void print_latency(size_t max_alloc_bytes) {
            YELLOW " # " RESET "LLC    "
            ORANGE " # " RESET "DRAM   "
            RED    " # " RESET "DRAM far\n");
-    (void)measured;
 }
 
 /* ─── Fortschritt ────────────────────────────────────────────────── */
@@ -398,7 +365,7 @@ int main(int argc, char *argv[]) {
     for (int i = 0; i < N_SIZES; i++)
         if (TEST_SIZES[i] <= max_mb*MB) n_valid++;
 
-    g_total = n_valid * 6 + N_LAT;  /* konservativ, übersprungene Latenzen sind fast nichts */
+    g_total = n_valid * 6 + N_LAT;
     g_done  = 0;
 
     BWRow rows[N_SIZES];
@@ -429,7 +396,7 @@ int main(int argc, char *argv[]) {
 
     print_bw_section("Sequentielle Bandbreite  (full-stream)", rows, gmax_seq, 1);
     print_bw_section("Random-Bandbreite  (64-Byte Cache-Line Zugriffe)", rows, gmax_rnd, 0);
-    print_latency(max_size);
+    print_latency();
 
     /* Zusammenfassung */
     sep(1, 80);
@@ -465,6 +432,6 @@ int main(int argc, char *argv[]) {
            "        ./membench 2048          -- max 2 GiB Buffer\n" RESET);
     sep(1, 80);
 
-    free(buf_a); free(buf_b);
+    free(g_rand_table); free(buf_a); free(buf_b);
     return 0;
 }

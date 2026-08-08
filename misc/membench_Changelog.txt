@@ -22,3 +22,25 @@ Features:
 Jeder Benchmark lief zeitbasiert (BENCH_DURATION_SEC = 2s), d.h. es wurde
 so lange wiederholt gemessen, bis 2 Sekunden Messzeit erreicht waren, und
 daraus direkt eine einzelne Bandbreite berechnet.
+
+--------------------------------------------------------------------------------
+v2.0  -  Aufteilung in Sequential und Random
+--------------------------------------------------------------------------------
+Auf Nutzerwunsch: Trennung der Bandbreitenmessung in zwei komplett getrennte
+Kategorien - Sequential und Random - jeweils mit Read/Write/Copy.
+
+Neue Features:
+  - Sequenzielle Bandbreite: unverändert die alte Read/Write/Copy-Logik aus
+    v1.0, jetzt aber über eine Test-Size-Tabelle von 256 KiB bis 4 GiB (statt
+    nur eine feste Puffergröße)
+  - Random-Bandbreite: neue Read/Write/Copy-Varianten mit zufälligen
+    64-Byte-granularen Zugriffen (Cache-Line-Größe) über dieselbe
+    Test-Size-Tabelle
+  - Random-Adressierung erfolgte über eine vorab geshuffelte Index-Tabelle
+    (Fisher-Yates), ähnlich wie beim Latenz-Test
+  - `-fast`-Flag hinzugefügt für kürzere Messzeit pro Test (0.5s statt 1.5s)
+  - Puffergröße per Kommandozeilenargument einstellbar (Default 4096 MiB)
+
+Root Cause für spätere Bugs (siehe v2.1): die Random-Index-Tabelle wurde mit
+fester Kapazität RAND_TABLE_MAX (64 MB) angelegt, unabhängig von der
+tatsächlichen Test-Size.
