@@ -85,4 +85,17 @@ Bug 2: Random-Bandbreite unplausibel niedrig (~1.7-7 GB/s bei ~70 GB/s
   berechnen + prefetchen, dann alle Loads/Stores), um möglichst viele
   Requests parallel in die Load-Queue zu bekommen.
 
+--------------------------------------------------------------------------------
+v2.3  -  L1-Cache-Abdeckung + Read-Bar entfernt
+--------------------------------------------------------------------------------
+Test-Sizes 64 KiB und 128 KiB zu TEST_SIZES hinzugefügt, damit auch der
+L1-Cache (typischerweise 32-64 KiB pro Kern) in der Bandbreitentabelle
+sichtbar wird - vorher begann die Messung erst bei 256 KiB und damit
+bereits im L2.
+
+Read-Bar-Spalte (Balkendiagramm neben der Read-GB/s-Spalte) aus den
+Sequential- und Random-Tabellen entfernt, da sie bei der Vielzahl an
+Testgrößen nur unnötig Breite kostete und keine zusätzliche Information
+gegenüber den Zahlenwerten selbst lieferte.
+
 ================================================================================

@@ -23,7 +23,7 @@ static double BENCH_SEC = 1.5;
 #define GB              (1024ULL * 1024ULL * 1024ULL)
 
 static const size_t TEST_SIZES[] = {
-    256*KB, 512*KB,
+    64*KB, 128*KB, 256*KB, 512*KB,
     1*MB, 2*MB, 4*MB, 8*MB, 16*MB, 32*MB, 64*MB,
     128*MB, 256*MB, 512*MB,
     1*GB, 2*GB, 4*GB
@@ -347,7 +347,7 @@ static const char *bw_color(double bw, double max, int ch) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  membench v2.2" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  membench v2.3" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  256 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }
@@ -368,8 +368,7 @@ static void print_bw_section(const char *title, BWRow *rows,
     printf(GRAY "  %-9s  " RESET
            BOLD GREEN  "%-13s" RESET
            BOLD BLUE   "%-13s" RESET
-           BOLD MAGENTA"%-13s" RESET
-           GRAY "Read-Bar\n" RESET,
+           BOLD MAGENTA"%-13s" RESET "\n",
            "Size", "Read  GB/s", "Write GB/s", "Copy  GB/s");
     sep(0, 80);
 
@@ -386,9 +385,9 @@ static void print_bw_section(const char *title, BWRow *rows,
         printf("%s%8.3f     " RESET, cr, r);
         printf("%s%8.3f     " RESET, cw, w);
         printf("%s%8.3f     " RESET, cc, c);
-        bar(r, max_bw, 11, cr);
         printf("\n");
     }
+    (void)max_bw;
 }
 
 static void print_latency(size_t max_alloc_bytes) {
