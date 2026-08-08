@@ -1,0 +1,24 @@
+================================================================================
+ membench - Changelog
+================================================================================
+
+--------------------------------------------------------------------------------
+v1.0  -  Initiale Version
+--------------------------------------------------------------------------------
+Erste lauffähige Version des Benchmarks.
+
+Features:
+  - Read-Benchmark: sequenzielles Lesen via 64-Bit-Unrolling (8x pro Iteration)
+  - Write-Benchmark: sequenzielles Schreiben via memset()
+  - Copy-Benchmark: sequenzielles Kopieren via memcpy() (STREAM-artig)
+  - Latenz-Benchmark: Pointer-Chasing über eine zufällig verkettete Liste
+    (Fisher-Yates-Shuffle), um echte DRAM-Zugriffslatenz statt
+    Prefetcher-optimierter Zugriffsmuster zu messen
+  - Fester Puffer von 512 MB (konfigurierbar via Kommandozeilen-Argument)
+  - Terminalausgabe mit ANSI-Farben und Balkendiagrammen (AIDA64-Stil)
+  - Latenz-Kurve über 13 Größen von 256 KB bis 64 MB, um sichtbar zu machen
+    wo L1/L2/L3-Cache aufhört und DRAM beginnt
+
+Jeder Benchmark lief zeitbasiert (BENCH_DURATION_SEC = 2s), d.h. es wurde
+so lange wiederholt gemessen, bis 2 Sekunden Messzeit erreicht waren, und
+daraus direkt eine einzelne Bandbreite berechnet.
