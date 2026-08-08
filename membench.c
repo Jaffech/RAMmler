@@ -13,6 +13,7 @@
 #include <math.h>
 #include <unistd.h>
 #include <sys/utsname.h>
+#include <immintrin.h>
 
 /* ─── Konfiguration ──────────────────────────────────────────────── */
 #define BENCH_SEC_DEFAULT  1.5
@@ -82,126 +83,209 @@ static void sep(int style, int w) {
 
 /* ─── Sequential Benchmarks ──────────────────────────────────────── */
 
+/*
+ * Median über N_RUNS Einzelläufe.  Der erste Lauf dient als Warmup
+ * (Seiten einpagen, TLB füllen) und geht nicht in die Wertung ein.
+ * Bei kleinen Buffern (< 4 MiB) machen wir mehr Wiederholungen damit
+ * die Messung stabil bleibt.
+ */
+/* Anzahl Messläufe abhängig von der Puffergröße:
+ * Klein  → viele Läufe (Cache-Rauschen hoch, einzelner Lauf < 1 ms)
+ * Groß   → wenige Läufe (stabil von Natur aus, ein Lauf dauert lange) */
+static int seq_runs_for(size_t size) {
+    if (size <=   4*MB) return 9;
+    if (size <= 256*MB) return 5;
+    return 3;
+}
+
+static int cmp_double(const void *a, const void *b) {
+    double da = *(const double *)a, db = *(const double *)b;
+    return (da > db) - (da < db);
+}
+
 static double seq_read_bench(const char *buf, size_t size) {
-    uint64_t total = 0; double elapsed = 0.0; volatile uint64_t sink = 0;
-    while (elapsed < BENCH_SEC) {
+    int runs = seq_runs_for(size);
+    double *samples = (double *)alloca(runs * sizeof(double));
+    volatile uint64_t sink = 0;
+    /* Warmup */
+    { const uint64_t *p = (const uint64_t *)buf; uint64_t acc = 0;
+      size_t n = size/8;
+      for (size_t i = 0; i < n; i+=8)
+          acc ^= p[i]^p[i+1]^p[i+2]^p[i+3]^p[i+4]^p[i+5]^p[i+6]^p[i+7];
+      sink ^= acc; }
+    for (int r = 0; r < runs; r++) {
         uint64_t t0 = ns_now();
         const uint64_t *p = (const uint64_t *)buf; uint64_t acc = 0;
-        size_t n = size / sizeof(uint64_t);
-        for (size_t i = 0; i < n; i += 8)
+        size_t n = size/8;
+        for (size_t i = 0; i < n; i+=8)
             acc ^= p[i]^p[i+1]^p[i+2]^p[i+3]^p[i+4]^p[i+5]^p[i+6]^p[i+7];
-        sink ^= acc; elapsed += (ns_now()-t0)/1e9; total += size;
+        uint64_t t1 = ns_now();
+        sink ^= acc;
+        samples[r] = (double)size / ((t1-t0)/1e9) / 1e9;
     }
-    (void)sink; return (double)total / elapsed / 1e9;
+    (void)sink;
+    qsort(samples, runs, sizeof(double), cmp_double);
+    return samples[runs/2];
 }
 
 static double seq_write_bench(char *buf, size_t size) {
-    uint64_t total = 0; double elapsed = 0.0;
-    while (elapsed < BENCH_SEC) {
-        uint64_t t0 = ns_now(); memset(buf, 0xAB, size);
-        elapsed += (ns_now()-t0)/1e9; total += size;
+    int runs = seq_runs_for(size);
+    double *samples = (double *)alloca(runs * sizeof(double));
+    memset(buf, 0xAB, size);
+    for (int r = 0; r < runs; r++) {
+        uint64_t t0 = ns_now(); memset(buf, 0xAB, size); uint64_t t1 = ns_now();
+        samples[r] = (double)size / ((t1-t0)/1e9) / 1e9;
     }
-    return (double)total / elapsed / 1e9;
+    qsort(samples, runs, sizeof(double), cmp_double);
+    return samples[runs/2];
 }
 
 static double seq_copy_bench(char *dst, const char *src, size_t size) {
-    uint64_t total = 0; double elapsed = 0.0;
-    while (elapsed < BENCH_SEC) {
-        uint64_t t0 = ns_now(); memcpy(dst, src, size);
-        elapsed += (ns_now()-t0)/1e9; total += size;
+    int runs = seq_runs_for(size);
+    double *samples = (double *)alloca(runs * sizeof(double));
+    memcpy(dst, src, size);
+    for (int r = 0; r < runs; r++) {
+        uint64_t t0 = ns_now(); memcpy(dst, src, size); uint64_t t1 = ns_now();
+        samples[r] = (double)size / ((t1-t0)/1e9) / 1e9;
     }
-    return (double)total / elapsed / 1e9;
+    qsort(samples, runs, sizeof(double), cmp_double);
+    return samples[runs/2];
 }
 
 /* ─── Random Benchmarks ──────────────────────────────────────────────
  *
- * Wir benutzen einen xorshift64-PRNG direkt in der Schleife, damit
- * die Zugriffe wirklich gleichmäßig über den gesamten Buffer verteilt
- * werden – egal ob 256 KiB oder 4 GiB.  Eine vorab berechnete
- * Shuffle-Tabelle wäre auf > 96 MiB zu klein oder zu teuer (RAM).
+ * Das Ziel ist "Random-Bandbreite" — also wie viel GB/s das
+ * Speichersystem liefert wenn Zugriffe verteilt aber PARALLEL sind.
  *
- * Stride-Maske: size muss eine 2er-Potenz sein oder wir nutzen
- * Modulo. Da TEST_SIZES alle 2er-Potenzen sind, nehmen wir & (size-1).
- * Zugriffsgranularität: 64 Byte (eine Cache-Line).
+ * Methode: N_STREAMS unabhängige PRNG-Zustände, deren Loads/Stores
+ * keine Abhängigkeitskette bilden.  Der CPU kann so viele Requests
+ * gleichzeitig in-flight haben wie seine Load-Queue erlaubt
+ * (Zen5: ~192 Einträge).  Das füllt die Memory-Level-Parallelism
+ * aus und gibt realistische Bandbreitenzahlen.
+ *
+ * Jeder Stream hat seinen eigenen RNG-Zustand → keine Dependency
+ * zwischen den Streams.  Innerhalb eines Streams nutzen wir
+ * __builtin_prefetch mit Lookahead um die Latenz weiter zu verstecken.
  * ────────────────────────────────────────────────────────────────── */
 
-static inline uint64_t xorshift64(uint64_t *s) {
-    *s ^= *s << 13;
-    *s ^= *s >> 7;
-    *s ^= *s << 17;
-    return *s;
-}
+#include <immintrin.h>
 
-/* Gibt einen Cache-Line-aligned Offset zurück, der im Buffer liegt. */
-static inline size_t rnd_off(uint64_t *rng, size_t mask) {
-    return (size_t)(xorshift64(rng) & mask);
+/* ─── Random Benchmarks ──────────────────────────────────────────────
+ *
+ * Für echte Random-Bandbreite brauchen wir Memory-Level-Parallelism:
+ * viele Loads gleichzeitig in-flight.  Methode:
+ *
+ *  1. N_STREAMS unabhängige xorshift-RNGs → unabhängige Adressen
+ *  2. Alle Adressen einer Runde VOR den Loads berechnen (off[]-Array)
+ *  3. Separate Akkumulatoren pro Stream → keine Inter-Stream-Dep
+ *  4. __builtin_prefetch mit Lookahead → Latenz-Hiding
+ *  5. volatile loads → Compiler darf nicht umordnen/eliminieren
+ *
+ * Auf Zen5 (9800X3D): 192-Entry Load Queue + Out-of-Order-Engine
+ * sollte so ~30–50 GB/s im Cache und ~20–30 GB/s im DRAM ergeben.
+ * ────────────────────────────────────────────────────────────────── */
+
+#define N_STREAMS   32      /* parallele unabhängige Streams      */
+#define PREFETCH_D  4       /* Runden voraus prefetchen           */
+#define INNER       32      /* Iterationen pro Zeitmessung-Check  */
+
+static inline uint64_t xs64(uint64_t s) {
+    s ^= s << 13; s ^= s >> 7; s ^= s << 17; return s;
 }
 
 static double rnd_read_bench(const char *buf, size_t size) {
-    uint64_t rng = 0xdeadbeefcafe1234ULL ^ (uint64_t)(uintptr_t)buf;
-    size_t mask = (size - 1) & ~(size_t)63;   /* 64-Byte aligned */
-    volatile uint64_t sink = 0; uint64_t iters = 0;
-    uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC * 1e9);
-    while (ns_now() < deadline) {
-        /* Unroll x8 um Schleifenoverhead zu reduzieren */
-        for (int k = 0; k < 256; k++) {
-            sink ^= *(const volatile uint64_t *)(buf + rnd_off(&rng, mask));
-            sink ^= *(const volatile uint64_t *)(buf + rnd_off(&rng, mask));
-            sink ^= *(const volatile uint64_t *)(buf + rnd_off(&rng, mask));
-            sink ^= *(const volatile uint64_t *)(buf + rnd_off(&rng, mask));
-            sink ^= *(const volatile uint64_t *)(buf + rnd_off(&rng, mask));
-            sink ^= *(const volatile uint64_t *)(buf + rnd_off(&rng, mask));
-            sink ^= *(const volatile uint64_t *)(buf + rnd_off(&rng, mask));
-            sink ^= *(const volatile uint64_t *)(buf + rnd_off(&rng, mask));
-        }
-        iters += 256 * 8;
+    size_t mask = (size - 1) & ~(size_t)63;
+    uint64_t st[N_STREAMS];
+    uint64_t acc[N_STREAMS];
+    for (int i = 0; i < N_STREAMS; i++) {
+        st[i]  = 0x123456789abcdef0ULL ^ ((uint64_t)i * 0x9e3779b97f4a7c15ULL);
+        acc[i] = 0;
     }
-    uint64_t t1 = ns_now(); (void)sink;
+
+    uint64_t iters = 0;
+    uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC * 1e9);
+
+    while (ns_now() < deadline) {
+        for (int k = 0; k < INNER; k++) {
+            /* Phase 1: alle Adressen berechnen + prefetchen */
+            size_t off[N_STREAMS];
+            for (int s = 0; s < N_STREAMS; s++) {
+                st[s] = xs64(st[s]);
+                off[s] = st[s] & mask;
+                /* Prefetch für übernächste Runde */
+                __builtin_prefetch(buf + (xs64(xs64(st[s])) & mask), 0, 0);
+            }
+            /* Phase 2: Loads — jeder Stream hat eigenen acc → keine Dep */
+            for (int s = 0; s < N_STREAMS; s++)
+                acc[s] ^= *(const volatile uint64_t *)(buf + off[s]);
+        }
+        iters += (uint64_t)INNER * N_STREAMS;
+    }
+    uint64_t t1 = ns_now();
+    uint64_t sink = 0;
+    for (int s = 0; s < N_STREAMS; s++) sink ^= acc[s];
+    (void)sink;
     return (double)iters * 8 / ((t1 - t0) / 1e9) / 1e9;
 }
 
 static double rnd_write_bench(char *buf, size_t size) {
-    uint64_t rng = 0xcafe0123456789abULL ^ (uint64_t)(uintptr_t)buf;
     size_t mask = (size - 1) & ~(size_t)63;
+    uint64_t st[N_STREAMS];
+    for (int i = 0; i < N_STREAMS; i++)
+        st[i] = 0xfedcba9876543210ULL ^ ((uint64_t)i * 0x9e3779b97f4a7c15ULL);
+
     uint64_t iters = 0;
     uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC * 1e9);
+
     while (ns_now() < deadline) {
-        for (int k = 0; k < 256; k++) {
-            *(volatile uint64_t *)(buf + rnd_off(&rng, mask)) = rng;
-            *(volatile uint64_t *)(buf + rnd_off(&rng, mask)) = rng;
-            *(volatile uint64_t *)(buf + rnd_off(&rng, mask)) = rng;
-            *(volatile uint64_t *)(buf + rnd_off(&rng, mask)) = rng;
-            *(volatile uint64_t *)(buf + rnd_off(&rng, mask)) = rng;
-            *(volatile uint64_t *)(buf + rnd_off(&rng, mask)) = rng;
-            *(volatile uint64_t *)(buf + rnd_off(&rng, mask)) = rng;
-            *(volatile uint64_t *)(buf + rnd_off(&rng, mask)) = rng;
+        for (int k = 0; k < INNER; k++) {
+            size_t off[N_STREAMS];
+            for (int s = 0; s < N_STREAMS; s++) {
+                st[s] = xs64(st[s]);
+                off[s] = st[s] & mask;
+                __builtin_prefetch(buf + (xs64(st[s]) & mask), 1, 0);
+            }
+            for (int s = 0; s < N_STREAMS; s++)
+                *(volatile uint64_t *)(buf + off[s]) = st[s];
         }
-        iters += 256 * 8;
+        iters += (uint64_t)INNER * N_STREAMS;
     }
     uint64_t t1 = ns_now();
     return (double)iters * 8 / ((t1 - t0) / 1e9) / 1e9;
 }
 
 static double rnd_copy_bench(char *dst, const char *src, size_t size) {
-    uint64_t rng = 0x0f1e2d3c4b5a6978ULL ^ (uint64_t)(uintptr_t)src;
     size_t mask = (size - 1) & ~(size_t)63;
-    volatile uint64_t sink = 0; uint64_t iters = 0;
-    uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC * 1e9);
-    while (ns_now() < deadline) {
-        for (int k = 0; k < 256; k++) {
-            size_t o;
-            o = rnd_off(&rng, mask); *(volatile uint64_t *)(dst+o) = *(const volatile uint64_t *)(src+o);
-            o = rnd_off(&rng, mask); *(volatile uint64_t *)(dst+o) = *(const volatile uint64_t *)(src+o);
-            o = rnd_off(&rng, mask); *(volatile uint64_t *)(dst+o) = *(const volatile uint64_t *)(src+o);
-            o = rnd_off(&rng, mask); *(volatile uint64_t *)(dst+o) = *(const volatile uint64_t *)(src+o);
-            o = rnd_off(&rng, mask); *(volatile uint64_t *)(dst+o) = *(const volatile uint64_t *)(src+o);
-            o = rnd_off(&rng, mask); *(volatile uint64_t *)(dst+o) = *(const volatile uint64_t *)(src+o);
-            o = rnd_off(&rng, mask); *(volatile uint64_t *)(dst+o) = *(const volatile uint64_t *)(src+o);
-            o = rnd_off(&rng, mask); *(volatile uint64_t *)(dst+o) = *(const volatile uint64_t *)(src+o);
-        }
-        iters += 256 * 8;
+    uint64_t st[N_STREAMS];
+    uint64_t acc[N_STREAMS];
+    for (int i = 0; i < N_STREAMS; i++) {
+        st[i]  = 0x0f1e2d3c4b5a6978ULL ^ ((uint64_t)i * 0x9e3779b97f4a7c15ULL);
+        acc[i] = 0;
     }
-    uint64_t t1 = ns_now(); (void)sink;
+
+    uint64_t iters = 0;
+    uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC * 1e9);
+
+    while (ns_now() < deadline) {
+        for (int k = 0; k < INNER; k++) {
+            size_t off[N_STREAMS];
+            for (int s = 0; s < N_STREAMS; s++) {
+                st[s] = xs64(st[s]);
+                off[s] = st[s] & mask;
+                __builtin_prefetch(src + (xs64(st[s]) & mask), 0, 0);
+            }
+            for (int s = 0; s < N_STREAMS; s++) {
+                uint64_t v = *(const volatile uint64_t *)(src + off[s]);
+                *(volatile uint64_t *)(dst + off[s]) = v;
+                acc[s] ^= v;
+            }
+        }
+        iters += (uint64_t)INNER * N_STREAMS;
+    }
+    uint64_t sink = 0;
+    for (int s = 0; s < N_STREAMS; s++) sink ^= acc[s];
+    (void)sink;
+    uint64_t t1 = ns_now();
     return (double)iters * 8 / ((t1 - t0) / 1e9) / 1e9;
 }
 
@@ -263,7 +347,7 @@ static const char *bw_color(double bw, double max, int ch) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  membench v2.1" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  membench v2.2" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  256 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }

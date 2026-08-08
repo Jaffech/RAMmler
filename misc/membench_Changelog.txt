@@ -62,3 +62,27 @@ Bug 2: Latenz-Kurve endete bei 64 MiB, DRAM-Bereich fehlte komplett
   die komplette Kurve noch im Cache.
   Fix: LAT_SIZES auf 23 Stufen von 256 KiB bis 4 GiB erweitert. Größen
   größer als der allozierte Puffer werden automatisch übersprungen.
+
+--------------------------------------------------------------------------------
+v2.2  -  Fix: Sequential-Ausreißer (Median) + Random war Latenz- statt
+         Bandbreiten-gebunden
+--------------------------------------------------------------------------------
+Bug 1: Sequenzieller 512-KiB-Wert unrealistisch hoch (Write bis 313 GB/s)
+  Root Cause: Bei kleinen Puffern verzerrten Cache-Aufwärmeffekte und
+  Turbo-Boost-Ramp einzelne Messläufe stark - kein Warmup, kein Ausreißer-
+  Filter.
+  Fix: Mehrere Einzelläufe + Warmup, Median als Ergebnis. Größenabhängige
+  Laufanzahl: <= 4 MiB → 9 Läufe, <= 256 MiB → 5 Läufe (wegen 96 MiB
+  V-Cache noch relevanter Cache-Anteil), > 256 MiB → 3 Läufe.
+
+Bug 2: Random-Bandbreite unplausibel niedrig (~1.7-7 GB/s bei ~70 GB/s
+       sequenziell - Faktor 10-40 statt erwarteter 2-3x)
+  Root Cause: Alle Zugriffe liefen in eine gemeinsame "sink"-Variable
+  (sink ^= load(...)), wodurch eine serielle Abhängigkeitskette entstand.
+  Gemessen wurde faktisch Zugriffslatenz statt Bandbreite.
+  Fix: 32 unabhängige PRNG-Streams mit getrennten Akkumulatoren (keine
+  Inter-Stream-Abhängigkeit), zweiphasiger Ablauf (erst alle Adressen
+  berechnen + prefetchen, dann alle Loads/Stores), um möglichst viele
+  Requests parallel in die Load-Queue zu bekommen.
+
+================================================================================
