@@ -44,3 +44,21 @@ Neue Features:
 Root Cause für spätere Bugs (siehe v2.1): die Random-Index-Tabelle wurde mit
 fester Kapazität RAND_TABLE_MAX (64 MB) angelegt, unabhängig von der
 tatsächlichen Test-Size.
+
+--------------------------------------------------------------------------------
+v2.1  -  Fix: 64-MB-Deckel bei Random + erweiterte Latenz-Kurve
+--------------------------------------------------------------------------------
+Bug 1: Random-Bandbreite bei Größen > 64 MB unrealistisch konstant
+  Root Cause: Die Random-Index-Tabelle aus v2.0 war fest auf 64 MB gedeckelt.
+  Bei größeren Test-Sizes wurden dadurch immer dieselben Offsets innerhalb
+  der ersten 64 MB angesprochen, die im L3-Cache (96 MiB V-Cache) hängen
+  blieben - Write blieb z.B. fast konstant, egal wie groß der Puffer war.
+  Fix: Vorab berechnete Tabelle durch xorshift64-PRNG ersetzt, der direkt
+  in der Messschleife läuft und Offsets über den kompletten aktuellen
+  Puffer verteilt (Bitmaske size-1, 64-Byte-aligned).
+
+Bug 2: Latenz-Kurve endete bei 64 MiB, DRAM-Bereich fehlte komplett
+  Root Cause: LAT_SIZES deckte nur bis 64 MiB ab - bei 96 MiB V-Cache lag
+  die komplette Kurve noch im Cache.
+  Fix: LAT_SIZES auf 23 Stufen von 256 KiB bis 4 GiB erweitert. Größen
+  größer als der allozierte Puffer werden automatisch übersprungen.
