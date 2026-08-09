@@ -119,11 +119,11 @@ z.B. der Peak-Read praktisch immer aus dem L1-Bereich stammt und nichts
   gemessene Werte (z.B. weil der Puffer kleiner als L3 ist) werden
   ausgeblendet.
 
-Nachtrag: Auf dem 9800X3D wird L1 per sysconf() mit nur 48 KiB erkannt -
-mit der bisherigen kleinsten Test-Size von 64 KiB lag damit kein einziger
-Messpunkt mehr innerhalb von L1. TEST_SIZES um 16 KiB und 32 KiB nach
-unten erweitert, damit auch bei kleinen L1-Größen mindestens ein bis zwei
-Messpunkte sauber innerhalb der L1-Ebene liegen.
+Die Cache-Level-Aufschlüsselung erfordert außerdem passende Messpunkte
+für jede Ebene: da L1 je nach CPU auch deutlich kleiner als 64 KiB
+ausfallen kann (z.B. 48 KiB beim 9800X3D), wurde TEST_SIZES gleich um
+16 KiB und 32 KiB nach unten ergänzt, damit L1 immer mit mindestens
+ein bis zwei eigenen Messpunkten abgedeckt ist.
 
 ================================================================================
 
@@ -142,5 +142,27 @@ Zugriffe profitiert dort noch vom L3-Spillover - der angezeigte
   am wenigsten kontaminierten Wert für jede Ebene. Die Tabelle zeigt
   zusätzlich eine "@Size"-Spalte, damit ersichtlich ist, welche
   Test-Size tatsächlich für den jeweiligen Wert herangezogen wurde.
+
+================================================================================
+
+--------------------------------------------------------------------------------
+v2.6  -  Zusammenfassung überarbeitet: Latenz ergänzt, Range-Spalte weg,
+         Farbgebung pro Cache-Ebene statt pro Metrik
+--------------------------------------------------------------------------------
+Die Größenbereich-Spalte ("<= 48 KiB" etc.) in der Zusammenfassung wurde
+entfernt - diese Information steht bereits in der System-Kopfzeile
+(erkannte L1/L2/L3-Größen) und musste dort nicht doppelt erscheinen.
+
+Latenz-Spalte hinzugefügt: Für jede Cache-Ebene wird jetzt zusätzlich zur
+Bandbreite auch die Zugriffslatenz angezeigt, gemessen an derselben
+"größten Testgröße"-Logik wie bei der Bandbreite. Dafür wurde LAT_SIZES
+um 16/32/64/128 KiB erweitert, damit auch für L1 ein echter Messwert
+vorliegt statt nur für L2 aufwärts.
+
+Farbgebung umgestellt: Bisher hatte jede Spalte (SeqRead, SeqWrite, ...)
+eine feste Farbe, was suggerierte, die Metrik selbst sei entscheidend.
+Jetzt ist jede Zeile durchgehend in der Farbe ihrer Cache-Ebene gehalten
+(L1 grün, L2 cyan, L3 gelb, DRAM orange) - passend zur Farbcodierung, die
+schon in der Latenz-Kurve verwendet wird.
 
 ================================================================================

@@ -31,7 +31,7 @@ static const size_t TEST_SIZES[] = {
 #define N_SIZES  (int)(sizeof(TEST_SIZES)/sizeof(TEST_SIZES[0]))
 
 static const size_t LAT_SIZES[] = {
-    256*KB, 512*KB,
+    16*KB, 32*KB, 64*KB, 128*KB, 256*KB, 512*KB,
     1*MB, 2*MB, 4*MB, 6*MB, 8*MB, 12*MB, 16*MB,
     24*MB, 32*MB, 48*MB, 64*MB, 96*MB, 128*MB,
     192*MB, 256*MB, 384*MB, 512*MB,
@@ -372,7 +372,7 @@ static const char *bw_color(double bw, double max, int ch) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  membench v2.5" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  membench v2.6" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  16 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }
@@ -419,32 +419,32 @@ static void print_bw_section(const char *title, BWRow *rows,
     (void)max_bw;
 }
 
-static void print_latency(size_t max_alloc_bytes) {
+static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT]) {
     /* Labels passend zu LAT_SIZES[] */
     const char *lat_labels[] = {
-        "256 KiB","512 KiB",
+        " 16 KiB"," 32 KiB"," 64 KiB","128 KiB","256 KiB","512 KiB",
         "  1 MiB","  2 MiB","  4 MiB","  6 MiB","  8 MiB"," 12 MiB"," 16 MiB",
         " 24 MiB"," 32 MiB"," 48 MiB"," 64 MiB"," 96 MiB","128 MiB",
         "192 MiB","256 MiB","384 MiB","512 MiB",
         "768 MiB","  1 GiB","  2 GiB","  4 GiB"
     };
-    double lats[N_LAT]; double max_lat = 0;
+    double max_lat = 0;
     int measured = 0;
     for (int i = 0; i < N_LAT; i++) {
-        lats[i] = -1.0;
+        out_lats[i] = -1.0;
         if (LAT_SIZES[i] > max_alloc_bytes) continue;
         printf(GRAY "  Latenz %-8s...    " RESET "\r", lat_labels[i]);
         fflush(stdout);
-        lats[i] = bench_latency(LAT_SIZES[i]);
+        out_lats[i] = bench_latency(LAT_SIZES[i]);
         measured++;
-        if (lats[i] > max_lat) max_lat = lats[i];
+        if (out_lats[i] > max_lat) max_lat = out_lats[i];
     }
     sep(0, 80);
     printf(BOLD WHITE "  Latenz-Kurve  " GRAY "(Pointer Chasing)\n" RESET);
     sep(0, 80);
     for (int i = 0; i < N_LAT; i++) {
-        if (lats[i] < 0) continue;
-        double lat = lats[i];
+        if (out_lats[i] < 0) continue;
+        double lat = out_lats[i];
         const char *color =
             lat <  5  ? GREEN  :
             lat < 12  ? CYAN   :
@@ -543,7 +543,8 @@ int main(int argc, char *argv[]) {
 
     print_bw_section("Sequentielle Bandbreite  (full-stream)", rows, gmax_seq, 1);
     print_bw_section("Random-Bandbreite  (64-Byte Cache-Line Zugriffe)", rows, gmax_rnd, 0);
-    print_latency(max_size);
+    double lats[N_LAT];
+    print_latency(max_size, lats);
 
     /* Zusammenfassung */
     sep(1, 80);
@@ -556,8 +557,8 @@ int main(int argc, char *argv[]) {
      * Das liefert den saubersten, am wenigsten kontaminierten Wert fuer
      * diese Ebene (z.B. bei L3 = 96 MiB statt 128 MiB, bei DRAM = 4 GiB
      * statt 128 MiB direkt an der L3-Grenze). */
-    int    lvl_idx[4] = { -1, -1, -1, -1 };
-    int    have[4]    = { 0, 0, 0, 0 };
+    int lvl_idx[4]     = { -1, -1, -1, -1 };
+    int have[4]        = { 0, 0, 0, 0 };
     for (int i = 0; i < N_SIZES; i++) {
         if (rows[i].seq_read < 0) continue;
         int lvl = cache_level_of(TEST_SIZES[i], &cache);
@@ -566,38 +567,46 @@ int main(int argc, char *argv[]) {
             lvl_idx[lvl] = i;
     }
 
-    static const char *lvl_name[4] = { "L1", "L2", "L3", "DRAM" };
-    char range[4][24], used[4][16];
-    { char a[16],b[16],c[16];
-      fmt_size(a, cache.l1); fmt_size(b, cache.l2); fmt_size(c, cache.l3);
-      snprintf(range[0], sizeof range[0], "<= %s", a);
-      snprintf(range[1], sizeof range[1], "<= %s", b);
-      snprintf(range[2], sizeof range[2], "<= %s", c);
-      snprintf(range[3], sizeof range[3], "> %s",  c);
+    /* Gleiche Logik fuer die Latenz-Werte (eigene Groessentabelle) */
+    int lat_lvl_idx[4] = { -1, -1, -1, -1 };
+    for (int i = 0; i < N_LAT; i++) {
+        if (lats[i] < 0) continue;
+        int lvl = cache_level_of(LAT_SIZES[i], &cache);
+        if (lat_lvl_idx[lvl] == -1 || LAT_SIZES[i] > LAT_SIZES[lat_lvl_idx[lvl]])
+            lat_lvl_idx[lvl] = i;
     }
+
+    static const char *lvl_name[4]  = { "L1", "L2", "L3", "DRAM" };
+    static const char *lvl_color[4] = { GREEN, CYAN, YELLOW, ORANGE };
+    char used[4][16];
     for (int l = 0; l < 4; l++)
         if (have[l]) fmt_size(used[l], TEST_SIZES[lvl_idx[l]]);
 
-    printf(GRAY "  %-6s%-11s%-9s" RESET
-           BOLD GREEN  "%-11s" RESET BOLD BLUE  "%-11s" RESET BOLD MAGENTA "%-11s" RESET
-           BOLD CYAN   "%-11s" RESET BOLD TEAL   "%-11s" RESET BOLD ORANGE "%-11s\n" RESET,
-           "", "", "@Size", "SeqRead", "SeqWrite", "SeqCopy", "RndRead", "RndWrite", "RndCopy");
+    printf(GRAY "  %-6s%-9s" RESET
+           BOLD "%-10s" BOLD "%-10s" BOLD "%-10s"
+           "%-10s" "%-10s" "%-10s" "%-9s\n" RESET,
+           "", "@Size", "SeqRead", "SeqWrite", "SeqCopy",
+           "RndRead", "RndWrite", "RndCopy", "Latenz");
     sep(0, 80);
     for (int l = 0; l < 4; l++) {
         if (!have[l]) continue;
         BWRow *r = &rows[lvl_idx[l]];
-        printf("  " WHITE "%-6s" RESET GRAY "%-11s%-9s" RESET
-               GREEN  "%7.1f    " RESET
-               BLUE   "%7.1f    " RESET
-               MAGENTA"%7.1f    " RESET
-               CYAN   "%7.1f    " RESET
-               TEAL   "%7.1f    " RESET
-               ORANGE "%7.1f\n"  RESET,
-               lvl_name[l], range[l], used[l],
-               r->seq_read, r->seq_write, r->seq_copy,
-               r->rnd_read, r->rnd_write, r->rnd_copy);
+        const char *col = lvl_color[l];
+        double lat = (lat_lvl_idx[l] >= 0) ? lats[lat_lvl_idx[l]] : -1.0;
+        printf("  %s%-6s" RESET GRAY "%-9s" RESET
+               "%s%7.1f   " RESET
+               "%s%7.1f   " RESET
+               "%s%7.1f   " RESET
+               "%s%7.1f   " RESET
+               "%s%7.1f   " RESET
+               "%s%7.1f   " RESET,
+               col, lvl_name[l], used[l],
+               col, r->seq_read, col, r->seq_write, col, r->seq_copy,
+               col, r->rnd_read, col, r->rnd_write, col, r->rnd_copy);
+        if (lat >= 0) printf("%s%6.1f ns\n" RESET, col, lat);
+        else          printf(GRAY "     n/a\n" RESET);
     }
-    printf(GRAY "  (Werte in GB/s)\n" RESET);
+    printf(GRAY "  (Bandbreite in GB/s)\n" RESET);
 
     printf("\n" GRAY DIM
            "  Tipp: root + Performance-Governor fuer praezisere Werte\n"
