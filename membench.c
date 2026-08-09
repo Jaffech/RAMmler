@@ -372,7 +372,7 @@ static const char *bw_color(double bw, double max, int ch) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  membench v2.4" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  membench v2.5" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  16 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }
@@ -547,24 +547,27 @@ int main(int argc, char *argv[]) {
 
     /* Zusammenfassung */
     sep(1, 80);
-    printf(BOLD WHITE "  Zusammenfassung  " GRAY "(Peak je Cache-Ebene)\n" RESET);
+    printf(BOLD WHITE "  Zusammenfassung  " GRAY "(groesste Testgroesse je Cache-Ebene)\n" RESET);
     sep(0, 80);
 
-    /* Peak-Werte pro Cache-Level sammeln: [level][seq_r,seq_w,seq_c,rnd_r,rnd_w,rnd_c] */
-    double pk[4][6] = {{0}};
-    int    have[4]  = {0};
+    /* Statt eines "Peak" (= immer die kleinste Groesse einer Ebene, die
+     * noch am meisten vom Cache-Spillover der darunterliegenden Ebene
+     * profitiert) nehmen wir je Ebene die GROESSTE gemessene Test-Size.
+     * Das liefert den saubersten, am wenigsten kontaminierten Wert fuer
+     * diese Ebene (z.B. bei L3 = 96 MiB statt 128 MiB, bei DRAM = 4 GiB
+     * statt 128 MiB direkt an der L3-Grenze). */
+    int    lvl_idx[4] = { -1, -1, -1, -1 };
+    int    have[4]    = { 0, 0, 0, 0 };
     for (int i = 0; i < N_SIZES; i++) {
         if (rows[i].seq_read < 0) continue;
         int lvl = cache_level_of(TEST_SIZES[i], &cache);
         have[lvl] = 1;
-        double v[6] = { rows[i].seq_read, rows[i].seq_write, rows[i].seq_copy,
-                         rows[i].rnd_read, rows[i].rnd_write, rows[i].rnd_copy };
-        for (int j = 0; j < 6; j++)
-            if (v[j] > pk[lvl][j]) pk[lvl][j] = v[j];
+        if (lvl_idx[lvl] == -1 || TEST_SIZES[i] > TEST_SIZES[lvl_idx[lvl]])
+            lvl_idx[lvl] = i;
     }
 
     static const char *lvl_name[4] = { "L1", "L2", "L3", "DRAM" };
-    char range[4][24];
+    char range[4][24], used[4][16];
     { char a[16],b[16],c[16];
       fmt_size(a, cache.l1); fmt_size(b, cache.l2); fmt_size(c, cache.l3);
       snprintf(range[0], sizeof range[0], "<= %s", a);
@@ -572,23 +575,27 @@ int main(int argc, char *argv[]) {
       snprintf(range[2], sizeof range[2], "<= %s", c);
       snprintf(range[3], sizeof range[3], "> %s",  c);
     }
+    for (int l = 0; l < 4; l++)
+        if (have[l]) fmt_size(used[l], TEST_SIZES[lvl_idx[l]]);
 
-    printf(GRAY "  %-6s%-12s" RESET
+    printf(GRAY "  %-6s%-11s%-9s" RESET
            BOLD GREEN  "%-11s" RESET BOLD BLUE  "%-11s" RESET BOLD MAGENTA "%-11s" RESET
            BOLD CYAN   "%-11s" RESET BOLD TEAL   "%-11s" RESET BOLD ORANGE "%-11s\n" RESET,
-           "", "", "SeqRead", "SeqWrite", "SeqCopy", "RndRead", "RndWrite", "RndCopy");
+           "", "", "@Size", "SeqRead", "SeqWrite", "SeqCopy", "RndRead", "RndWrite", "RndCopy");
     sep(0, 80);
     for (int l = 0; l < 4; l++) {
         if (!have[l]) continue;
-        printf("  " WHITE "%-6s" RESET GRAY "%-12s" RESET
+        BWRow *r = &rows[lvl_idx[l]];
+        printf("  " WHITE "%-6s" RESET GRAY "%-11s%-9s" RESET
                GREEN  "%7.1f    " RESET
                BLUE   "%7.1f    " RESET
                MAGENTA"%7.1f    " RESET
                CYAN   "%7.1f    " RESET
                TEAL   "%7.1f    " RESET
                ORANGE "%7.1f\n"  RESET,
-               lvl_name[l], range[l],
-               pk[l][0], pk[l][1], pk[l][2], pk[l][3], pk[l][4], pk[l][5]);
+               lvl_name[l], range[l], used[l],
+               r->seq_read, r->seq_write, r->seq_copy,
+               r->rnd_read, r->rnd_write, r->rnd_copy);
     }
     printf(GRAY "  (Werte in GB/s)\n" RESET);
 

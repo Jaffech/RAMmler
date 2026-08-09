@@ -1,5 +1,0 @@
-2s verzögerung einbauen bis zum start
-Farben ändern
-Seq im Cache zu langsam
-Latenz in Seq und Random
-Tests auf Timings

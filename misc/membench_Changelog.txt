@@ -126,3 +126,21 @@ unten erweitert, damit auch bei kleinen L1-Größen mindestens ein bis zwei
 Messpunkte sauber innerhalb der L1-Ebene liegen.
 
 ================================================================================
+
+--------------------------------------------------------------------------------
+v2.5  -  Fix: Peak-Werte pro Cache-Ebene durch Spillover verfälscht
+--------------------------------------------------------------------------------
+Bug: Der "Peak" je Cache-Ebene nahm den Maximalwert über alle Test-Sizes
+einer Ebene - und das ist strukturell fast immer die kleinste Größe
+innerhalb dieser Ebene. Beispiel DRAM: die kleinste DRAM-Size (128 MiB)
+liegt nur knapp über der 96-MiB-L3-Grenze, ein relevanter Teil der
+Zugriffe profitiert dort noch vom L3-Spillover - der angezeigte
+"DRAM-Peak" war also in Wahrheit größtenteils noch Cache-beschleunigt.
+  Fix: Statt des Maximalwerts wird je Ebene jetzt die GRÖSSTE gemessene
+  Test-Size innerhalb dieser Ebene verwendet (z.B. L3 → 96 MiB statt
+  128 MiB, DRAM → 4 GiB statt 128 MiB). Das liefert den saubersten,
+  am wenigsten kontaminierten Wert für jede Ebene. Die Tabelle zeigt
+  zusätzlich eine "@Size"-Spalte, damit ersichtlich ist, welche
+  Test-Size tatsächlich für den jeweiligen Wert herangezogen wurde.
+
+================================================================================
