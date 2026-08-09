@@ -1,5 +1,5 @@
 /*
- * RAMmler v4.1 - RAM Bandwidth & Latency Benchmark
+ * RAMmler v4.2 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy ueber alle Testgroessen
  * Kompilierung Linux:   gcc -O3 -march=native -o RAMmler RAMmler.c -lm
  * Kompilierung Windows: x86_64-w64-mingw32-gcc -O3 -march=native -static \
@@ -723,7 +723,7 @@ static const char *bw_color(double bw, double max, int ch) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  RAMmler v4.1" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  RAMmler v4.2" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  4 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }
@@ -819,7 +819,8 @@ static void get_os_info(OSInfo *o) {
 }
 #endif
 
-static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads, int threads_manual) {
+static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads,
+                           int threads_manual, int mt_all_levels) {
     OSInfo u; get_os_info(&u);
     char l1s[16], l2s[16], l3s[16];
     fmt_size(l1s, c->l1); fmt_size(l2s, c->l2); fmt_size(l3s, c->l3);
@@ -837,7 +838,11 @@ static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads, int th
     printf(GRAY "  +- " RESET "Cache       " CYAN "L1 %s  |  L2 %s  |  L3 %s\n" RESET,
            l1s, l2s, l3s);
     printf(GRAY "  +- " RESET "Threads     " CYAN "%d%s\n" RESET,
-           threads, threads_manual ? " (manual)" : " (auto-detected, above L2 only)");
+           threads, threads_manual ? " (manual)" : " (auto-detected)");
+    if (mt_all_levels)
+        printf(GRAY "  +- " RESET "            " YELLOW "MT applies to ALL levels (-a, testing only, not physically meaningful for L1/L2)\n" RESET);
+    else
+        printf(GRAY "  +- " RESET "            " GRAY "MT applies above L2 only\n" RESET);
     printf(GRAY "  `- " RESET "Max Alloc   " CYAN "%zu MiB\n\n" RESET, max_mb);
 }
 
@@ -975,11 +980,14 @@ int main(int argc, char *argv[]) {
     int    fast            = 0;
     int    skip_confirm    = 0;
     int    threads_override = 0;
+    int    mt_all_levels   = 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-fast") == 0 || strcmp(argv[i], "--fast") == 0)
             fast = 1;
         else if (strcmp(argv[i], "-y") == 0 || strcmp(argv[i], "--yes") == 0)
             skip_confirm = 1;
+        else if (strcmp(argv[i], "-a") == 0 || strcmp(argv[i], "--all-levels") == 0)
+            mt_all_levels = 1;
         else if ((strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "--threads") == 0)
                  && i + 1 < argc)
             threads_override = atoi(argv[++i]);
@@ -1022,7 +1030,7 @@ int main(int argc, char *argv[]) {
     int dram_valid = (dram_target > cache.l3);
 
     print_header();
-    print_sysinfo(max_mb, &cache, threads, threads_manual);
+    print_sysinfo(max_mb, &cache, threads, threads_manual, mt_all_levels);
 
     if (!skip_confirm && !confirm_start()) {
         printf(GRAY "  Aborted.\n" RESET);
@@ -1063,9 +1071,14 @@ int main(int argc, char *argv[]) {
         if (sz > max_mb*MB) continue;
         char szlbl[16]; fmt_size(szlbl, sz);
 
-        /* L1/L2 sind pro-Kern-privat - Multi-Threading nur oberhalb L2
-         * (siehe Kommentar am Multi-Threading-Dispatch weiter oben). */
-        int t = (threads > 1 && sz > cache.l2) ? threads : 1;
+        /* L1/L2 sind pro-Kern-privat - Multi-Threading normalerweise nur
+         * oberhalb L2 (siehe Kommentar am Multi-Threading-Dispatch weiter
+         * oben). Mit -a/--all-levels zu Testzwecken uebersteuerbar - dann
+         * technisch nicht mehr sauber interpretierbar (L1/L2 sind pro Kern
+         * privat, ein aggregierter "Multi-Core-L1-Wert" hat kein reales
+         * Aequivalent), aber nuetzlich um den Sprung an der L2/L3-Grenze
+         * zum Vergleich sichtbar zu machen. */
+        int t = (threads > 1 && (mt_all_levels || sz > cache.l2)) ? threads : 1;
 
         progress("Sequential","Read",  szlbl); rows[i].seq_read  = run_read_mt (seq_read_bench,  buf_a, sz, t);
         progress("Sequential","Write", szlbl); rows[i].seq_write = run_write_mt(seq_write_bench, buf_a, sz, t);
@@ -1182,7 +1195,8 @@ int main(int argc, char *argv[]) {
            "        ./RAMmler 2048          -- max 2 GiB buffer\n"
            "        ./RAMmler -y            -- skip start prompt (for scripts)\n"
            "        ./RAMmler -t 1          -- force single-threaded (compare)\n"
-           "  Multi-threading applies above L2 only (L1/L2 stay single-core).\n" RESET);
+           "        ./RAMmler -a            -- MT for L1/L2 too (testing only)\n"
+           "  Multi-threading applies above L2 only (L1/L2 stay single-core), unless -a.\n" RESET);
     sep(1, 80);
 
     free(buf_a); free(buf_b);

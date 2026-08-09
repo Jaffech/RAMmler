@@ -3,253 +3,202 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+v4.2  -  Test-Flag -a/--all-levels: Multi-Threading auch fuer L1/L2
+--------------------------------------------------------------------------------
+  - Neuer Flag hebt die L2-Schwelle testweise auf, Multi-Threading greift
+    dann auch fuer L1/L2-Testgroessen - macht den Effekt der Schwelle
+    direkt sichtbar (z.B. 1 MiB @ 163 GB/s single-threaded vs. 2 MiB @
+    2,6 TB/s ab L3 mit MT).
+  - Technisch weiterhin nicht sauber interpretierbar (L1/L2 sind
+    pro-Kern-privat), Default bleibt unveraendert die L2-Schwelle.
+    System-Kopfzeile zeigt jetzt explizit den aktiven Modus.
+  - Verifiziert: Linux-/Windows-Build 0 Warnings, Wine-Test beider Modi.
+
+--------------------------------------------------------------------------------
 v4.1  -  Umbenennung: membench -> RAMmler
 --------------------------------------------------------------------------------
-Auf Nutzerwunsch, mit eigenem Logo-Konzept (Hase/"Rammler" als Anspielung
-auf RAM): Projekt und Binary von membench auf RAMmler umbenannt. Rein
-kosmetische Aenderung, keine funktionale Auswirkung.
-
-Umbenannt: Quelldatei (`membench.c` -> `RAMmler.c`), Binary-Ziele in
-Makefile (`membench`/`membench.exe` -> `RAMmler`/`RAMmler.exe`), Header-
-Kommentar, Programm-Kopfzeile ("membench vX.X" -> "RAMmler vX.X"), alle
-Tipp-/Beispielaufrufe (`./membench ...` -> `./RAMmler ...`), sowie
-Changelog- und Status-Dokument-Dateinamen.
-
-Verifiziert: Linux- + Windows-Build (0 Warnings), Wine-Test bestaetigt
-korrekten neuen Namen in Kopfzeile und Tipp-Block.
+  - Quelldatei, Makefile-Ziele, Programm-Kopfzeile, alle Tipp-/
+    Beispielaufrufe sowie Changelog-/Status-Dateinamen umbenannt. Rein
+    kosmetisch, keine funktionale Aenderung.
+  - Verifiziert: Linux-/Windows-Build 0 Warnings, Wine-Test bestaetigt
+    korrekten Namen in Kopfzeile und Tipp-Block.
 
 --------------------------------------------------------------------------------
 v4.0  -  Multi-Threading fuer L3/DRAM-Bandbreite (Sequential + Random)
 --------------------------------------------------------------------------------
-Auf Nutzerwunsch: Random-Bandbreite war auf realer Hardware (9800X3D) mit
-Faktor ~17x unter Sequential deutlich niedriger als erwartet. Ein einzelner
-Kern hat nur begrenzt viele Speicherzugriffe gleichzeitig in-flight
-(Load-Queue-Tiefe) - unabhaengig von Software-Tricks. Der Speichercontroller
-kann aber deutlich mehr parallele Requests bedienen, als ein Kern anfordern
-kann. Ausserdem soll das Tool auf 8-, 16- und 24-Kern-CPUs (9800X3D,
-9950X3D, i9-14900K) gleichermassen sinnvolle Zahlen liefern - dafuer
-braucht es Kernzahl-Skalierung statt eines fixen Single-Core-Ansatzes.
-
-Neuer Multi-Threading-Dispatch-Layer: Puffer wird pro Test in N disjunkte,
-64-Byte-ausgerichtete Chunks aufgeteilt, je ein Thread pro Chunk ruft die
-UNVERAENDERTE Single-Core-Kernel-Funktion auf sein eigenes Stueck auf
-(Methode wie Intel MLC/AIDA64 fuer Multi-Thread-Bandbreite) - aggregierte
-Bandbreite = Summe der einzelnen, bereits unter Volllast der anderen
-Threads gemessenen Ergebnisse. Kernzahl automatisch per
-sysconf(_SC_NPROCESSORS_ONLN)/GetSystemInfo() erkannt, per
-`-t`/`--threads` ueberschreibbar (u.a. fuer `-t 1`-Vergleich mit dem alten
-Verhalten). Neue Threads-Zeile in der System-Kopfzeile.
-
-Bewusste Design-Entscheidung: Multi-Threading gilt NUR oberhalb L2 - L1/L2
-sind pro-Kern-private Ressourcen, ein aggregierter "Multi-Core-L1-Wert"
-waere kein sinnvolles Einzelmass. Latenz-Kurve bleibt komplett
-single-threaded (misst bewusst unbelastete Zugriffslatenz - "Loaded
-Latency" waere eine andere Metrik). Neue pthread-Abhaengigkeit (`-lpthread`
-im Makefile, beide Plattformen - unter MinGW ueber winpthreads, gleiches
-Vorgehen wie zuvor bei RAMpage etabliert).
-
-Verifiziert: Linux- + Windows-Build (0 Warnings), Wine-Test mit
-Multi-Threading (inkl. ungerader Thread-Anzahl fuer die Rest-Chunk-Logik),
-kompletter fehlerfreier Lauf mit -t Override, Default-Autoerkennung und
-Grenzfall -t 0.
+  - Random-Bandbreite lag auf realer Hardware mit Faktor ~17x unter
+    Sequential - ein einzelner Kern hat nur begrenzt viele
+    Speicherzugriffe gleichzeitig in-flight, unabhaengig von
+    Software-Tricks; der Speichercontroller kann aber deutlich mehr
+    parallele Requests bedienen als ein Kern anfordern kann.
+  - Neuer Dispatch-Layer teilt den Puffer pro Test in N disjunkte,
+    64-Byte-ausgerichtete Chunks, je ein Thread pro Chunk ruft die
+    unveraenderte Single-Core-Kernel-Funktion auf (Methode wie Intel
+    MLC/AIDA64) - aggregiert = Summe der Einzelergebnisse.
+  - Kernzahl automatisch per sysconf(_SC_NPROCESSORS_ONLN)/
+    GetSystemInfo() erkannt, per -t/--threads ueberschreibbar. Neue
+    Threads-Zeile in der System-Kopfzeile.
+  - Multi-Threading gilt nur oberhalb L2 (pro-Kern-private Ressource,
+    kein sinnvolles Multi-Core-Einzelmass) - Latenz-Kurve bleibt komplett
+    single-threaded. Neue pthread-Abhaengigkeit (-lpthread, beide
+    Plattformen ueber winpthreads unter MinGW).
+  - Verifiziert: Linux-/Windows-Build 0 Warnings, Wine-Test inkl.
+    ungerader Thread-Anzahl (Rest-Chunk-Logik) und -t Override.
 
 --------------------------------------------------------------------------------
 v3.2  -  RtlGetVersion()-basierte Windows-Erkennung + englische UI
 --------------------------------------------------------------------------------
-Auf Anregung eines Kollegen (Aenderungen zunaechst mit ChatGPT an einer
-Kopie erprobt, hier verifiziert nachgezogen statt blind uebernommen).
-
-Windows-Versionserkennung von Registry-ProductName auf RtlGetVersion()
-(ntdll, dynamisch per GetProcAddress geladen) umgestellt - umgeht das
-manifestbasierte "Version Lie"-Verhalten von GetVersionEx()/Registry bei
-Programmen ohne passendes App-Manifest. Windows 10 vs. 11 wird jetzt
-automatisch per Build-Nummer unterschieden (>= 22000 -> 11, da beide
-weiterhin Major-Version 10 melden), zusaetzlich Release-Codename
-(22H2/23H2/24H2 etc.) per Build-Range-Tabelle. Kernel-Zeile zeigt z.B.
-"Windows 10 22H2 (Build 19045)" statt nur der Build-Nummer.
-
-Cache-Groessen-Erkennung nutzt bereits seit v3.0 GetLogicalProcessorInfor-
-mation() - keine Aenderung noetig.
-
-Komplette sichtbare Programmausgabe auf Englisch umgestellt (Header,
-Sysinfo-Labels, Sektionstitel, Fehlermeldungen, Bestaetigungsabfrage,
-Zusammenfassung, Tipps). Code-Kommentare bleiben bewusst Deutsch
-(Projekt-Konvention, gleiches Prinzip wie zuvor bei RAMpage etabliert).
-
-Verifiziert: Linux- + Windows-Build (0 Warnings), Wine-Test bestaetigt
-korrekte Windows-10/11-Unterscheidung sowie vollstaendige englische
-Ausgabe ueber einen kompletten Lauf.
+  - Windows-Versionserkennung von Registry-ProductName auf
+    RtlGetVersion() (ntdll, dynamisch per GetProcAddress) umgestellt -
+    umgeht das manifestbasierte "Version Lie"-Verhalten von
+    GetVersionEx().
+  - Windows 10 vs. 11 automatisch per Build-Nummer unterschieden
+    (>= 22000 -> 11, da beide Major-Version 10 melden), zusaetzlich
+    Release-Codename (22H2/23H2/24H2) per Build-Range-Tabelle.
+  - Cache-Erkennung nutzt bereits seit v3.0
+    GetLogicalProcessorInformation() - keine Aenderung.
+  - Komplette sichtbare Programmausgabe auf Englisch umgestellt,
+    Code-Kommentare bleiben Deutsch.
+  - Verifiziert: Linux-/Windows-Build 0 Warnings, Wine-Test bestaetigt
+    Windows-10/11-Unterscheidung und vollstaendige englische Ausgabe.
 
 --------------------------------------------------------------------------------
 v3.1  -  Fix: Windows-Konsole schloss sofort + fehlende Start-Bestaetigung
 --------------------------------------------------------------------------------
-Bug: Doppelklick-Start unter Windows lief sofort los und schloss das
-Konsolenfenster beim Ende sofort wieder - Ergebnis nicht lesbar.
-  Root Cause: kein Pause-Mechanismus vor Programmende, kein Bestaetigungs-
-  schritt vor Testbeginn.
-  Fix: neue win_pause_exit() ("Taste druecken zum Beenden...") an allen
-  Exit-Pfaden, nur unter Windows. Neue confirm_start()-Abfrage
-  ("Test starten? [j/N]") nach der Sysinfo-Ausgabe, vor der Allokation,
-  auf beiden Plattformen; -y/--yes ueberspringt sie fuer Skripte. Header/
-  Sysinfo laufen dafuer jetzt vor statt nach der Puffer-Allokation.
-
-Verifiziert: Linux- + Windows-Build (0 Warnings), Wine-Test beider
-Bestaetigungspfade sowie des Pause-Prompts am Programmende.
+  - Doppelklick-Start unter Windows lief sofort los und schloss das
+    Konsolenfenster beim Ende sofort wieder - kein Pause-Mechanismus,
+    kein Bestaetigungsschritt vor Testbeginn.
+  - Fix: win_pause_exit() ("Press any key to exit...") an allen
+    Exit-Pfaden, nur Windows. Neue confirm_start()-Abfrage ("Start test?
+    [y/N]") nach der Sysinfo-Ausgabe, vor der Allokation, auf beiden
+    Plattformen; -y/--yes ueberspringt sie. Header/Sysinfo laufen jetzt
+    vor statt nach der Allokation.
+  - Verifiziert: Linux-/Windows-Build 0 Warnings, Wine-Test beider Pfade.
 
 --------------------------------------------------------------------------------
 v3.0  -  Windows-Portierung (Cross-Compile via MinGW)
 --------------------------------------------------------------------------------
-Auf Nutzerwunsch, nach demselben inline-#ifdef-Muster wie zuvor bei
-RAMpage: Linux-APIs direkt in RAMmler.c gegen Windows-Aequivalente
-gestellt, kein separates Plattform-Modul.
-  Ersetzt: sysconf(_SC_LEVELx_CACHE_SIZE) -> GetLogicalProcessorInfor-
-  mation(); /proc/cpuinfo -> Registry ProcessorNameString;
-  sysconf(_SC_PHYS_PAGES) -> GlobalMemoryStatusEx(); clock_gettime() ->
-  QueryPerformanceCounter(); uname() -> neue get_os_info() (Registry +
-  GetComputerNameA()). Neu: enable_ansi_console() fuer ANSI-Farben/UTF-8
-  in der Windows-Konsole.
-  Bug waehrend der Umsetzung gefunden+gefixt: Kernel-Zeile zeigte
-  zunaechst doppeltes "Windows".
-
--march=native bewusst nur beim nativen Linux-Build gesetzt - beim
-Cross-Build wuerde das sonst die ISA der Build-Maschine statt der des
-Ziel-Windows-Rechners einbacken (Crash-Risiko bei abweichender CPU,
-z.B. Kollege mit 8700F).
-
-Verifiziert: Linux- + Windows-Build (0 Warnings), Wine-Spotcheck mit
-komplettem, fehlerfreiem Lauf. Neues Makefile-Target `make windows`.
+  - Linux-APIs inline per #ifdef _WIN32 gegen Windows-Aequivalente
+    gestellt, kein separates Plattform-Modul: sysconf(_SC_LEVELx_
+    CACHE_SIZE) -> GetLogicalProcessorInformation(); /proc/cpuinfo ->
+    Registry ProcessorNameString; sysconf(_SC_PHYS_PAGES) ->
+    GlobalMemoryStatusEx(); clock_gettime() -> QueryPerformanceCounter();
+    uname() -> get_os_info() (Registry + GetComputerNameA()).
+  - Neu: enable_ansi_console() fuer ANSI-Farben/UTF-8 in der
+    Windows-Konsole.
+  - -march=native bewusst nur beim nativen Linux-Build - Cross-Build
+    wuerde sonst die ISA der Build-Maschine statt der Ziel-CPU einbacken.
+  - Verifiziert: Linux-/Windows-Build 0 Warnings, Wine-Spotcheck komplett
+    fehlerfrei. Neues Makefile-Target `make windows`.
 
 --------------------------------------------------------------------------------
 v2.8  -  DRAM-Wert in der Zusammenfassung jetzt architektur-fair (16x L3)
 --------------------------------------------------------------------------------
-Verbesserung: Der DRAM-Wert nahm bisher einfach die groesste verfuegbare
-Test-Size - macht Ergebnisse zwischen CPUs mit unterschiedlicher L3-Groesse
-(z.B. 96 MiB vs. 16 MiB) kaum vergleichbar.
-  Fix: dedizierter Messpunkt bei der 16-fachen L3-Groesse (auf max.
-  verfuegbaren Puffer geclampt), damit der Messpunkt bei jeder Architektur
-  proportional gleich weit "im DRAM" liegt.
-
-Da diese Zielgroesse i.d.R. keine Zweierpotenz ist, wurden dafuer separate
-rnd_*_bench_mod()-Varianten mit Modulo- statt Bitmasken-Adressierung
-ergaenzt (TEST_SIZES-Messungen bleiben auf der schnelleren Bitmasken-
-Version). fmt_size_precise() zeigt krumme Groessen als Kommazahl an
-(z.B. "1.5 GiB" statt faelschlich "1 GiB").
+  - DRAM-Wert nahm bisher die groesste verfuegbare Test-Size - kaum
+    vergleichbar zwischen CPUs mit unterschiedlicher L3-Groesse.
+  - Fix: dedizierter Messpunkt bei 16x L3-Groesse (auf max. Puffer
+    geclampt) - proportional gleich weit "im DRAM" bei jeder Architektur.
+  - Separate rnd_*_bench_mod()-Varianten mit Modulo- statt
+    Bitmasken-Adressierung fuer diese i.d.R. nicht-Zweierpotenz-Groesse.
+    fmt_size_precise() zeigt krumme Groessen als Kommazahl.
 
 --------------------------------------------------------------------------------
-v2.7  -  Kleinere L1-Testgroessen für CPUs mit kleinerem L1 (z.B. 32 KiB)
+v2.7  -  Kleinere L1-Testgroessen fuer CPUs mit kleinerem L1 (z.B. 32 KiB)
 --------------------------------------------------------------------------------
-Auf einem 8700F (32 KiB L1) lag der 32-KiB-Messpunkt direkt an der
-Cache-Grenze und wurde durch Assoziativitaets-/TLB-/Code-Footprint-Effekte
-leicht verfaelscht. TEST_SIZES und LAT_SIZES um 4 KiB und 8 KiB nach unten
-erweitert, damit auch kleinere L1-Caches mit echtem Abstand zur Grenze
-gemessen werden. Kopfzeile entsprechend auf "4 KiB --> 4 GiB" angepasst.
-
-System-Kopfzeile zeigt jetzt zusaetzlich CPU-Modell (/proc/cpuinfo) und
-Gesamt-RAM-Groesse (sysconf(_SC_PHYS_PAGES)), damit Ergebnisse eindeutig
-einer Hardware-Konfiguration zugeordnet werden koennen.
+  - 32-KiB-Messpunkt lag bei 32 KiB L1 (8700F) direkt an der
+    Cache-Grenze, leicht verfaelscht durch Assoziativitaets-/TLB-/
+    Code-Footprint-Effekte.
+  - TEST_SIZES/LAT_SIZES um 4/8 KiB erweitert, Kopfzeile auf "4 KiB -->
+    4 GiB" angepasst.
+  - System-Kopfzeile zeigt zusaetzlich CPU-Modell und Gesamt-RAM-Groesse.
 
 --------------------------------------------------------------------------------
-v2.6  -  Zusammenfassung überarbeitet: Latenz ergänzt, Farbe pro Cache-Ebene
+v2.6  -  Zusammenfassung ueberarbeitet: Latenz ergaenzt, Farbe pro
+         Cache-Ebene
 --------------------------------------------------------------------------------
-Groessenbereich-Spalte in der Zusammenfassung entfernt (steht schon in der
-System-Kopfzeile). Latenz-Spalte hinzugefuegt: pro Cache-Ebene wird jetzt
-zusaetzlich zur Bandbreite auch die Zugriffslatenz gezeigt, gemessen an
-derselben "groesste Testgroesse"-Logik; LAT_SIZES dafuer um 16/32/64/128 KiB
-erweitert. Farbgebung umgestellt: statt einer festen Farbe pro Spalte
-(SeqRead, SeqWrite, ...) ist jetzt jede Zeile durchgehend in der Farbe
-ihrer Cache-Ebene gehalten (L1 gruen, L2 cyan, L3 gelb, DRAM orange).
+  - Groessenbereich-Spalte entfernt (Redundanz zur System-Kopfzeile).
+  - Latenz-Spalte ergaenzt, gemessen an derselben "groesste
+    Testgroesse"-Logik; LAT_SIZES um 16/32/64/128 KiB erweitert.
+  - Farbgebung pro Zeile nach Cache-Ebene statt pro Spalte/Metrik (L1
+    gruen, L2 cyan, L3 gelb, DRAM orange).
 
 --------------------------------------------------------------------------------
-v2.5  -  Fix: Peak-Werte pro Cache-Ebene durch Spillover verfälscht
+v2.5  -  Fix: Peak-Werte pro Cache-Ebene durch Spillover verfaelscht
 --------------------------------------------------------------------------------
-Bug: Der "Peak" je Cache-Ebene nahm den Maximalwert ueber alle Test-Sizes
-einer Ebene - strukturell fast immer die kleinste Groesse, die am meisten
-vom Spillover der darunterliegenden Ebene profitiert (z.B. DRAM-Peak bei
-128 MiB, knapp ueber der 96-MiB-L3-Grenze, noch groesstenteils
-Cache-beschleunigt).
-  Fix: je Ebene wird jetzt die GROESSTE gemessene Test-Size verwendet
-  (sauberster, am wenigsten kontaminierter Wert). Neue "@Size"-Spalte
-  zeigt, welche Testgroesse konkret herangezogen wurde.
+  - "Peak" je Ebene nahm den Maximalwert ueber alle Test-Sizes -
+    strukturell die kleinste Groesse, am staerksten vom Spillover der
+    darunterliegenden Ebene kontaminiert.
+  - Fix: groesste gemessene Test-Size je Ebene statt Maximalwert. Neue
+    "@Size"-Spalte zeigt die verwendete Testgroesse.
 
 --------------------------------------------------------------------------------
-v2.4  -  Header-Fix + Peak-Werte nach Cache-Ebene aufgeschlüsselt
+v2.4  -  Header-Fix + Peak-Werte nach Cache-Ebene aufgeschluesselt
 --------------------------------------------------------------------------------
-Bug: Kopfzeile zeigte noch "256 KiB --> 4 GiB", obwohl seit v2.3 bereits
-bei 64 KiB gestartet wird. Fix: Text korrigiert.
-
-Verbesserung: Zusammenfassung zeigte bisher nur einen globalen Peak-Wert -
-wenig aussagekraeftig, da der Peak praktisch immer aus L1 stammt.
-  Fix: L1/L2/L3-Groesse werden per sysconf() automatisch erkannt und in
-  der System-Kopfzeile angezeigt. Zusammenfassung listet nun pro
-  Cache-Ebene (L1/L2/L3/DRAM) den jeweiligen Peak fuer alle sechs Metriken
-  einzeln auf; Ebenen ohne Messwerte werden ausgeblendet. TEST_SIZES um
-  16 KiB und 32 KiB ergaenzt, damit auch kleinere L1-Caches (z.B. 48 KiB
-  beim 9800X3D) eigene Messpunkte haben.
+  - Kopfzeile zeigte noch "256 KiB --> 4 GiB" statt "64 KiB --> 4 GiB"
+    (seit v2.3 veraltet).
+  - Zusammenfassung zeigte bisher nur einen globalen Peak - kaum
+    aussagekraeftig, da praktisch immer aus L1. Fix: L1/L2/L3-Groesse per
+    sysconf() erkannt, Zusammenfassung listet Peak pro Cache-Ebene fuer
+    alle sechs Metriken.
+  - TEST_SIZES um 16/32 KiB ergaenzt fuer kleinere L1-Caches.
 
 --------------------------------------------------------------------------------
 v2.3  -  L1-Cache-Abdeckung + Read-Bar entfernt
 --------------------------------------------------------------------------------
-Test-Sizes 64 KiB und 128 KiB ergaenzt, damit auch der L1-Cache in der
-Bandbreitentabelle sichtbar wird (vorher Start erst bei 256 KiB, bereits
-im L2). Read-Bar-Spalte (Balkendiagramm neben Read-GB/s) entfernt - kostete
-bei der Vielzahl an Testgroessen nur Breite ohne Mehrwert.
+  - Test-Sizes 64/128 KiB ergaenzt (vorher Start erst bei 256 KiB,
+    bereits L2).
+  - Read-Bar-Spalte entfernt (kostete bei vielen Testgroessen nur Breite
+    ohne Mehrwert).
 
 --------------------------------------------------------------------------------
-v2.2  -  Fix: Sequential-Ausreißer (Median) + Random war Latenz- statt
+v2.2  -  Fix: Sequential-Ausreisser (Median) + Random war Latenz- statt
          Bandbreiten-gebunden
 --------------------------------------------------------------------------------
-Bug 1: Sequenzieller 512-KiB-Wert unrealistisch hoch (Write bis 313 GB/s).
-  Root Cause: kein Warmup, kein Ausreisser-Filter - Cache-Aufwaermeffekte
-  und Turbo-Boost-Ramp verzerrten einzelne Messlaeufe stark.
-  Fix: mehrere Einzellaeufe + Warmup, Median als Ergebnis. Groessenab-
-  haengige Laufanzahl (<=4 MiB -> 9, <=256 MiB -> 5, sonst 3).
-
-Bug 2: Random-Bandbreite unplausibel niedrig (Faktor 10-40 statt 2-3x
-       ggue. sequenziell).
-  Root Cause: alle Zugriffe liefen in eine gemeinsame "sink"-Variable ->
-  serielle Abhaengigkeitskette, gemessen wurde faktisch Latenz statt
-  Bandbreite.
-  Fix: 32 unabhaengige PRNG-Streams mit getrennten Akkumulatoren,
-  zweiphasiger Ablauf (erst Adressen berechnen+prefetchen, dann
-  Loads/Stores) fuer echte Memory-Level-Parallelism.
+  - Sequenzieller 512-KiB-Wert unrealistisch hoch (Write bis 313 GB/s) -
+    kein Warmup, kein Ausreisser-Filter, Cache-Aufwaermeffekte und
+    Turbo-Boost-Ramp verzerrten Einzelmessungen.
+  - Fix: mehrere Einzellaeufe + Warmup, Median als Ergebnis,
+    groessenabhaengige Laufanzahl (<=4 MiB -> 9, <=256 MiB -> 5, sonst 3).
+  - Random-Bandbreite unplausibel niedrig (Faktor 10-40 statt 2-3x) -
+    alle Zugriffe liefen in eine gemeinsame Sink-Variable, serielle
+    Abhaengigkeitskette, gemessen wurde faktisch Latenz statt Bandbreite.
+  - Fix: 32 unabhaengige PRNG-Streams mit getrennten Akkumulatoren,
+    zweiphasiger Ablauf (Adressen berechnen+prefetchen, dann
+    Loads/Stores) fuer echte Memory-Level-Parallelism.
 
 --------------------------------------------------------------------------------
 v2.1  -  Fix: 64-MB-Deckel bei Random + erweiterte Latenz-Kurve
 --------------------------------------------------------------------------------
-Bug 1: Random-Bandbreite bei Groessen > 64 MB unrealistisch konstant.
-  Root Cause: die Random-Index-Tabelle aus v2.0 war fest auf 64 MB
-  gedeckelt, groessere Test-Sizes trafen so immer dieselben, im L3
-  haengengebliebenen Offsets.
-  Fix: vorab berechnete Tabelle durch xorshift64-PRNG ersetzt, der
-  Offsets ueber den kompletten aktuellen Puffer verteilt.
-
-Bug 2: Latenz-Kurve endete bei 64 MiB, DRAM-Bereich fehlte komplett.
-  Fix: LAT_SIZES auf 23 Stufen bis 4 GiB erweitert.
+  - Random-Bandbreite bei Groessen > 64 MB unrealistisch konstant -
+    Random-Index-Tabelle war fest auf 64 MB gedeckelt, groessere
+    Test-Sizes trafen immer dieselben, im L3 haengengebliebenen Offsets.
+  - Fix: vorab berechnete Tabelle durch xorshift64-PRNG ersetzt, Offsets
+    ueber den kompletten aktuellen Puffer verteilt.
+  - Latenz-Kurve endete bei 64 MiB, DRAM-Bereich fehlte komplett -
+    LAT_SIZES auf 23 Stufen bis 4 GiB erweitert.
 
 --------------------------------------------------------------------------------
 v2.0  -  Aufteilung in Sequential und Random
 --------------------------------------------------------------------------------
-Auf Nutzerwunsch: Trennung der Bandbreitenmessung in Sequential und
-Random, jeweils mit Read/Write/Copy, ueber eine Test-Size-Tabelle von
-256 KiB bis 4 GiB statt einer festen Puffergroesse. Random-Adressierung
-zunaechst ueber eine vorab geshuffelte Index-Tabelle (Fisher-Yates).
-`-fast`-Flag fuer kuerzere Messzeit (0.5s statt 1.5s) hinzugefuegt,
-Puffergroesse per Kommandozeilenargument einstellbar.
-
-Root Cause fuer spaetere Bugs (siehe v2.1): Random-Index-Tabelle war fest
-auf 64 MB Kapazitaet angelegt, unabhaengig von der tatsaechlichen
-Test-Size.
+  - Trennung der Bandbreitenmessung in Sequential und Random, jeweils
+    Read/Write/Copy, ueber Test-Size-Tabelle von 256 KiB bis 4 GiB statt
+    fester Puffergroesse.
+  - Random-Adressierung zunaechst ueber vorab geshuffelte Index-Tabelle
+    (Fisher-Yates) - fest auf 64 MB Kapazitaet angelegt (Root Cause fuer
+    v2.1).
+  - -fast-Flag fuer kuerzere Messzeit (0.5s statt 1.5s), Puffergroesse
+    per Kommandozeilenargument einstellbar.
 
 --------------------------------------------------------------------------------
 v1.0  -  Initiale Version
 --------------------------------------------------------------------------------
-Erste lauffaehige Version. Read-Benchmark (64-Bit-Unrolling), Write
-(memset()), Copy (memcpy(), STREAM-artig), Latenz-Benchmark (Pointer-
-Chasing ueber Fisher-Yates-geshuffelte Liste). Fester Puffer von 512 MB
-(konfigurierbar), Terminalausgabe mit ANSI-Farben und Balkendiagrammen
-(AIDA64-Stil), Latenz-Kurve ueber 13 Groessen von 256 KB bis 64 MB.
-
-Jeder Benchmark lief zeitbasiert (2s Messzeit), daraus direkt eine
-einzelne Bandbreite berechnet - noch ohne Median/Mehrfachlaeufe.
+  - Read-Benchmark (64-Bit-Unrolling), Write (memset()), Copy (memcpy(),
+    STREAM-artig), Latenz-Benchmark (Pointer-Chasing ueber
+    Fisher-Yates-geshuffelte Liste).
+  - Fester Puffer von 512 MB (konfigurierbar), Terminalausgabe mit
+    ANSI-Farben und Balkendiagrammen (AIDA64-Stil), Latenz-Kurve ueber
+    13 Groessen von 256 KB bis 64 MB.
+  - Jeder Benchmark lief zeitbasiert (2s Messzeit), direkt eine einzelne
+    Bandbreite berechnet - noch ohne Median/Mehrfachlaeufe.
 
 ================================================================================
