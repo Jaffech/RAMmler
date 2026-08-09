@@ -99,7 +99,7 @@ sudo taskset -c 0 ./membench      # an einen festen Kern binden (Linux, root)
 ## Ausgabe-Beispiel (Kurzform)
 
 ```
-membench v3.2  -  RAM Bandwidth & Latency Benchmark
+membench v4.0  -  RAM Bandwidth & Latency Benchmark
 
   System
   +- CPU         AMD Ryzen 9 9800X3D

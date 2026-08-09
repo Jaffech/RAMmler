@@ -1,5 +1,5 @@
 /*
- * membench v3.2 - RAM Bandwidth & Latency Benchmark
+ * membench v4.0 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy ueber alle Testgroessen
  * Kompilierung Linux:   gcc -O3 -march=native -o membench membench.c -lm
  * Kompilierung Windows: x86_64-w64-mingw32-gcc -O3 -march=native -static \
@@ -14,6 +14,7 @@
 #include <time.h>
 #include <math.h>
 #include <immintrin.h>
+#include <pthread.h>
 
 #ifdef _WIN32
   #define WIN32_LEAN_AND_MEAN
@@ -142,6 +143,25 @@ static int cache_level_of(size_t sz, const CacheInfo *c) {
     if (sz <= c->l3) return 2;   /* L3   */
     return 3;                    /* DRAM */
 }
+
+/* ─── Kernanzahl-Erkennung ────────────────────────────────────────────
+ * Liefert LOGISCHE Prozessoren (inkl. SMT/Hyperthreading-Geschwister) -
+ * fuer Speicherbandbreite ueblich und ausreichend (kein Bedarf, physische
+ * Kerne separat zu erkennen); Default fuer Multi-Threading, per -t/--threads
+ * ueberschreibbar. */
+#ifdef _WIN32
+static int detect_core_count(void) {
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    int n = (int)si.dwNumberOfProcessors;
+    return (n > 0) ? n : 1;
+}
+#else
+static int detect_core_count(void) {
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return (n > 0) ? (int)n : 1;
+}
+#endif
 
 /* ─── CPU-Modell & RAM-Groesse ───────────────────────────────────────
  * Linux: CPU-Modell aus /proc/cpuinfo ("model name"-Zeile), RAM-Gesamtgroesse
@@ -539,6 +559,103 @@ static double rnd_copy_bench_mod(char *dst, const char *src, size_t size) {
     return (double)iters * 8 / ((t1 - t0) / 1e9) / 1e9;
 }
 
+/* ─── Multi-Threading-Dispatch ───────────────────────────────────────
+ *
+ * L1/L2 sind pro-Kern-privat - ueber mehrere Kerne "aggregieren" ergibt
+ * dort kein sinnvolles Einzelmass (main() ruft diese Wrapper daher nur
+ * fuer Groessen > L2 mit threads > 1 auf, sonst threads == 1). Ab L3
+ * (shared, insbesondere bei V-Cache) und DRAM (physisch shared) ist
+ * Multi-Threading dagegen der richtige Hebel: ein einzelner Kern hat nur
+ * begrenzt viele Requests gleichzeitig in-flight (Load-Queue-Tiefe),
+ * unabhaengig davon wie clever die Software das organisiert - der
+ * Speichercontroller kann aber deutlich mehr parallele Requests bedienen,
+ * als ein einzelner Kern anfordern kann.
+ *
+ * Methode (wie Intel MLC/AIDA64 fuer Multi-Thread-Bandbreite): der
+ * Puffer wird in N disjunkte, 64-Byte-ausgerichtete Chunks aufgeteilt -
+ * je ein Thread pro Chunk, jeder Thread ruft die UNVERAENDERTE
+ * Single-Core-Kernel-Funktion (seq_read_bench() etc.) auf sein eigenes
+ * Stueck auf. Jeder Thread misst dabei bereits kontinuierlich unter
+ * Volllast der anderen Threads (kein synchronisierter "gemeinsamer
+ * Pass" noetig) - aggregierte Bandbreite = Summe der einzelnen,
+ * bereits kontentions-ehrlichen Thread-Ergebnisse. Disjunkte Chunks
+ * statt geteiltem Vollpuffer vermeiden Cache-Coherence-Rauschen
+ * (MESI-Ping-Pong) zwischen den Threads, das die Messung sonst
+ * verfaelschen wuerde. */
+
+typedef double (*ReadFn)(const char *, size_t);
+typedef double (*WriteFn)(char *, size_t);
+typedef double (*CopyFn)(char *, const char *, size_t);
+
+typedef struct { ReadFn fn; const char *buf; size_t size; double result; } ReadJob;
+static void *read_job_thread(void *arg) {
+    ReadJob *j = (ReadJob *)arg;
+    j->result = j->fn(j->buf, j->size);
+    return NULL;
+}
+static double run_read_mt(ReadFn fn, const char *buf, size_t size, int threads) {
+    if (threads <= 1) return fn(buf, size);
+    size_t chunk = (size / (size_t)threads) & ~(size_t)63;
+    if (chunk == 0) return fn(buf, size);  /* zu klein zum Aufteilen */
+    pthread_t tid[threads];
+    ReadJob jobs[threads];
+    for (int i = 0; i < threads; i++) {
+        size_t off = (size_t)i * chunk;
+        jobs[i].fn = fn; jobs[i].buf = buf + off; jobs[i].result = 0;
+        jobs[i].size = (i == threads - 1) ? (size - off) : chunk;
+        pthread_create(&tid[i], NULL, read_job_thread, &jobs[i]);
+    }
+    double total = 0;
+    for (int i = 0; i < threads; i++) { pthread_join(tid[i], NULL); total += jobs[i].result; }
+    return total;
+}
+
+typedef struct { WriteFn fn; char *buf; size_t size; double result; } WriteJob;
+static void *write_job_thread(void *arg) {
+    WriteJob *j = (WriteJob *)arg;
+    j->result = j->fn(j->buf, j->size);
+    return NULL;
+}
+static double run_write_mt(WriteFn fn, char *buf, size_t size, int threads) {
+    if (threads <= 1) return fn(buf, size);
+    size_t chunk = (size / (size_t)threads) & ~(size_t)63;
+    if (chunk == 0) return fn(buf, size);
+    pthread_t tid[threads];
+    WriteJob jobs[threads];
+    for (int i = 0; i < threads; i++) {
+        size_t off = (size_t)i * chunk;
+        jobs[i].fn = fn; jobs[i].buf = buf + off; jobs[i].result = 0;
+        jobs[i].size = (i == threads - 1) ? (size - off) : chunk;
+        pthread_create(&tid[i], NULL, write_job_thread, &jobs[i]);
+    }
+    double total = 0;
+    for (int i = 0; i < threads; i++) { pthread_join(tid[i], NULL); total += jobs[i].result; }
+    return total;
+}
+
+typedef struct { CopyFn fn; char *dst; const char *src; size_t size; double result; } CopyJob;
+static void *copy_job_thread(void *arg) {
+    CopyJob *j = (CopyJob *)arg;
+    j->result = j->fn(j->dst, j->src, j->size);
+    return NULL;
+}
+static double run_copy_mt(CopyFn fn, char *dst, const char *src, size_t size, int threads) {
+    if (threads <= 1) return fn(dst, src, size);
+    size_t chunk = (size / (size_t)threads) & ~(size_t)63;
+    if (chunk == 0) return fn(dst, src, size);
+    pthread_t tid[threads];
+    CopyJob jobs[threads];
+    for (int i = 0; i < threads; i++) {
+        size_t off = (size_t)i * chunk;
+        jobs[i].fn = fn; jobs[i].dst = dst + off; jobs[i].src = src + off; jobs[i].result = 0;
+        jobs[i].size = (i == threads - 1) ? (size - off) : chunk;
+        pthread_create(&tid[i], NULL, copy_job_thread, &jobs[i]);
+    }
+    double total = 0;
+    for (int i = 0; i < threads; i++) { pthread_join(tid[i], NULL); total += jobs[i].result; }
+    return total;
+}
+
 /* ─── Latenz (Pointer Chasing) ───────────────────────────────────── */
 
 static double bench_latency(size_t size_bytes) {
@@ -606,7 +723,7 @@ static const char *bw_color(double bw, double max, int ch) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  membench v3.2" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  membench v4.0" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  4 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }
@@ -702,7 +819,7 @@ static void get_os_info(OSInfo *o) {
 }
 #endif
 
-static void print_sysinfo(size_t max_mb, const CacheInfo *c) {
+static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads, int threads_manual) {
     OSInfo u; get_os_info(&u);
     char l1s[16], l2s[16], l3s[16];
     fmt_size(l1s, c->l1); fmt_size(l2s, c->l2); fmt_size(l3s, c->l3);
@@ -719,6 +836,8 @@ static void print_sysinfo(size_t max_mb, const CacheInfo *c) {
     printf(GRAY "  +- " RESET "Hostname    " CYAN "%s\n"    RESET, u.hostname);
     printf(GRAY "  +- " RESET "Cache       " CYAN "L1 %s  |  L2 %s  |  L3 %s\n" RESET,
            l1s, l2s, l3s);
+    printf(GRAY "  +- " RESET "Threads     " CYAN "%d%s\n" RESET,
+           threads, threads_manual ? " (manual)" : " (auto-detected, above L2 only)");
     printf(GRAY "  `- " RESET "Max Alloc   " CYAN "%zu MiB\n\n" RESET, max_mb);
 }
 
@@ -852,19 +971,31 @@ int main(int argc, char *argv[]) {
 #ifdef _WIN32
     enable_ansi_console();
 #endif
-    size_t max_mb       = 4096;
-    int    fast         = 0;
-    int    skip_confirm = 0;
+    size_t max_mb          = 4096;
+    int    fast            = 0;
+    int    skip_confirm    = 0;
+    int    threads_override = 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-fast") == 0 || strcmp(argv[i], "--fast") == 0)
             fast = 1;
         else if (strcmp(argv[i], "-y") == 0 || strcmp(argv[i], "--yes") == 0)
             skip_confirm = 1;
+        else if ((strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "--threads") == 0)
+                 && i + 1 < argc)
+            threads_override = atoi(argv[++i]);
         else
             max_mb = (size_t)atoi(argv[i]);
     }
     if (fast) BENCH_SEC = 0.5;
     srand((unsigned)time(NULL));
+
+    /* Kernanzahl: -t/--threads override, sonst automatische Erkennung.
+     * Obergrenze 256 als Sicherheitsnetz gegen die VLA-basierten Thread-
+     * Arrays in run_*_mt() bei versehentlicher Fehleingabe. */
+    int threads = (threads_override > 0) ? threads_override : detect_core_count();
+    if (threads < 1)   threads = 1;
+    if (threads > 256) threads = 256;
+    int threads_manual = (threads_override > 0);
 
     size_t max_size = 0;
     for (int i = 0; i < N_SIZES; i++)
@@ -891,7 +1022,7 @@ int main(int argc, char *argv[]) {
     int dram_valid = (dram_target > cache.l3);
 
     print_header();
-    print_sysinfo(max_mb, &cache);
+    print_sysinfo(max_mb, &cache, threads, threads_manual);
 
     if (!skip_confirm && !confirm_start()) {
         printf(GRAY "  Aborted.\n" RESET);
@@ -932,12 +1063,16 @@ int main(int argc, char *argv[]) {
         if (sz > max_mb*MB) continue;
         char szlbl[16]; fmt_size(szlbl, sz);
 
-        progress("Sequential","Read",  szlbl); rows[i].seq_read  = seq_read_bench (buf_a, sz);
-        progress("Sequential","Write", szlbl); rows[i].seq_write = seq_write_bench(buf_a, sz);
-        progress("Sequential","Copy",  szlbl); rows[i].seq_copy  = seq_copy_bench (buf_b, buf_a, sz);
-        progress("Random",    "Read",  szlbl); rows[i].rnd_read  = rnd_read_bench (buf_a, sz);
-        progress("Random",    "Write", szlbl); rows[i].rnd_write = rnd_write_bench(buf_a, sz);
-        progress("Random",    "Copy",  szlbl); rows[i].rnd_copy  = rnd_copy_bench (buf_b, buf_a, sz);
+        /* L1/L2 sind pro-Kern-privat - Multi-Threading nur oberhalb L2
+         * (siehe Kommentar am Multi-Threading-Dispatch weiter oben). */
+        int t = (threads > 1 && sz > cache.l2) ? threads : 1;
+
+        progress("Sequential","Read",  szlbl); rows[i].seq_read  = run_read_mt (seq_read_bench,  buf_a, sz, t);
+        progress("Sequential","Write", szlbl); rows[i].seq_write = run_write_mt(seq_write_bench, buf_a, sz, t);
+        progress("Sequential","Copy",  szlbl); rows[i].seq_copy  = run_copy_mt (seq_copy_bench,  buf_b, buf_a, sz, t);
+        progress("Random",    "Read",  szlbl); rows[i].rnd_read  = run_read_mt (rnd_read_bench,  buf_a, sz, t);
+        progress("Random",    "Write", szlbl); rows[i].rnd_write = run_write_mt(rnd_write_bench, buf_a, sz, t);
+        progress("Random",    "Copy",  szlbl); rows[i].rnd_copy  = run_copy_mt (rnd_copy_bench,  buf_b, buf_a, sz, t);
 
         double sv[] = {rows[i].seq_read, rows[i].seq_write, rows[i].seq_copy};
         double rv[] = {rows[i].rnd_read, rows[i].rnd_write, rows[i].rnd_copy};
@@ -952,13 +1087,14 @@ int main(int argc, char *argv[]) {
      * basierten rnd_*_bench_mod()-Varianten statt der Bitmasken-Version. */
     BWRow dram_row; double dram_lat = -1.0;
     if (dram_valid) {
+        int t = (threads > 1) ? threads : 1;
         char szlbl[16]; fmt_size_precise(szlbl, dram_target);
-        progress("DRAM Point","Read",   szlbl); dram_row.seq_read  = seq_read_bench (buf_a, dram_target);
-        progress("DRAM Point","Write",  szlbl); dram_row.seq_write = seq_write_bench(buf_a, dram_target);
-        progress("DRAM Point","Copy",   szlbl); dram_row.seq_copy  = seq_copy_bench (buf_b, buf_a, dram_target);
-        progress("DRAM Point","RRead",  szlbl); dram_row.rnd_read  = rnd_read_bench_mod (buf_a, dram_target);
-        progress("DRAM Point","RWrite", szlbl); dram_row.rnd_write = rnd_write_bench_mod(buf_a, dram_target);
-        progress("DRAM Point","RCopy",  szlbl); dram_row.rnd_copy  = rnd_copy_bench_mod (buf_b, buf_a, dram_target);
+        progress("DRAM Point","Read",   szlbl); dram_row.seq_read  = run_read_mt (seq_read_bench,      buf_a, dram_target, t);
+        progress("DRAM Point","Write",  szlbl); dram_row.seq_write = run_write_mt(seq_write_bench,     buf_a, dram_target, t);
+        progress("DRAM Point","Copy",   szlbl); dram_row.seq_copy  = run_copy_mt (seq_copy_bench,       buf_b, buf_a, dram_target, t);
+        progress("DRAM Point","RRead",  szlbl); dram_row.rnd_read  = run_read_mt (rnd_read_bench_mod,   buf_a, dram_target, t);
+        progress("DRAM Point","RWrite", szlbl); dram_row.rnd_write = run_write_mt(rnd_write_bench_mod,  buf_a, dram_target, t);
+        progress("DRAM Point","RCopy",  szlbl); dram_row.rnd_copy  = run_copy_mt (rnd_copy_bench_mod,   buf_b, buf_a, dram_target, t);
         progress("DRAM Point","Latency",szlbl); dram_lat           = bench_latency(dram_target);
     }
 
@@ -1044,7 +1180,9 @@ int main(int argc, char *argv[]) {
            "        sudo taskset -c 0 ./membench\n"
            "        ./membench -fast         -- faster run (0.5s/test)\n"
            "        ./membench 2048          -- max 2 GiB buffer\n"
-           "        ./membench -y            -- skip start prompt (for scripts)\n" RESET);
+           "        ./membench -y            -- skip start prompt (for scripts)\n"
+           "        ./membench -t 1          -- force single-threaded (compare)\n"
+           "  Multi-threading applies above L2 only (L1/L2 stay single-core).\n" RESET);
     sep(1, 80);
 
     free(buf_a); free(buf_b);

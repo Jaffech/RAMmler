@@ -3,6 +3,41 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+v4.0  -  Multi-Threading fuer L3/DRAM-Bandbreite (Sequential + Random)
+--------------------------------------------------------------------------------
+Auf Nutzerwunsch: Random-Bandbreite war auf realer Hardware (9800X3D) mit
+Faktor ~17x unter Sequential deutlich niedriger als erwartet. Ein einzelner
+Kern hat nur begrenzt viele Speicherzugriffe gleichzeitig in-flight
+(Load-Queue-Tiefe) - unabhaengig von Software-Tricks. Der Speichercontroller
+kann aber deutlich mehr parallele Requests bedienen, als ein Kern anfordern
+kann. Ausserdem soll das Tool auf 8-, 16- und 24-Kern-CPUs (9800X3D,
+9950X3D, i9-14900K) gleichermassen sinnvolle Zahlen liefern - dafuer
+braucht es Kernzahl-Skalierung statt eines fixen Single-Core-Ansatzes.
+
+Neuer Multi-Threading-Dispatch-Layer: Puffer wird pro Test in N disjunkte,
+64-Byte-ausgerichtete Chunks aufgeteilt, je ein Thread pro Chunk ruft die
+UNVERAENDERTE Single-Core-Kernel-Funktion auf sein eigenes Stueck auf
+(Methode wie Intel MLC/AIDA64 fuer Multi-Thread-Bandbreite) - aggregierte
+Bandbreite = Summe der einzelnen, bereits unter Volllast der anderen
+Threads gemessenen Ergebnisse. Kernzahl automatisch per
+sysconf(_SC_NPROCESSORS_ONLN)/GetSystemInfo() erkannt, per
+`-t`/`--threads` ueberschreibbar (u.a. fuer `-t 1`-Vergleich mit dem alten
+Verhalten). Neue Threads-Zeile in der System-Kopfzeile.
+
+Bewusste Design-Entscheidung: Multi-Threading gilt NUR oberhalb L2 - L1/L2
+sind pro-Kern-private Ressourcen, ein aggregierter "Multi-Core-L1-Wert"
+waere kein sinnvolles Einzelmass. Latenz-Kurve bleibt komplett
+single-threaded (misst bewusst unbelastete Zugriffslatenz - "Loaded
+Latency" waere eine andere Metrik). Neue pthread-Abhaengigkeit (`-lpthread`
+im Makefile, beide Plattformen - unter MinGW ueber winpthreads, gleiches
+Vorgehen wie zuvor bei RAMpage etabliert).
+
+Verifiziert: Linux- + Windows-Build (0 Warnings), Wine-Test mit
+Multi-Threading (inkl. ungerader Thread-Anzahl fuer die Rest-Chunk-Logik),
+kompletter fehlerfreier Lauf mit -t Override, Default-Autoerkennung und
+Grenzfall -t 0.
+
+--------------------------------------------------------------------------------
 v3.2  -  RtlGetVersion()-basierte Windows-Erkennung + englische UI
 --------------------------------------------------------------------------------
 Auf Anregung eines Kollegen (Aenderungen zunaechst mit ChatGPT an einer
