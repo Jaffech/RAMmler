@@ -1,4 +1,4 @@
-# membench
+# RAMmler
 
 RAM-Bandbreiten- und Latenz-Benchmark für Linux und Windows, im Stil von
 AIDA64: Sequential- und Random-Bandbreite (Read/Write/Copy) über einen
@@ -13,13 +13,13 @@ egal ob z.B. 32 KiB oder 48 KiB L1-Cache.
 
 ### Linux
 ```bash
-make                  # entspricht: gcc -O3 -march=native -Wall -Wextra -o membench membench.c -lm
+make                  # entspricht: gcc -O3 -march=native -Wall -Wextra -o RAMmler RAMmler.c -lm
 ```
 
 ### Windows (Cross-Compile via MinGW)
 ```bash
 make windows          # entspricht: x86_64-w64-mingw32-gcc -O3 -Wall -Wextra -static \
-                       #               -o membench.exe membench.c -lm -ladvapi32
+                       #               -o RAMmler.exe RAMmler.c -lm -ladvapi32
 ```
 `-march=native` wird beim Windows-Build bewusst **nicht** gesetzt: Da hier
 für eine andere Maschine cross-kompiliert wird, würde `-march=native` die
@@ -32,20 +32,20 @@ gefahrlos ergänzen.
 Weitere Targets:
 ```bash
 make debug            # -O0 -g Debug-Build
-make clean             # Aufräumen (membench, membench.exe)
+make clean             # Aufräumen (RAMmler, RAMmler.exe)
 ```
 
 ## Verwendung
 
 ```bash
-./membench                  # Standardlauf, max. 4096 MiB Puffer
-./membench 2048              # max. 2 GiB Puffer (z.B. bei wenig freiem RAM)
-./membench -fast             # schneller Durchlauf, 0.5s statt 1.5s pro Test
-./membench -fast 1024        # beides kombiniert
-./membench -y                # Start-Abfrage überspringen (für Skripte)
+./RAMmler                  # Standardlauf, max. 4096 MiB Puffer
+./RAMmler 2048              # max. 2 GiB Puffer (z.B. bei wenig freiem RAM)
+./RAMmler -fast             # schneller Durchlauf, 0.5s statt 1.5s pro Test
+./RAMmler -fast 1024        # beides kombiniert
+./RAMmler -y                # Start-Abfrage überspringen (für Skripte)
 ```
 
-Unter Windows entsprechend `membench.exe` statt `./membench` - auch per
+Unter Windows entsprechend `RAMmler.exe` statt `./RAMmler` - auch per
 Doppelklick startbar.
 
 Nach der System-Info-Ausgabe fragt das Programm **"Start test? [y/N]"**,
@@ -60,7 +60,7 @@ wäre.
 
 Für aussagekräftigere Werte (weniger Jitter durch Scheduler/Turbo-Boost):
 ```bash
-sudo taskset -c 0 ./membench      # an einen festen Kern binden (Linux, root)
+sudo taskset -c 0 ./RAMmler      # an einen festen Kern binden (Linux, root)
 ```
 
 ## Was gemessen wird
@@ -99,7 +99,7 @@ sudo taskset -c 0 ./membench      # an einen festen Kern binden (Linux, root)
 ## Ausgabe-Beispiel (Kurzform)
 
 ```
-membench v4.0  -  RAM Bandwidth & Latency Benchmark
+RAMmler v4.1  -  RAM Bandwidth & Latency Benchmark
 
   System
   +- CPU         AMD Ryzen 9 9800X3D

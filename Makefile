@@ -1,11 +1,11 @@
 CC      := gcc
-TARGET  := membench
-SRC     := membench.c
+TARGET  := RAMmler
+SRC     := RAMmler.c
 CFLAGS  := -O3 -march=native -Wall -Wextra
 LDLIBS  := -lm -lpthread
 
 WIN_CC      := x86_64-w64-mingw32-gcc
-WIN_TARGET  := membench.exe
+WIN_TARGET  := RAMmler.exe
 WIN_CFLAGS  := -O3 -Wall -Wextra -static
 WIN_LDLIBS  := -lm -lpthread -ladvapi32
 
@@ -24,4 +24,3 @@ windows: $(SRC)
 
 clean:
 	rm -f $(TARGET) $(WIN_TARGET)
-

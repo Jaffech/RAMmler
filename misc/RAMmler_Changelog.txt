@@ -1,6 +1,22 @@
 ================================================================================
- membench - Changelog
+ RAMmler - Changelog
 ================================================================================
+
+--------------------------------------------------------------------------------
+v4.1  -  Umbenennung: membench -> RAMmler
+--------------------------------------------------------------------------------
+Auf Nutzerwunsch, mit eigenem Logo-Konzept (Hase/"Rammler" als Anspielung
+auf RAM): Projekt und Binary von membench auf RAMmler umbenannt. Rein
+kosmetische Aenderung, keine funktionale Auswirkung.
+
+Umbenannt: Quelldatei (`membench.c` -> `RAMmler.c`), Binary-Ziele in
+Makefile (`membench`/`membench.exe` -> `RAMmler`/`RAMmler.exe`), Header-
+Kommentar, Programm-Kopfzeile ("membench vX.X" -> "RAMmler vX.X"), alle
+Tipp-/Beispielaufrufe (`./membench ...` -> `./RAMmler ...`), sowie
+Changelog- und Status-Dokument-Dateinamen.
+
+Verifiziert: Linux- + Windows-Build (0 Warnings), Wine-Test bestaetigt
+korrekten neuen Namen in Kopfzeile und Tipp-Block.
 
 --------------------------------------------------------------------------------
 v4.0  -  Multi-Threading fuer L3/DRAM-Bandbreite (Sequential + Random)
@@ -84,7 +100,7 @@ Bestaetigungspfade sowie des Pause-Prompts am Programmende.
 v3.0  -  Windows-Portierung (Cross-Compile via MinGW)
 --------------------------------------------------------------------------------
 Auf Nutzerwunsch, nach demselben inline-#ifdef-Muster wie zuvor bei
-RAMpage: Linux-APIs direkt in membench.c gegen Windows-Aequivalente
+RAMpage: Linux-APIs direkt in RAMmler.c gegen Windows-Aequivalente
 gestellt, kein separates Plattform-Modul.
   Ersetzt: sysconf(_SC_LEVELx_CACHE_SIZE) -> GetLogicalProcessorInfor-
   mation(); /proc/cpuinfo -> Registry ProcessorNameString;

@@ -1,9 +1,9 @@
 /*
- * membench v4.0 - RAM Bandwidth & Latency Benchmark
+ * RAMmler v4.1 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy ueber alle Testgroessen
- * Kompilierung Linux:   gcc -O3 -march=native -o membench membench.c -lm
+ * Kompilierung Linux:   gcc -O3 -march=native -o RAMmler RAMmler.c -lm
  * Kompilierung Windows: x86_64-w64-mingw32-gcc -O3 -march=native -static \
- *                         -o membench.exe membench.c -lm -ladvapi32
+ *                         -o RAMmler.exe RAMmler.c -lm -ladvapi32
  */
 
 #define _GNU_SOURCE
@@ -723,7 +723,7 @@ static const char *bw_color(double bw, double max, int ch) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  membench v4.0" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  RAMmler v4.1" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  4 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }
@@ -1037,7 +1037,7 @@ int main(int argc, char *argv[]) {
     char *buf_b = (char *)malloc(max_size);
     if (!buf_a || !buf_b) {
         fprintf(stderr,"Allocation failed (%zu MiB).\n"
-                "Use a smaller limit: ./membench <MiB>\n", max_mb);
+                "Use a smaller limit: ./RAMmler <MiB>\n", max_mb);
         free(buf_a); free(buf_b);
 #ifdef _WIN32
         win_pause_exit();
@@ -1177,11 +1177,11 @@ int main(int argc, char *argv[]) {
 
     printf("\n" GRAY DIM
            "  Tip: root + performance governor for more precise values\n"
-           "        sudo taskset -c 0 ./membench\n"
-           "        ./membench -fast         -- faster run (0.5s/test)\n"
-           "        ./membench 2048          -- max 2 GiB buffer\n"
-           "        ./membench -y            -- skip start prompt (for scripts)\n"
-           "        ./membench -t 1          -- force single-threaded (compare)\n"
+           "        sudo taskset -c 0 ./RAMmler\n"
+           "        ./RAMmler -fast         -- faster run (0.5s/test)\n"
+           "        ./RAMmler 2048          -- max 2 GiB buffer\n"
+           "        ./RAMmler -y            -- skip start prompt (for scripts)\n"
+           "        ./RAMmler -t 1          -- force single-threaded (compare)\n"
            "  Multi-threading applies above L2 only (L1/L2 stay single-core).\n" RESET);
     sep(1, 80);
 
