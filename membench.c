@@ -1,5 +1,5 @@
 /*
- * membench v3.0 - RAM Bandwidth & Latency Benchmark
+ * membench v3.1 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy ueber alle Testgroessen
  * Kompilierung Linux:   gcc -O3 -march=native -o membench membench.c -lm
  * Kompilierung Windows: x86_64-w64-mingw32-gcc -O3 -march=native -static \
@@ -606,7 +606,7 @@ static const char *bw_color(double bw, double max, int ch) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  membench v3.0" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  membench v3.1" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  4 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }
@@ -781,17 +781,44 @@ static void enable_ansi_console(void) {
 }
 #endif
 
+#ifdef _WIN32
+/* Ohne das schliesst sich das Konsolenfenster bei Doppelklick-Start sofort
+ * nach Programmende - der Nutzer sieht das Ergebnis nie. Wird an jedem
+ * Exit-Pfad in main() aufgerufen (frueher Abbruch, Allokationsfehler,
+ * regulaeres Ende). Unter Linux nicht noetig, da dort ueblicherweise aus
+ * einem bereits offenen Terminal heraus gestartet wird. */
+static void win_pause_exit(void) {
+    printf(GRAY "\n  Taste druecken zum Beenden..." RESET);
+    fflush(stdout);
+    getchar();
+}
+#endif
+
+/* Sicherheitsabfrage vor Testbeginn - verhindert versehentliches Starten
+ * (z.B. Doppelklick aus Neugier, ohne dass gerade Zeit/RAM-Spielraum fuer
+ * einen laengeren Lauf ist). Mit -y/--yes ueberspringbar fuer Skripte. */
+static int confirm_start(void) {
+    printf(BOLD YELLOW "  Test starten? " RESET GRAY "[j/N]: " RESET);
+    fflush(stdout);
+    char line[64];
+    if (!fgets(line, sizeof(line), stdin)) return 0;
+    return (line[0] == 'j' || line[0] == 'J' || line[0] == 'y' || line[0] == 'Y');
+}
+
 /* ─── main ───────────────────────────────────────────────────────── */
 
 int main(int argc, char *argv[]) {
 #ifdef _WIN32
     enable_ansi_console();
 #endif
-    size_t max_mb = 4096;
-    int    fast   = 0;
+    size_t max_mb       = 4096;
+    int    fast         = 0;
+    int    skip_confirm = 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-fast") == 0 || strcmp(argv[i], "--fast") == 0)
             fast = 1;
+        else if (strcmp(argv[i], "-y") == 0 || strcmp(argv[i], "--yes") == 0)
+            skip_confirm = 1;
         else
             max_mb = (size_t)atoi(argv[i]);
     }
@@ -803,7 +830,13 @@ int main(int argc, char *argv[]) {
         if (TEST_SIZES[i] <= max_mb*MB && TEST_SIZES[i] > max_size)
             max_size = TEST_SIZES[i];
 
-    if (max_size == 0) { fprintf(stderr,"Kein gueltiger Testbereich.\n"); return 1; }
+    if (max_size == 0) {
+        fprintf(stderr,"Kein gueltiger Testbereich.\n");
+#ifdef _WIN32
+        win_pause_exit();
+#endif
+        return 1;
+    }
 
     CacheInfo cache = detect_cache_sizes();
 
@@ -816,18 +849,31 @@ int main(int argc, char *argv[]) {
     if (dram_target > max_size) dram_target = max_size;
     int dram_valid = (dram_target > cache.l3);
 
+    print_header();
+    print_sysinfo(max_mb, &cache);
+
+    if (!skip_confirm && !confirm_start()) {
+        printf(GRAY "  Abgebrochen.\n" RESET);
+#ifdef _WIN32
+        win_pause_exit();
+#endif
+        return 0;
+    }
+    printf("\n");
+
     char *buf_a = (char *)malloc(max_size);
     char *buf_b = (char *)malloc(max_size);
     if (!buf_a || !buf_b) {
         fprintf(stderr,"Allokation fehlgeschlagen (%zu MiB).\n"
                 "Kleinere Grenze: ./membench <MiB>\n", max_mb);
-        free(buf_a); free(buf_b); return 1;
+        free(buf_a); free(buf_b);
+#ifdef _WIN32
+        win_pause_exit();
+#endif
+        return 1;
     }
     memset(buf_a, 0xAA, max_size);
     memset(buf_b, 0x55, max_size);
-
-    print_header();
-    print_sysinfo(max_mb, &cache);
 
     int n_valid = 0;
     for (int i = 0; i < N_SIZES; i++)
@@ -956,9 +1002,13 @@ int main(int argc, char *argv[]) {
            "  Tipp: root + Performance-Governor fuer praezisere Werte\n"
            "        sudo taskset -c 0 ./membench\n"
            "        ./membench -fast         -- schneller Durchlauf (0.5s/Test)\n"
-           "        ./membench 2048          -- max 2 GiB Buffer\n" RESET);
+           "        ./membench 2048          -- max 2 GiB Buffer\n"
+           "        ./membench -y            -- Start-Abfrage ueberspringen (Skripte)\n" RESET);
     sep(1, 80);
 
     free(buf_a); free(buf_b);
+#ifdef _WIN32
+    win_pause_exit();
+#endif
     return 0;
 }
