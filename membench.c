@@ -1,5 +1,5 @@
 /*
- * membench v3.1 - RAM Bandwidth & Latency Benchmark
+ * membench v3.2 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy ueber alle Testgroessen
  * Kompilierung Linux:   gcc -O3 -march=native -o membench membench.c -lm
  * Kompilierung Windows: x86_64-w64-mingw32-gcc -O3 -march=native -static \
@@ -154,14 +154,14 @@ static int cache_level_of(size_t sz, const CacheInfo *c) {
 static void detect_cpu_model(char *out, size_t outsz) {
     HKEY hkey;
     const char *path = "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0";
-    strncpy(out, "unbekannt", outsz - 1);
+    strncpy(out, "unknown", outsz - 1);
     out[outsz - 1] = '\0';
     if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &hkey) != ERROR_SUCCESS)
         return;
     DWORD len = (DWORD)outsz;
     if (RegQueryValueExA(hkey, "ProcessorNameString", NULL, NULL,
                           (LPBYTE)out, &len) != ERROR_SUCCESS) {
-        strncpy(out, "unbekannt", outsz - 1);
+        strncpy(out, "unknown", outsz - 1);
         out[outsz - 1] = '\0';
     }
     RegCloseKey(hkey);
@@ -176,7 +176,7 @@ static double detect_ram_gib(void) {
 #else
 static void detect_cpu_model(char *out, size_t outsz) {
     FILE *f = fopen("/proc/cpuinfo", "r");
-    strncpy(out, "unbekannt", outsz - 1);
+    strncpy(out, "unknown", outsz - 1);
     out[outsz - 1] = '\0';
     if (!f) return;
     char line[256];
@@ -606,46 +606,87 @@ static const char *bw_color(double bw, double max, int ch) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  membench v3.1" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  membench v3.2" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  4 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }
 
 /* ─── Betriebssystem-Info (Kernel/Version + Hostname) ────────────────
- * Windows kennt kein uname() - "Kernel"-Zeile wird stattdessen aus der
- * Registry gebildet (gleiche Stelle, die auch der Task-Manager/winver
- * verwenden), Hostname per GetComputerNameA(). */
+ * Windows kennt kein uname() - "Kernel"-Zeile wird stattdessen ueber
+ * RtlGetVersion() gebildet (siehe unten), Hostname per GetComputerNameA(). */
 typedef struct { char sysname[64]; char release[128]; char hostname[256]; } OSInfo;
 
 #ifdef _WIN32
+/* RtlGetVersion() statt GetVersionEx()/Registry-ProductName: GetVersionEx()
+ * unterliegt dem manifestbasierten "Version Lie"-Verhalten (meldet ohne
+ * passendes App-Manifest faelschlich Windows 8), RtlGetVersion() (ntdll,
+ * seit Jahrzehnten stabil, wenn auch offiziell undokumentiert) liefert die
+ * tatsaechliche Version unabhaengig davon. Dynamisch per GetProcAddress
+ * geladen (ntdll.dll ist in jedem Windows-Prozess bereits geladen, kein
+ * Header/Linker-Abhaengigkeit noetig) - Struct lokal definiert statt
+ * <winternl.h> zu inkludieren, um von Header-Unterschieden zwischen
+ * Toolchains unabhaengig zu sein. */
+typedef struct {
+    DWORD dwOSVersionInfoSize;
+    DWORD dwMajorVersion;
+    DWORD dwMinorVersion;
+    DWORD dwBuildNumber;
+    DWORD dwPlatformId;
+    WCHAR szCSDVersion[128];
+} RTL_OSVERSIONINFOW_LOCAL;
+typedef LONG (WINAPI *RtlGetVersionFn)(RTL_OSVERSIONINFOW_LOCAL *);
+
+static DWORD win_get_build_number(void) {
+    HMODULE h = GetModuleHandleW(L"ntdll.dll");
+    if (!h) return 0;
+    RtlGetVersionFn fn = (RtlGetVersionFn)(void *)GetProcAddress(h, "RtlGetVersion");
+    if (!fn) return 0;
+    RTL_OSVERSIONINFOW_LOCAL info;
+    ZeroMemory(&info, sizeof(info));
+    info.dwOSVersionInfoSize = sizeof(info);
+    if (fn(&info) != 0) return 0;
+    return info.dwBuildNumber;
+}
+
+/* Windows 11 meldet ueber RtlGetVersion() weiterhin Major=10 - erst der
+ * Build-Nummer-Sprung auf 22000 markiert den Wechsel. Release-Codenamen
+ * (22H2 etc.) sind ebenfalls nur ueber Build-Ranges bestimmbar, dafuer
+ * bietet Windows keine direkte API. */
+static const char *win_release_codename(DWORD build) {
+    if (build >= 26100) return "24H2";  /* Windows 11 */
+    if (build >= 22631) return "23H2";
+    if (build >= 22621) return "22H2";
+    if (build >= 22000) return "21H2";
+    if (build >= 19045) return "22H2";  /* Windows 10 */
+    if (build >= 19044) return "21H2";
+    if (build >= 19043) return "21H1";
+    if (build >= 19042) return "20H2";
+    if (build >= 19041) return "2004";
+    return NULL;
+}
+
 static void get_os_info(OSInfo *o) {
     strncpy(o->sysname, "Windows", sizeof(o->sysname) - 1);
     o->sysname[sizeof(o->sysname) - 1] = '\0';
-    strncpy(o->release, "unbekannt", sizeof(o->release) - 1);
-    o->release[sizeof(o->release) - 1] = '\0';
 
-    HKEY hkey;
-    const char *path = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
-    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &hkey) == ERROR_SUCCESS) {
-        char product[64] = {0}, build[32] = {0};
-        DWORD plen = sizeof(product), blen = sizeof(build);
-        RegQueryValueExA(hkey, "ProductName", NULL, NULL, (LPBYTE)product, &plen);
-        RegQueryValueExA(hkey, "CurrentBuildNumber", NULL, NULL, (LPBYTE)build, &blen);
-        RegCloseKey(hkey);
-        /* ProductName beginnt selbst schon mit "Windows " (z.B. "Windows 10 Pro") -
-         * Praefix abschneiden, sonst duppelt sich das Wort in der Ausgabe
-         * ("Kernel  Windows Windows 10 Pro ..."), da sysname bereits "Windows" ist. */
-        const char *p = product;
-        if (strncmp(p, "Windows ", 8) == 0) p += 8;
-        if (p[0] && build[0])
-            snprintf(o->release, sizeof(o->release), "%s (Build %s)", p, build);
-        else if (p[0])
-            snprintf(o->release, sizeof(o->release), "%s", p);
+    DWORD build = win_get_build_number();
+    const char *edition = (build >= 22000) ? "11" : "10";
+    const char *rel = win_release_codename(build);
+    if (build > 0) {
+        if (rel)
+            snprintf(o->release, sizeof(o->release), "%s %s (Build %lu)",
+                      edition, rel, (unsigned long)build);
+        else
+            snprintf(o->release, sizeof(o->release), "%s (Build %lu)",
+                      edition, (unsigned long)build);
+    } else {
+        strncpy(o->release, "unknown", sizeof(o->release) - 1);
+        o->release[sizeof(o->release) - 1] = '\0';
     }
 
     DWORD sz = (DWORD)sizeof(o->hostname);
     if (!GetComputerNameA(o->hostname, &sz)) {
-        strncpy(o->hostname, "unbekannt", sizeof(o->hostname) - 1);
+        strncpy(o->hostname, "unknown", sizeof(o->hostname) - 1);
         o->hostname[sizeof(o->hostname) - 1] = '\0';
     }
 }
@@ -673,12 +714,12 @@ static void print_sysinfo(size_t max_mb, const CacheInfo *c) {
     if (ram_gib > 0)
         printf(GRAY "  +- " RESET "RAM         " CYAN "%.0f GiB\n" RESET, ram_gib);
     else
-        printf(GRAY "  +- " RESET "RAM         " CYAN "unbekannt\n" RESET);
+        printf(GRAY "  +- " RESET "RAM         " CYAN "unknown\n" RESET);
     printf(GRAY "  +- " RESET "Kernel      " CYAN "%s %s\n" RESET, u.sysname, u.release);
     printf(GRAY "  +- " RESET "Hostname    " CYAN "%s\n"    RESET, u.hostname);
     printf(GRAY "  +- " RESET "Cache       " CYAN "L1 %s  |  L2 %s  |  L3 %s\n" RESET,
            l1s, l2s, l3s);
-    printf(GRAY "  `- " RESET "Max. Alloc  " CYAN "%zu MiB\n\n" RESET, max_mb);
+    printf(GRAY "  `- " RESET "Max Alloc   " CYAN "%zu MiB\n\n" RESET, max_mb);
 }
 
 static void print_bw_section(const char *title, BWRow *rows,
@@ -725,14 +766,14 @@ static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT]) {
     for (int i = 0; i < N_LAT; i++) {
         out_lats[i] = -1.0;
         if (LAT_SIZES[i] > max_alloc_bytes) continue;
-        printf(GRAY "  Latenz %-8s...    " RESET "\r", lat_labels[i]);
+        printf(GRAY "  Latency %-8s...    " RESET "\r", lat_labels[i]);
         fflush(stdout);
         out_lats[i] = bench_latency(LAT_SIZES[i]);
         measured++;
         if (out_lats[i] > max_lat) max_lat = out_lats[i];
     }
     sep(0, 80);
-    printf(BOLD WHITE "  Latenz-Kurve  " GRAY "(Pointer Chasing)\n" RESET);
+    printf(BOLD WHITE "  Latency Curve  " GRAY "(Pointer Chasing)\n" RESET);
     sep(0, 80);
     for (int i = 0; i < N_LAT; i++) {
         if (out_lats[i] < 0) continue;
@@ -788,7 +829,7 @@ static void enable_ansi_console(void) {
  * regulaeres Ende). Unter Linux nicht noetig, da dort ueblicherweise aus
  * einem bereits offenen Terminal heraus gestartet wird. */
 static void win_pause_exit(void) {
-    printf(GRAY "\n  Taste druecken zum Beenden..." RESET);
+    printf(GRAY "\n  Press any key to exit..." RESET);
     fflush(stdout);
     getchar();
 }
@@ -798,11 +839,11 @@ static void win_pause_exit(void) {
  * (z.B. Doppelklick aus Neugier, ohne dass gerade Zeit/RAM-Spielraum fuer
  * einen laengeren Lauf ist). Mit -y/--yes ueberspringbar fuer Skripte. */
 static int confirm_start(void) {
-    printf(BOLD YELLOW "  Test starten? " RESET GRAY "[j/N]: " RESET);
+    printf(BOLD YELLOW "  Start test? " RESET GRAY "[y/N]: " RESET);
     fflush(stdout);
     char line[64];
     if (!fgets(line, sizeof(line), stdin)) return 0;
-    return (line[0] == 'j' || line[0] == 'J' || line[0] == 'y' || line[0] == 'Y');
+    return (line[0] == 'y' || line[0] == 'Y');
 }
 
 /* ─── main ───────────────────────────────────────────────────────── */
@@ -831,7 +872,7 @@ int main(int argc, char *argv[]) {
             max_size = TEST_SIZES[i];
 
     if (max_size == 0) {
-        fprintf(stderr,"Kein gueltiger Testbereich.\n");
+        fprintf(stderr,"No valid test range.\n");
 #ifdef _WIN32
         win_pause_exit();
 #endif
@@ -853,7 +894,7 @@ int main(int argc, char *argv[]) {
     print_sysinfo(max_mb, &cache);
 
     if (!skip_confirm && !confirm_start()) {
-        printf(GRAY "  Abgebrochen.\n" RESET);
+        printf(GRAY "  Aborted.\n" RESET);
 #ifdef _WIN32
         win_pause_exit();
 #endif
@@ -864,8 +905,8 @@ int main(int argc, char *argv[]) {
     char *buf_a = (char *)malloc(max_size);
     char *buf_b = (char *)malloc(max_size);
     if (!buf_a || !buf_b) {
-        fprintf(stderr,"Allokation fehlgeschlagen (%zu MiB).\n"
-                "Kleinere Grenze: ./membench <MiB>\n", max_mb);
+        fprintf(stderr,"Allocation failed (%zu MiB).\n"
+                "Use a smaller limit: ./membench <MiB>\n", max_mb);
         free(buf_a); free(buf_b);
 #ifdef _WIN32
         win_pause_exit();
@@ -912,25 +953,25 @@ int main(int argc, char *argv[]) {
     BWRow dram_row; double dram_lat = -1.0;
     if (dram_valid) {
         char szlbl[16]; fmt_size_precise(szlbl, dram_target);
-        progress("DRAM-Punkt","Read",   szlbl); dram_row.seq_read  = seq_read_bench (buf_a, dram_target);
-        progress("DRAM-Punkt","Write",  szlbl); dram_row.seq_write = seq_write_bench(buf_a, dram_target);
-        progress("DRAM-Punkt","Copy",   szlbl); dram_row.seq_copy  = seq_copy_bench (buf_b, buf_a, dram_target);
-        progress("DRAM-Punkt","RRead",  szlbl); dram_row.rnd_read  = rnd_read_bench_mod (buf_a, dram_target);
-        progress("DRAM-Punkt","RWrite", szlbl); dram_row.rnd_write = rnd_write_bench_mod(buf_a, dram_target);
-        progress("DRAM-Punkt","RCopy",  szlbl); dram_row.rnd_copy  = rnd_copy_bench_mod (buf_b, buf_a, dram_target);
-        progress("DRAM-Punkt","Latenz", szlbl); dram_lat           = bench_latency(dram_target);
+        progress("DRAM Point","Read",   szlbl); dram_row.seq_read  = seq_read_bench (buf_a, dram_target);
+        progress("DRAM Point","Write",  szlbl); dram_row.seq_write = seq_write_bench(buf_a, dram_target);
+        progress("DRAM Point","Copy",   szlbl); dram_row.seq_copy  = seq_copy_bench (buf_b, buf_a, dram_target);
+        progress("DRAM Point","RRead",  szlbl); dram_row.rnd_read  = rnd_read_bench_mod (buf_a, dram_target);
+        progress("DRAM Point","RWrite", szlbl); dram_row.rnd_write = rnd_write_bench_mod(buf_a, dram_target);
+        progress("DRAM Point","RCopy",  szlbl); dram_row.rnd_copy  = rnd_copy_bench_mod (buf_b, buf_a, dram_target);
+        progress("DRAM Point","Latency",szlbl); dram_lat           = bench_latency(dram_target);
     }
 
     printf("\033[2K\r");
 
-    print_bw_section("Sequentielle Bandbreite  (full-stream)", rows, gmax_seq, 1);
-    print_bw_section("Random-Bandbreite  (64-Byte Cache-Line Zugriffe)", rows, gmax_rnd, 0);
+    print_bw_section("Sequential Bandwidth  (full-stream)", rows, gmax_seq, 1);
+    print_bw_section("Random Bandwidth  (64-byte cache-line accesses)", rows, gmax_rnd, 0);
     double lats[N_LAT];
     print_latency(max_size, lats);
 
     /* Zusammenfassung */
     sep(1, 80);
-    printf(BOLD WHITE "  Zusammenfassung  " GRAY "(L1-L3: groesste Testgroesse je Ebene, DRAM: 16x L3-Groesse)\n" RESET);
+    printf(BOLD WHITE "  Summary  " GRAY "(L1-L3: largest tested size per level, DRAM: 16x L3 size)\n" RESET);
     sep(0, 80);
 
     /* L1-L3: Statt eines "Peak" (= immer die kleinste Groesse einer Ebene,
@@ -974,7 +1015,7 @@ int main(int argc, char *argv[]) {
            BOLD "%-10s" BOLD "%-10s" BOLD "%-10s"
            "%-10s" "%-10s" "%-10s" "%-9s\n" RESET,
            "", "@Size", "SeqRead", "SeqWrite", "SeqCopy",
-           "RndRead", "RndWrite", "RndCopy", "Latenz");
+           "RndRead", "RndWrite", "RndCopy", "Latency");
     sep(0, 80);
     for (int l = 0; l < 4; l++) {
         if (!have[l]) continue;
@@ -995,15 +1036,15 @@ int main(int argc, char *argv[]) {
         if (lat >= 0) printf("%s%6.1f ns\n" RESET, col, lat);
         else          printf(GRAY "     n/a\n" RESET);
     }
-    printf(GRAY "  (Bandbreite in GB/s  |  DRAM-Punkt = 16x L3-Groesse = %s)\n" RESET,
+    printf(GRAY "  (Bandwidth in GB/s  |  DRAM point = 16x L3 size = %s)\n" RESET,
            dram_valid ? used[3] : "n/a");
 
     printf("\n" GRAY DIM
-           "  Tipp: root + Performance-Governor fuer praezisere Werte\n"
+           "  Tip: root + performance governor for more precise values\n"
            "        sudo taskset -c 0 ./membench\n"
-           "        ./membench -fast         -- schneller Durchlauf (0.5s/Test)\n"
-           "        ./membench 2048          -- max 2 GiB Buffer\n"
-           "        ./membench -y            -- Start-Abfrage ueberspringen (Skripte)\n" RESET);
+           "        ./membench -fast         -- faster run (0.5s/test)\n"
+           "        ./membench 2048          -- max 2 GiB buffer\n"
+           "        ./membench -y            -- skip start prompt (for scripts)\n" RESET);
     sep(1, 80);
 
     free(buf_a); free(buf_b);

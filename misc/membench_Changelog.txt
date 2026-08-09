@@ -3,6 +3,33 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+v3.2  -  RtlGetVersion()-basierte Windows-Erkennung + englische UI
+--------------------------------------------------------------------------------
+Auf Anregung eines Kollegen (Aenderungen zunaechst mit ChatGPT an einer
+Kopie erprobt, hier verifiziert nachgezogen statt blind uebernommen).
+
+Windows-Versionserkennung von Registry-ProductName auf RtlGetVersion()
+(ntdll, dynamisch per GetProcAddress geladen) umgestellt - umgeht das
+manifestbasierte "Version Lie"-Verhalten von GetVersionEx()/Registry bei
+Programmen ohne passendes App-Manifest. Windows 10 vs. 11 wird jetzt
+automatisch per Build-Nummer unterschieden (>= 22000 -> 11, da beide
+weiterhin Major-Version 10 melden), zusaetzlich Release-Codename
+(22H2/23H2/24H2 etc.) per Build-Range-Tabelle. Kernel-Zeile zeigt z.B.
+"Windows 10 22H2 (Build 19045)" statt nur der Build-Nummer.
+
+Cache-Groessen-Erkennung nutzt bereits seit v3.0 GetLogicalProcessorInfor-
+mation() - keine Aenderung noetig.
+
+Komplette sichtbare Programmausgabe auf Englisch umgestellt (Header,
+Sysinfo-Labels, Sektionstitel, Fehlermeldungen, Bestaetigungsabfrage,
+Zusammenfassung, Tipps). Code-Kommentare bleiben bewusst Deutsch
+(Projekt-Konvention, gleiches Prinzip wie zuvor bei RAMpage etabliert).
+
+Verifiziert: Linux- + Windows-Build (0 Warnings), Wine-Test bestaetigt
+korrekte Windows-10/11-Unterscheidung sowie vollstaendige englische
+Ausgabe ueber einen kompletten Lauf.
+
+--------------------------------------------------------------------------------
 v3.1  -  Fix: Windows-Konsole schloss sofort + fehlende Start-Bestaetigung
 --------------------------------------------------------------------------------
 Bug: Doppelklick-Start unter Windows lief sofort los und schloss das

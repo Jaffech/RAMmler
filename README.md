@@ -48,13 +48,13 @@ make clean             # Aufräumen (membench, membench.exe)
 Unter Windows entsprechend `membench.exe` statt `./membench` - auch per
 Doppelklick startbar.
 
-Nach der System-Info-Ausgabe fragt das Programm **"Test starten? [j/N]"**,
+Nach der System-Info-Ausgabe fragt das Programm **"Start test? [y/N]"**,
 bevor der Puffer alloziert und die eigentliche Messung beginnt - alles
-außer `j`/`y` (auch einfaches Enter) bricht sauber ab. Damit startet
+außer `y` (auch einfaches Enter) bricht sauber ab. Damit startet
 nichts versehentlich, z.B. bei einem Doppelklick aus Neugier. Für
 automatisierte/skriptgesteuerte Läufe überspringt `-y`/`--yes` diese
 Abfrage. Unter Windows bleibt das Konsolenfenster nach Programmende
-zusätzlich offen ("Taste drücken zum Beenden...") - sonst würde es bei
+zusätzlich offen ("Press any key to exit...") - sonst würde es bei
 Doppelklick-Start sofort wieder verschwinden, bevor das Ergebnis lesbar
 wäre.
 
@@ -99,7 +99,7 @@ sudo taskset -c 0 ./membench      # an einen festen Kern binden (Linux, root)
 ## Ausgabe-Beispiel (Kurzform)
 
 ```
-membench v3.1  -  RAM Bandwidth & Latency Benchmark
+membench v3.2  -  RAM Bandwidth & Latency Benchmark
 
   System
   +- CPU         AMD Ryzen 9 9800X3D
@@ -107,7 +107,7 @@ membench v3.1  -  RAM Bandwidth & Latency Benchmark
   +- Kernel      Linux 6.9.1-arch1-1
   +- Hostname    cachy-desktop
   +- Cache       L1  48 KiB  |  L2   1 MiB  |  L3  96 MiB
-  `- Max. Alloc  4096 MiB
+  `- Max Alloc   4096 MiB
 
   Sequentielle Bandbreite  (full-stream)
   ...
