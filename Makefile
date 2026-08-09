@@ -4,7 +4,12 @@ SRC     := membench.c
 CFLAGS  := -O3 -march=native -Wall -Wextra
 LDLIBS  := -lm
 
-.PHONY: all clean debug
+WIN_CC      := x86_64-w64-mingw32-gcc
+WIN_TARGET  := membench.exe
+WIN_CFLAGS  := -O3 -Wall -Wextra -static
+WIN_LDLIBS  := -lm -ladvapi32
+
+.PHONY: all clean debug windows
 
 all: $(TARGET)
 
@@ -14,5 +19,8 @@ $(TARGET): $(SRC)
 debug: CFLAGS := -O0 -g -Wall -Wextra
 debug: $(TARGET)
 
+windows: $(SRC)
+	$(WIN_CC) $(WIN_CFLAGS) -o $(WIN_TARGET) $(SRC) $(WIN_LDLIBS)
+
 clean:
-	rm -f $(TARGET)
+	rm -f $(TARGET) $(WIN_TARGET)

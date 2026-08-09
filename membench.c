@@ -1,7 +1,9 @@
 /*
- * membench v2.0 - RAM Bandwidth & Latency Benchmark
+ * membench v3.0 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy ueber alle Testgroessen
- * Kompilierung: gcc -O3 -march=native -o membench membench.c -lm
+ * Kompilierung Linux:   gcc -O3 -march=native -o membench membench.c -lm
+ * Kompilierung Windows: x86_64-w64-mingw32-gcc -O3 -march=native -static \
+ *                         -o membench.exe membench.c -lm -ladvapi32
  */
 
 #define _GNU_SOURCE
@@ -11,9 +13,16 @@
 #include <stdint.h>
 #include <time.h>
 #include <math.h>
-#include <unistd.h>
-#include <sys/utsname.h>
 #include <immintrin.h>
+
+#ifdef _WIN32
+  #define WIN32_LEAN_AND_MEAN
+  #include <windows.h>
+  #include <malloc.h>   /* alloca() liegt unter MinGW hier statt in alloca.h */
+#else
+  #include <unistd.h>
+  #include <sys/utsname.h>
+#endif
 
 /* ─── Konfiguration ──────────────────────────────────────────────── */
 #define BENCH_SEC_DEFAULT  1.5
@@ -72,6 +81,48 @@ typedef struct {
  * falls das System nichts liefert (z.B. in manchen Containern). */
 typedef struct { size_t l1, l2, l3; } CacheInfo;
 
+#ifdef _WIN32
+/* Windows kennt kein sysconf(_SC_LEVELx_CACHE_SIZE) - GetLogicalProcessorInformation()
+ * (seit XP SP3/Vista verfuegbar, kein Extra-Link noetig) liefert stattdessen ein Array
+ * von SYSTEM_LOGICAL_PROCESSOR_INFORMATION-Eintraegen, darunter je ein CACHE_DESCRIPTOR
+ * pro Cache-Level/Core. Zwei-Schritt-Muster: erster Aufruf mit NULL-Buffer liefert die
+ * benoetigte Groesse, da die Eintragsanzahl von der CPU-Topologie abhaengt. Fuer L1 wird
+ * gezielt CacheData (nicht CacheInstruction) gefiltert, damit der Daten-Cache und nicht
+ * der separate Instruktions-Cache gemessen wird - Linux' _SC_LEVEL1_DCACHE_SIZE macht
+ * exakt dieselbe Unterscheidung. */
+static CacheInfo detect_cache_sizes(void) {
+    CacheInfo c;
+    c.l1 = 48*KB; c.l2 = 1*MB; c.l3 = 32*MB; /* Fallback, falls API nichts liefert */
+
+    DWORD len = 0;
+    GetLogicalProcessorInformation(NULL, &len);
+    if (len > 0) {
+        SYSTEM_LOGICAL_PROCESSOR_INFORMATION *buf =
+            (SYSTEM_LOGICAL_PROCESSOR_INFORMATION *)malloc(len);
+        if (buf) {
+            if (GetLogicalProcessorInformation(buf, &len)) {
+                DWORD count = len / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION);
+                int have_l1 = 0, have_l2 = 0, have_l3 = 0;
+                for (DWORD i = 0; i < count; i++) {
+                    if (buf[i].Relationship != RelationCache) continue;
+                    CACHE_DESCRIPTOR *cache = &buf[i].Cache;
+                    if (cache->Level == 1 && cache->Type == CacheData && !have_l1) {
+                        c.l1 = cache->Size; have_l1 = 1;
+                    } else if (cache->Level == 2 && !have_l2) {
+                        c.l2 = cache->Size; have_l2 = 1;
+                    } else if (cache->Level == 3 && !have_l3) {
+                        c.l3 = cache->Size; have_l3 = 1;
+                    }
+                }
+            }
+            free(buf);
+        }
+    }
+    if (c.l2 <= c.l1) c.l2 = c.l1 * 8;
+    if (c.l3 <= c.l2) c.l3 = c.l2 * 16;
+    return c;
+}
+#else
 static CacheInfo detect_cache_sizes(void) {
     CacheInfo c;
     long v;
@@ -83,6 +134,7 @@ static CacheInfo detect_cache_sizes(void) {
     if (c.l3 <= c.l2) c.l3 = c.l2 * 16;
     return c;
 }
+#endif
 
 static int cache_level_of(size_t sz, const CacheInfo *c) {
     if (sz <= c->l1) return 0;   /* L1   */
@@ -92,8 +144,36 @@ static int cache_level_of(size_t sz, const CacheInfo *c) {
 }
 
 /* ─── CPU-Modell & RAM-Groesse ───────────────────────────────────────
- * CPU-Modell aus /proc/cpuinfo (Linux-spezifisch, "model name"-Zeile).
- * RAM-Gesamtgroesse per sysconf(_SC_PHYS_PAGES * _SC_PAGE_SIZE). */
+ * Linux: CPU-Modell aus /proc/cpuinfo ("model name"-Zeile), RAM-Gesamtgroesse
+ * per sysconf(_SC_PHYS_PAGES * _SC_PAGE_SIZE).
+ * Windows: CPU-Modell steht nicht direkt per API bereit -> Registry-Wert,
+ * den Windows selbst beim Boot aus CPUID befuellt (identischer String wie
+ * im Task-Manager, kein eigenes CPUID-Parsing noetig). RAM-Groesse per
+ * GlobalMemoryStatusEx(). */
+#ifdef _WIN32
+static void detect_cpu_model(char *out, size_t outsz) {
+    HKEY hkey;
+    const char *path = "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0";
+    strncpy(out, "unbekannt", outsz - 1);
+    out[outsz - 1] = '\0';
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &hkey) != ERROR_SUCCESS)
+        return;
+    DWORD len = (DWORD)outsz;
+    if (RegQueryValueExA(hkey, "ProcessorNameString", NULL, NULL,
+                          (LPBYTE)out, &len) != ERROR_SUCCESS) {
+        strncpy(out, "unbekannt", outsz - 1);
+        out[outsz - 1] = '\0';
+    }
+    RegCloseKey(hkey);
+}
+
+static double detect_ram_gib(void) {
+    MEMORYSTATUSEX ms;
+    ms.dwLength = sizeof(ms);
+    if (!GlobalMemoryStatusEx(&ms)) return -1.0;
+    return (double)ms.ullTotalPhys / (double)GB;
+}
+#else
 static void detect_cpu_model(char *out, size_t outsz) {
     FILE *f = fopen("/proc/cpuinfo", "r");
     strncpy(out, "unbekannt", outsz - 1);
@@ -124,13 +204,28 @@ static double detect_ram_gib(void) {
     if (pages <= 0 || page_size <= 0) return -1.0;
     return (double)pages * (double)page_size / (double)GB;
 }
+#endif
 
 /* ─── Timer ──────────────────────────────────────────────────────── */
+#ifdef _WIN32
+/* QueryPerformanceCounter() ist Windows' Aequivalent zu CLOCK_MONOTONIC -
+ * monoton, unbeeinflusst von Systemzeit-Aenderungen. Frequenz wird einmalig
+ * abgefragt (aendert sich nicht zur Laufzeit) und gecacht. */
+static inline uint64_t ns_now(void) {
+    static LARGE_INTEGER freq = {0};
+    static int have_freq = 0;
+    if (!have_freq) { QueryPerformanceFrequency(&freq); have_freq = 1; }
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return (uint64_t)((double)now.QuadPart / (double)freq.QuadPart * 1e9);
+}
+#else
 static inline uint64_t ns_now(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
 }
+#endif
 
 /* ─── Separator ──────────────────────────────────────────────────── */
 static void sep(int style, int w) {
@@ -511,13 +606,63 @@ static const char *bw_color(double bw, double max, int ch) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  membench v2.8" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  membench v3.0" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  4 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }
 
-static void print_sysinfo(size_t max_mb, const CacheInfo *c) {
+/* ─── Betriebssystem-Info (Kernel/Version + Hostname) ────────────────
+ * Windows kennt kein uname() - "Kernel"-Zeile wird stattdessen aus der
+ * Registry gebildet (gleiche Stelle, die auch der Task-Manager/winver
+ * verwenden), Hostname per GetComputerNameA(). */
+typedef struct { char sysname[64]; char release[128]; char hostname[256]; } OSInfo;
+
+#ifdef _WIN32
+static void get_os_info(OSInfo *o) {
+    strncpy(o->sysname, "Windows", sizeof(o->sysname) - 1);
+    o->sysname[sizeof(o->sysname) - 1] = '\0';
+    strncpy(o->release, "unbekannt", sizeof(o->release) - 1);
+    o->release[sizeof(o->release) - 1] = '\0';
+
+    HKEY hkey;
+    const char *path = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &hkey) == ERROR_SUCCESS) {
+        char product[64] = {0}, build[32] = {0};
+        DWORD plen = sizeof(product), blen = sizeof(build);
+        RegQueryValueExA(hkey, "ProductName", NULL, NULL, (LPBYTE)product, &plen);
+        RegQueryValueExA(hkey, "CurrentBuildNumber", NULL, NULL, (LPBYTE)build, &blen);
+        RegCloseKey(hkey);
+        /* ProductName beginnt selbst schon mit "Windows " (z.B. "Windows 10 Pro") -
+         * Praefix abschneiden, sonst duppelt sich das Wort in der Ausgabe
+         * ("Kernel  Windows Windows 10 Pro ..."), da sysname bereits "Windows" ist. */
+        const char *p = product;
+        if (strncmp(p, "Windows ", 8) == 0) p += 8;
+        if (p[0] && build[0])
+            snprintf(o->release, sizeof(o->release), "%s (Build %s)", p, build);
+        else if (p[0])
+            snprintf(o->release, sizeof(o->release), "%s", p);
+    }
+
+    DWORD sz = (DWORD)sizeof(o->hostname);
+    if (!GetComputerNameA(o->hostname, &sz)) {
+        strncpy(o->hostname, "unbekannt", sizeof(o->hostname) - 1);
+        o->hostname[sizeof(o->hostname) - 1] = '\0';
+    }
+}
+#else
+static void get_os_info(OSInfo *o) {
     struct utsname u; uname(&u);
+    strncpy(o->sysname, u.sysname, sizeof(o->sysname) - 1);
+    o->sysname[sizeof(o->sysname) - 1] = '\0';
+    strncpy(o->release, u.release, sizeof(o->release) - 1);
+    o->release[sizeof(o->release) - 1] = '\0';
+    strncpy(o->hostname, u.nodename, sizeof(o->hostname) - 1);
+    o->hostname[sizeof(o->hostname) - 1] = '\0';
+}
+#endif
+
+static void print_sysinfo(size_t max_mb, const CacheInfo *c) {
+    OSInfo u; get_os_info(&u);
     char l1s[16], l2s[16], l3s[16];
     fmt_size(l1s, c->l1); fmt_size(l2s, c->l2); fmt_size(l3s, c->l3);
     char cpu_model[128];
@@ -530,7 +675,7 @@ static void print_sysinfo(size_t max_mb, const CacheInfo *c) {
     else
         printf(GRAY "  +- " RESET "RAM         " CYAN "unbekannt\n" RESET);
     printf(GRAY "  +- " RESET "Kernel      " CYAN "%s %s\n" RESET, u.sysname, u.release);
-    printf(GRAY "  +- " RESET "Hostname    " CYAN "%s\n"    RESET, u.nodename);
+    printf(GRAY "  +- " RESET "Hostname    " CYAN "%s\n"    RESET, u.hostname);
     printf(GRAY "  +- " RESET "Cache       " CYAN "L1 %s  |  L2 %s  |  L3 %s\n" RESET,
            l1s, l2s, l3s);
     printf(GRAY "  `- " RESET "Max. Alloc  " CYAN "%zu MiB\n\n" RESET, max_mb);
@@ -619,9 +764,29 @@ static void progress(const char *mode, const char *op, const char *szlbl) {
     fflush(stdout);
 }
 
+#ifdef _WIN32
+/* Windows-Konsolen unterstuetzen ANSI-Escape-Codes erst nach explizitem
+ * Opt-in (Windows 10+) - ohne das erscheinen die Farbcodes als Rohtext.
+ * Zusaetzlich steht die Ausgabe-Codepage standardmaessig NICHT auf UTF-8
+ * (meist 850/1252) -> die UTF-8-kodierten Box-/Balkenzeichen (─═█░ etc.)
+ * im Programm wuerden sonst als Mojibake fehlinterpretiert. CP_UTF8 behebt
+ * das. Gleiches Muster wie schon in RAMpage (ram_enable_ansi_console). */
+static void enable_ansi_console(void) {
+    SetConsoleOutputCP(CP_UTF8);
+    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD mode = 0;
+    if (!GetConsoleMode(h, &mode)) return;
+    SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+}
+#endif
+
 /* ─── main ───────────────────────────────────────────────────────── */
 
 int main(int argc, char *argv[]) {
+#ifdef _WIN32
+    enable_ansi_console();
+#endif
     size_t max_mb = 4096;
     int    fast   = 0;
     for (int i = 1; i < argc; i++) {

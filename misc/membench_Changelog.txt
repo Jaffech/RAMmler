@@ -205,3 +205,59 @@ die schnellere Bitmasken-Version unverändert. fmt_size_precise() zeigt
 krumme Größen als Kommazahl an (z.B. "1.5 GiB" statt fälschlich "1 GiB").
 
 ================================================================================
+
+--------------------------------------------------------------------------------
+v3.0  -  Windows-Portierung (native Cross-Compile-Unterstuetzung via MinGW)
+--------------------------------------------------------------------------------
+Auf Nutzerwunsch, nach demselben Muster wie zuvor bei RAMpage etabliert:
+alle Linux-spezifischen APIs inline per `#ifdef _WIN32` gegen eine
+Windows-Variante gestellt, direkt in `membench.c` - kein separates
+Plattform-Modul, ein einziges File bleibt Build- und Verteilungseinheit.
+
+Ersetzte Stellen:
+  - `sysconf(_SC_LEVELx_CACHE_SIZE)` -> `GetLogicalProcessorInformation()`,
+    L1 gezielt per `CacheData`-Filter (nicht `CacheInstruction`), analog
+    zur Linux-Unterscheidung Daten- vs. Instruktions-Cache.
+  - `/proc/cpuinfo` (CPU-Modell) -> Registry-Wert
+    `HARDWARE\DESCRIPTION\System\CentralProcessor\0\ProcessorNameString`
+    (derselbe String, den auch der Task-Manager anzeigt).
+  - `sysconf(_SC_PHYS_PAGES)` (RAM-Groesse) -> `GlobalMemoryStatusEx()`.
+  - `clock_gettime(CLOCK_MONOTONIC)` -> `QueryPerformanceCounter()` +
+    `QueryPerformanceFrequency()` (einmalig gecacht).
+  - `uname()` (Kernel/Hostname) -> neue plattformneutrale `get_os_info()`-
+    Hilfsfunktion; Windows-Zweig liest `ProductName`/`CurrentBuildNumber`
+    aus der Registry (`...CurrentVersion`) und `GetComputerNameA()`.
+  - `alloca()` liegt unter MinGW in `<malloc.h>` statt `<alloca.h>` -
+    per `#ifdef` im Include-Block beruecksichtigt, keine Funktionsaenderung
+    noetig.
+
+Neu hinzugekommen (kein Linux-Aequivalent noetig):
+  - `enable_ansi_console()`: Windows-Konsolen unterstuetzen ANSI-Escape-
+    Codes erst nach explizitem Opt-in (`ENABLE_VIRTUAL_TERMINAL_PROCESSING`)
+    und zeigen UTF-8-Zeichen (Balken/Trennlinien) ohne `SetConsoleOutputCP
+    (CP_UTF8)` als Mojibake an - beides wird einmalig zu Beginn von main()
+    gesetzt.
+
+Bug waehrend der Umsetzung gefunden und behoben: Kernel-Zeile zeigte
+zunaechst "Windows Windows 10 Pro (Build 19043)" (doppeltes "Windows"),
+da `sysname` bereits "Windows" ist und die Registry-`ProductName` selbst
+mit "Windows " beginnt - Praefix wird jetzt vor der Zusammensetzung
+abgeschnitten.
+
+`-march=native` wird beim Windows-Cross-Build bewusst NICHT gesetzt (siehe
+Makefile) - anders als beim nativen Linux-Build wuerde das sonst die
+Instruktionssatz-Faehigkeiten der Build-Maschine einbacken, nicht die des
+Ziel-Windows-Rechners; bei abweichender CPU (z.B. Kollege mit 8700F) waere
+das Risiko eines Illegal-Instruction-Crashs real. Gleiches Prinzip wie
+bereits bei RAMpage etabliert.
+
+Verifiziert: Linux-Build (0 Warnings) -> Windows-Cross-Build via
+`x86_64-w64-mingw32-gcc` (0 Warnings) -> Wine-Spotcheck, kompletter Lauf
+inkl. System-Header, Bandbreitentabellen, Latenz-Kurve und Zusammenfassung
+fehlerfrei bis zum Ende durchlaufen.
+
+Neues Makefile-Target `make windows` baut `membench.exe`
+(`x86_64-w64-mingw32-gcc -static ... -ladvapi32`), bestehende Targets
+(`all`/`debug`/`clean`) unveraendert.
+
+================================================================================
