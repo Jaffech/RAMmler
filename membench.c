@@ -23,7 +23,7 @@ static double BENCH_SEC = 1.5;
 #define GB              (1024ULL * 1024ULL * 1024ULL)
 
 static const size_t TEST_SIZES[] = {
-    16*KB, 32*KB, 64*KB, 128*KB, 256*KB, 512*KB,
+    4*KB, 8*KB, 16*KB, 32*KB, 64*KB, 128*KB, 256*KB, 512*KB,
     1*MB, 2*MB, 4*MB, 8*MB, 16*MB, 32*MB, 64*MB,
     128*MB, 256*MB, 512*MB,
     1*GB, 2*GB, 4*GB
@@ -31,7 +31,7 @@ static const size_t TEST_SIZES[] = {
 #define N_SIZES  (int)(sizeof(TEST_SIZES)/sizeof(TEST_SIZES[0]))
 
 static const size_t LAT_SIZES[] = {
-    16*KB, 32*KB, 64*KB, 128*KB, 256*KB, 512*KB,
+    4*KB, 8*KB, 16*KB, 32*KB, 64*KB, 128*KB, 256*KB, 512*KB,
     1*MB, 2*MB, 4*MB, 6*MB, 8*MB, 12*MB, 16*MB,
     24*MB, 32*MB, 48*MB, 64*MB, 96*MB, 128*MB,
     192*MB, 256*MB, 384*MB, 512*MB,
@@ -89,6 +89,40 @@ static int cache_level_of(size_t sz, const CacheInfo *c) {
     if (sz <= c->l2) return 1;   /* L2   */
     if (sz <= c->l3) return 2;   /* L3   */
     return 3;                    /* DRAM */
+}
+
+/* ─── CPU-Modell & RAM-Groesse ───────────────────────────────────────
+ * CPU-Modell aus /proc/cpuinfo (Linux-spezifisch, "model name"-Zeile).
+ * RAM-Gesamtgroesse per sysconf(_SC_PHYS_PAGES * _SC_PAGE_SIZE). */
+static void detect_cpu_model(char *out, size_t outsz) {
+    FILE *f = fopen("/proc/cpuinfo", "r");
+    strncpy(out, "unbekannt", outsz - 1);
+    out[outsz - 1] = '\0';
+    if (!f) return;
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, "model name", 10) == 0) {
+            char *colon = strchr(line, ':');
+            if (colon) {
+                colon++;
+                while (*colon == ' ' || *colon == '\t') colon++;
+                size_t len = strlen(colon);
+                while (len > 0 && (colon[len-1] == '\n' || colon[len-1] == '\r'))
+                    colon[--len] = '\0';
+                strncpy(out, colon, outsz - 1);
+                out[outsz - 1] = '\0';
+            }
+            break;
+        }
+    }
+    fclose(f);
+}
+
+static double detect_ram_gib(void) {
+    long pages = sysconf(_SC_PHYS_PAGES);
+    long page_size = sysconf(_SC_PAGE_SIZE);
+    if (pages <= 0 || page_size <= 0) return -1.0;
+    return (double)pages * (double)page_size / (double)GB;
 }
 
 /* ─── Timer ──────────────────────────────────────────────────────── */
@@ -372,8 +406,8 @@ static const char *bw_color(double bw, double max, int ch) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  membench v2.6" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
-        GRAY "  Sequential & Random  |  Read / Write / Copy  |  16 KiB --> 4 GiB\n" RESET);
+        "  membench v2.7" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        GRAY "  Sequential & Random  |  Read / Write / Copy  |  4 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }
 
@@ -381,7 +415,15 @@ static void print_sysinfo(size_t max_mb, const CacheInfo *c) {
     struct utsname u; uname(&u);
     char l1s[16], l2s[16], l3s[16];
     fmt_size(l1s, c->l1); fmt_size(l2s, c->l2); fmt_size(l3s, c->l3);
+    char cpu_model[128];
+    detect_cpu_model(cpu_model, sizeof(cpu_model));
+    double ram_gib = detect_ram_gib();
     printf(BOLD WHITE "  System\n" RESET);
+    printf(GRAY "  +- " RESET "CPU         " CYAN "%s\n"    RESET, cpu_model);
+    if (ram_gib > 0)
+        printf(GRAY "  +- " RESET "RAM         " CYAN "%.0f GiB\n" RESET, ram_gib);
+    else
+        printf(GRAY "  +- " RESET "RAM         " CYAN "unbekannt\n" RESET);
     printf(GRAY "  +- " RESET "Kernel      " CYAN "%s %s\n" RESET, u.sysname, u.release);
     printf(GRAY "  +- " RESET "Hostname    " CYAN "%s\n"    RESET, u.nodename);
     printf(GRAY "  +- " RESET "Cache       " CYAN "L1 %s  |  L2 %s  |  L3 %s\n" RESET,
@@ -422,7 +464,7 @@ static void print_bw_section(const char *title, BWRow *rows,
 static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT]) {
     /* Labels passend zu LAT_SIZES[] */
     const char *lat_labels[] = {
-        " 16 KiB"," 32 KiB"," 64 KiB","128 KiB","256 KiB","512 KiB",
+        "  4 KiB","  8 KiB"," 16 KiB"," 32 KiB"," 64 KiB","128 KiB","256 KiB","512 KiB",
         "  1 MiB","  2 MiB","  4 MiB","  6 MiB","  8 MiB"," 12 MiB"," 16 MiB",
         " 24 MiB"," 32 MiB"," 48 MiB"," 64 MiB"," 96 MiB","128 MiB",
         "192 MiB","256 MiB","384 MiB","512 MiB",

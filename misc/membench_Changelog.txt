@@ -166,3 +166,20 @@ Jetzt ist jede Zeile durchgehend in der Farbe ihrer Cache-Ebene gehalten
 schon in der Latenz-Kurve verwendet wird.
 
 ================================================================================
+
+--------------------------------------------------------------------------------
+v2.7  -  Kleinere L1-Testgrößen für CPUs mit kleinerem L1 (z.B. 32 KiB)
+--------------------------------------------------------------------------------
+Auf einem 8700F (32 KiB L1) lagen nur noch 16 KiB und 32 KiB innerhalb der
+L1-Ebene - der 32-KiB-Punkt liegt dabei direkt an der Cache-Grenze und wird
+durch Assoziativität, TLB- und Code-Footprint-Effekte leicht verfälscht.
+TEST_SIZES und LAT_SIZES um 4 KiB und 8 KiB nach unten erweitert, damit
+auch kleinere L1-Caches mit echtem Abstand zur Grenze gemessen werden.
+Kopfzeile entsprechend auf "4 KiB --> 4 GiB" angepasst.
+
+Die System-Kopfzeile zeigt jetzt zusätzlich CPU-Modell (aus /proc/cpuinfo)
+und Gesamt-RAM-Größe (via sysconf(_SC_PHYS_PAGES)), damit Ergebnisse auch
+ohne Rückfrage eindeutig einer Hardware-Konfiguration zugeordnet werden
+können - gerade bei mehreren Testern/Systemen relevant.
+
+================================================================================
