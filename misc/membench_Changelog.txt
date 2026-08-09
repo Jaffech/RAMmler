@@ -183,3 +183,25 @@ ohne Rückfrage eindeutig einer Hardware-Konfiguration zugeordnet werden
 können - gerade bei mehreren Testern/Systemen relevant.
 
 ================================================================================
+
+--------------------------------------------------------------------------------
+v2.8  -  DRAM-Wert in der Zusammenfassung jetzt architektur-fair (16x L3)
+--------------------------------------------------------------------------------
+Verbesserung: Der DRAM-Wert nahm bisher einfach die größte verfügbare
+Test-Size (z.B. 4 GiB) - das macht Ergebnisse zwischen unterschiedlichen
+CPUs kaum vergleichbar, da eine kleine L3 (z.B. 16 MiB beim 8700F) einen
+viel größeren relativen Sprung in den DRAM-Bereich bedeutet als eine große
+L3 (96 MiB beim 9800X3D).
+  Fix: DRAM-Zeile nutzt jetzt einen dedizierten Messpunkt bei der
+  16-fachen L3-Größe (9800X3D → 1,5 GiB, 8700F → 256 MiB), auf max.
+  verfügbaren Puffer geclampt falls nötig. Damit liegt der Messpunkt bei
+  jeder Architektur proportional gleich weit "im DRAM".
+
+Da diese Zielgröße i.d.R. keine Zweierpotenz ist (z.B. 96 MiB x 16 =
+1536 MiB), wurden für diesen einen Punkt separate rnd_*_bench_mod()-
+Varianten mit Modulo- statt Bitmasken-Adressierung ergänzt - die
+bestehenden TEST_SIZES-Messungen (immer Zweierpotenzen) nutzen weiterhin
+die schnellere Bitmasken-Version unverändert. fmt_size_precise() zeigt
+krumme Größen als Kommazahl an (z.B. "1.5 GiB" statt fälschlich "1 GiB").
+
+================================================================================

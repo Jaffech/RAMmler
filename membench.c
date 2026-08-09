@@ -348,6 +348,102 @@ static double rnd_copy_bench(char *dst, const char *src, size_t size) {
     return (double)iters * 8 / ((t1 - t0) / 1e9) / 1e9;
 }
 
+/* ─── Random Benchmarks (Modulo-Variante) ────────────────────────────
+ *
+ * Die obigen rnd_*_bench()-Funktionen nutzen eine Bitmaske (size-1) fuer
+ * die Adressberechnung - das ist nur bei Zweierpotenz-Groessen korrekt.
+ * Fuer den "DRAM-Fairness-Punkt" (L3-Groesse * 16, siehe main()) ist die
+ * Test-Size i.d.R. KEINE Zweierpotenz (z.B. 96 MiB * 16 = 1536 MiB).
+ * Diese Varianten nutzen daher Modulo statt Bitmaske und funktionieren
+ * mit jeder beliebigen Groesse >= 64 Byte. */
+
+static double rnd_read_bench_mod(const char *buf, size_t size) {
+    size_t nblocks = size / 64;
+    uint64_t st[N_STREAMS];
+    uint64_t acc[N_STREAMS];
+    for (int i = 0; i < N_STREAMS; i++) {
+        st[i]  = 0x123456789abcdef0ULL ^ ((uint64_t)i * 0x9e3779b97f4a7c15ULL);
+        acc[i] = 0;
+    }
+    uint64_t iters = 0;
+    uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC * 1e9);
+    while (ns_now() < deadline) {
+        for (int k = 0; k < INNER; k++) {
+            size_t off[N_STREAMS];
+            for (int s = 0; s < N_STREAMS; s++) {
+                st[s] = xs64(st[s]);
+                off[s] = (size_t)(st[s] % nblocks) * 64;
+                __builtin_prefetch(buf + (size_t)(xs64(xs64(st[s])) % nblocks) * 64, 0, 0);
+            }
+            for (int s = 0; s < N_STREAMS; s++)
+                acc[s] ^= *(const volatile uint64_t *)(buf + off[s]);
+        }
+        iters += (uint64_t)INNER * N_STREAMS;
+    }
+    uint64_t t1 = ns_now();
+    uint64_t sink = 0;
+    for (int s = 0; s < N_STREAMS; s++) sink ^= acc[s];
+    (void)sink;
+    return (double)iters * 8 / ((t1 - t0) / 1e9) / 1e9;
+}
+
+static double rnd_write_bench_mod(char *buf, size_t size) {
+    size_t nblocks = size / 64;
+    uint64_t st[N_STREAMS];
+    for (int i = 0; i < N_STREAMS; i++)
+        st[i] = 0xfedcba9876543210ULL ^ ((uint64_t)i * 0x9e3779b97f4a7c15ULL);
+    uint64_t iters = 0;
+    uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC * 1e9);
+    while (ns_now() < deadline) {
+        for (int k = 0; k < INNER; k++) {
+            size_t off[N_STREAMS];
+            for (int s = 0; s < N_STREAMS; s++) {
+                st[s] = xs64(st[s]);
+                off[s] = (size_t)(st[s] % nblocks) * 64;
+                __builtin_prefetch(buf + (size_t)(xs64(st[s]) % nblocks) * 64, 1, 0);
+            }
+            for (int s = 0; s < N_STREAMS; s++)
+                *(volatile uint64_t *)(buf + off[s]) = st[s];
+        }
+        iters += (uint64_t)INNER * N_STREAMS;
+    }
+    uint64_t t1 = ns_now();
+    return (double)iters * 8 / ((t1 - t0) / 1e9) / 1e9;
+}
+
+static double rnd_copy_bench_mod(char *dst, const char *src, size_t size) {
+    size_t nblocks = size / 64;
+    uint64_t st[N_STREAMS];
+    uint64_t acc[N_STREAMS];
+    for (int i = 0; i < N_STREAMS; i++) {
+        st[i]  = 0x0f1e2d3c4b5a6978ULL ^ ((uint64_t)i * 0x9e3779b97f4a7c15ULL);
+        acc[i] = 0;
+    }
+    uint64_t iters = 0;
+    uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC * 1e9);
+    while (ns_now() < deadline) {
+        for (int k = 0; k < INNER; k++) {
+            size_t off[N_STREAMS];
+            for (int s = 0; s < N_STREAMS; s++) {
+                st[s] = xs64(st[s]);
+                off[s] = (size_t)(st[s] % nblocks) * 64;
+                __builtin_prefetch(src + (size_t)(xs64(st[s]) % nblocks) * 64, 0, 0);
+            }
+            for (int s = 0; s < N_STREAMS; s++) {
+                uint64_t v = *(const volatile uint64_t *)(src + off[s]);
+                *(volatile uint64_t *)(dst + off[s]) = v;
+                acc[s] ^= v;
+            }
+        }
+        iters += (uint64_t)INNER * N_STREAMS;
+    }
+    uint64_t sink = 0;
+    for (int s = 0; s < N_STREAMS; s++) sink ^= acc[s];
+    (void)sink;
+    uint64_t t1 = ns_now();
+    return (double)iters * 8 / ((t1 - t0) / 1e9) / 1e9;
+}
+
 /* ─── Latenz (Pointer Chasing) ───────────────────────────────────── */
 
 static double bench_latency(size_t size_bytes) {
@@ -395,6 +491,15 @@ static void fmt_size(char *out, size_t sz) {
     else              sprintf(out, "%3llu GiB", (unsigned long long)(sz/GB));
 }
 
+/* Wie fmt_size(), zeigt aber krumme Groessen (keine Zweierpotenz, z.B.
+ * 1536 MiB) als Kommazahl in GiB an statt sie ganzzahlig abzuschneiden. */
+static void fmt_size_precise(char *out, size_t sz) {
+    if (sz < MB)            { sprintf(out, "%3llu KiB", (unsigned long long)(sz/KB)); return; }
+    if (sz < GB)             { sprintf(out, "%3llu MiB", (unsigned long long)(sz/MB)); return; }
+    if (sz % GB == 0)        { sprintf(out, "%3llu GiB", (unsigned long long)(sz/GB)); return; }
+    sprintf(out, "%.1f GiB", (double)sz / (double)GB);
+}
+
 static const char *bw_color(double bw, double max, int ch) {
     double pct = (max > 0) ? bw/max : 0;
     if (pct > 0.65) { if (ch==0) return GREEN; if (ch==1) return BLUE; return MAGENTA; }
@@ -406,7 +511,7 @@ static const char *bw_color(double bw, double max, int ch) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  membench v2.7" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  membench v2.8" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  4 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }
@@ -535,6 +640,17 @@ int main(int argc, char *argv[]) {
 
     if (max_size == 0) { fprintf(stderr,"Kein gueltiger Testbereich.\n"); return 1; }
 
+    CacheInfo cache = detect_cache_sizes();
+
+    /* Fairness-Punkt fuer den DRAM-Vergleich: 16x L3-Groesse. Damit
+     * bekommen unterschiedliche L3-Groessen (z.B. 96 MiB beim 9800X3D
+     * vs. 16 MiB beim 8700F) einen proportional vergleichbaren
+     * Messpunkt in der Zusammenfassung, statt einfach "die groesste
+     * verfuegbare Test-Size" zu nehmen. */
+    size_t dram_target = cache.l3 * 16;
+    if (dram_target > max_size) dram_target = max_size;
+    int dram_valid = (dram_target > cache.l3);
+
     char *buf_a = (char *)malloc(max_size);
     char *buf_b = (char *)malloc(max_size);
     if (!buf_a || !buf_b) {
@@ -545,8 +661,6 @@ int main(int argc, char *argv[]) {
     memset(buf_a, 0xAA, max_size);
     memset(buf_b, 0x55, max_size);
 
-    CacheInfo cache = detect_cache_sizes();
-
     print_header();
     print_sysinfo(max_mb, &cache);
 
@@ -554,7 +668,7 @@ int main(int argc, char *argv[]) {
     for (int i = 0; i < N_SIZES; i++)
         if (TEST_SIZES[i] <= max_mb*MB) n_valid++;
 
-    g_total = n_valid * 6 + N_LAT;  /* konservativ, übersprungene Latenzen sind fast nichts */
+    g_total = n_valid * 6 + N_LAT + (dram_valid ? 7 : 0);  /* konservativ, übersprungene Latenzen sind fast nichts */
     g_done  = 0;
 
     BWRow rows[N_SIZES];
@@ -581,6 +695,21 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    /* Dedizierter DRAM-Fairness-Messpunkt bei L3 x 16 (siehe oben).
+     * Diese Groesse ist i.d.R. KEINE Zweierpotenz, daher die Modulo-
+     * basierten rnd_*_bench_mod()-Varianten statt der Bitmasken-Version. */
+    BWRow dram_row; double dram_lat = -1.0;
+    if (dram_valid) {
+        char szlbl[16]; fmt_size_precise(szlbl, dram_target);
+        progress("DRAM-Punkt","Read",   szlbl); dram_row.seq_read  = seq_read_bench (buf_a, dram_target);
+        progress("DRAM-Punkt","Write",  szlbl); dram_row.seq_write = seq_write_bench(buf_a, dram_target);
+        progress("DRAM-Punkt","Copy",   szlbl); dram_row.seq_copy  = seq_copy_bench (buf_b, buf_a, dram_target);
+        progress("DRAM-Punkt","RRead",  szlbl); dram_row.rnd_read  = rnd_read_bench_mod (buf_a, dram_target);
+        progress("DRAM-Punkt","RWrite", szlbl); dram_row.rnd_write = rnd_write_bench_mod(buf_a, dram_target);
+        progress("DRAM-Punkt","RCopy",  szlbl); dram_row.rnd_copy  = rnd_copy_bench_mod (buf_b, buf_a, dram_target);
+        progress("DRAM-Punkt","Latenz", szlbl); dram_lat           = bench_latency(dram_target);
+    }
+
     printf("\033[2K\r");
 
     print_bw_section("Sequentielle Bandbreite  (full-stream)", rows, gmax_seq, 1);
@@ -590,30 +719,35 @@ int main(int argc, char *argv[]) {
 
     /* Zusammenfassung */
     sep(1, 80);
-    printf(BOLD WHITE "  Zusammenfassung  " GRAY "(groesste Testgroesse je Cache-Ebene)\n" RESET);
+    printf(BOLD WHITE "  Zusammenfassung  " GRAY "(L1-L3: groesste Testgroesse je Ebene, DRAM: 16x L3-Groesse)\n" RESET);
     sep(0, 80);
 
-    /* Statt eines "Peak" (= immer die kleinste Groesse einer Ebene, die
-     * noch am meisten vom Cache-Spillover der darunterliegenden Ebene
+    /* L1-L3: Statt eines "Peak" (= immer die kleinste Groesse einer Ebene,
+     * die noch am meisten vom Cache-Spillover der darunterliegenden Ebene
      * profitiert) nehmen wir je Ebene die GROESSTE gemessene Test-Size.
-     * Das liefert den saubersten, am wenigsten kontaminierten Wert fuer
-     * diese Ebene (z.B. bei L3 = 96 MiB statt 128 MiB, bei DRAM = 4 GiB
-     * statt 128 MiB direkt an der L3-Grenze). */
+     * DRAM wird NICHT aus TEST_SIZES uebernommen, sondern separat als
+     * dedizierter Messpunkt bei 16x L3-Groesse ermittelt (siehe oben) -
+     * das macht DRAM-Werte zwischen unterschiedlichen CPUs/L3-Groessen
+     * fair vergleichbar statt architekturabhaengig unterschiedlich weit
+     * in den DRAM-Bereich hinein zu messen. */
     int lvl_idx[4]     = { -1, -1, -1, -1 };
     int have[4]        = { 0, 0, 0, 0 };
     for (int i = 0; i < N_SIZES; i++) {
         if (rows[i].seq_read < 0) continue;
         int lvl = cache_level_of(TEST_SIZES[i], &cache);
+        if (lvl == 3) continue;   /* DRAM: siehe dram_row/dram_target */
         have[lvl] = 1;
         if (lvl_idx[lvl] == -1 || TEST_SIZES[i] > TEST_SIZES[lvl_idx[lvl]])
             lvl_idx[lvl] = i;
     }
+    have[3] = dram_valid;
 
     /* Gleiche Logik fuer die Latenz-Werte (eigene Groessentabelle) */
     int lat_lvl_idx[4] = { -1, -1, -1, -1 };
     for (int i = 0; i < N_LAT; i++) {
         if (lats[i] < 0) continue;
         int lvl = cache_level_of(LAT_SIZES[i], &cache);
+        if (lvl == 3) continue;   /* DRAM: siehe dram_lat */
         if (lat_lvl_idx[lvl] == -1 || LAT_SIZES[i] > LAT_SIZES[lat_lvl_idx[lvl]])
             lat_lvl_idx[lvl] = i;
     }
@@ -621,8 +755,9 @@ int main(int argc, char *argv[]) {
     static const char *lvl_name[4]  = { "L1", "L2", "L3", "DRAM" };
     static const char *lvl_color[4] = { GREEN, CYAN, YELLOW, ORANGE };
     char used[4][16];
-    for (int l = 0; l < 4; l++)
+    for (int l = 0; l < 3; l++)
         if (have[l]) fmt_size(used[l], TEST_SIZES[lvl_idx[l]]);
+    if (have[3]) fmt_size_precise(used[3], dram_target);
 
     printf(GRAY "  %-6s%-9s" RESET
            BOLD "%-10s" BOLD "%-10s" BOLD "%-10s"
@@ -632,9 +767,10 @@ int main(int argc, char *argv[]) {
     sep(0, 80);
     for (int l = 0; l < 4; l++) {
         if (!have[l]) continue;
-        BWRow *r = &rows[lvl_idx[l]];
+        const BWRow *r = (l < 3) ? &rows[lvl_idx[l]] : &dram_row;
         const char *col = lvl_color[l];
-        double lat = (lat_lvl_idx[l] >= 0) ? lats[lat_lvl_idx[l]] : -1.0;
+        double lat = (l < 3) ? ((lat_lvl_idx[l] >= 0) ? lats[lat_lvl_idx[l]] : -1.0)
+                              : dram_lat;
         printf("  %s%-6s" RESET GRAY "%-9s" RESET
                "%s%7.1f   " RESET
                "%s%7.1f   " RESET
@@ -648,7 +784,8 @@ int main(int argc, char *argv[]) {
         if (lat >= 0) printf("%s%6.1f ns\n" RESET, col, lat);
         else          printf(GRAY "     n/a\n" RESET);
     }
-    printf(GRAY "  (Bandbreite in GB/s)\n" RESET);
+    printf(GRAY "  (Bandbreite in GB/s  |  DRAM-Punkt = 16x L3-Groesse = %s)\n" RESET,
+           dram_valid ? used[3] : "n/a");
 
     printf("\n" GRAY DIM
            "  Tipp: root + Performance-Governor fuer praezisere Werte\n"
