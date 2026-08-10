@@ -3,6 +3,33 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+v4.3  -  Fix: Sequential-Messung durch Timer-Floor + serielle Read-Kette
+         verfaelscht
+--------------------------------------------------------------------------------
+  - Read/Write/Copy lieferten bei kleinen Puffern (z.B. 8 KiB) trotz
+    unterschiedlicher Codepfade exakt denselben Wert (163.840 GB/s = exakt
+    50ns gerundet) - Einzelpass dauert dort nur wenige zehn Nanosekunden,
+    in der Groessenordnung des ns_now()-Overheads selbst; gemessen wurde
+    der Timer-Overhead statt der tatsaechlichen Bandbreite.
+  - Fix: Einzelpass-Dauer per Warmup schaetzen, bei kleinen Puffern
+    mehrere Passes in einem Zeitfenster buendeln (Ziel >= 20 Mikrosekunden
+    pro Run) statt Einzelpass - betrifft seq_read_bench()/
+    seq_write_bench()/seq_copy_bench(). Bei groesseren Puffern
+    (Einzelpass bereits > 20us) unveraendertes Verhalten.
+  - L1-Bereich (4-48 KiB) war ausserdem nicht schneller als L3 (bis
+    96 MiB): Read-Loop akkumulierte ueber eine einzelne serielle Kette
+    (acc ^= p[i]^...^p[i+7]), deckelte den erreichbaren Durchsatz
+    unabhaengig vom Cache-Level - gleiches Muster wie beim
+    Random-Benchmark in v2.2.
+  - Fix: acht unabhaengige Akkumulatoren statt einer seriellen Kette,
+    analog zur N_STREAMS-Technik der Random-Benchmarks. Write/Copy nutzen
+    weiterhin memset()/memcpy() (bereits SIMD-optimiert, nur vom
+    Timer-Floor betroffen).
+  - Verifiziert: Linux-/Windows-Build 0 Warnings. Diagnostisches Symptom
+    (identische R/W/C-Werte) verschwunden, Multi-Threading unveraendert
+    funktionsfaehig.
+
+--------------------------------------------------------------------------------
 v4.2  -  Test-Flag -a/--all-levels: Multi-Threading auch fuer L1/L2
 --------------------------------------------------------------------------------
   - Neuer Flag hebt die L2-Schwelle testweise auf, Multi-Threading greift

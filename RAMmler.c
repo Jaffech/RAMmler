@@ -1,5 +1,5 @@
 /*
- * RAMmler v4.2 - RAM Bandwidth & Latency Benchmark
+ * RAMmler v4.3 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy ueber alle Testgroessen
  * Kompilierung Linux:   gcc -O3 -march=native -o RAMmler RAMmler.c -lm
  * Kompilierung Windows: x86_64-w64-mingw32-gcc -O3 -march=native -static \
@@ -277,25 +277,66 @@ static int cmp_double(const void *a, const void *b) {
     return (da > db) - (da < db);
 }
 
+/* Zielfenster pro gemessenem Run: mindestens 20 Mikrosekunden. Bei sehr
+ * kleinen Puffern (z.B. 8 KiB) dauert ein einzelner Pass nur wenige zehn
+ * Nanosekunden - in der gleichen Groessenordnung wie der Overhead von
+ * ns_now() selbst (zwei clock_gettime()-Aufrufe + Schleifen-Setup). Die
+ * Messung wuerde dann den Timer-Overhead messen statt die tatsaechliche
+ * Bandbreite - Symptom: Read/Write/Copy liefern trotz komplett
+ * unterschiedlicher Codepfade exakt denselben Wert (bei 8 KiB alle drei
+ * exakt 163.840 GB/s = exakt 50ns gerundet). Fix: mehrere Passes pro
+ * Zeitfenster buendeln, bis das Fenster weit ueber dem Overhead liegt -
+ * gleiches Grundprinzip wie das deadline-basierte Messen bei den
+ * Random-Benchmarks, nur pass-batched statt zeitgesteuert. */
+#define MIN_MEASURE_NS  20000.0
+
 static double seq_read_bench(const char *buf, size_t size) {
     int runs = seq_runs_for(size);
     double *samples = (double *)alloca(runs * sizeof(double));
     volatile uint64_t sink = 0;
-    /* Warmup */
-    { const uint64_t *p = (const uint64_t *)buf; uint64_t acc = 0;
-      size_t n = size/8;
-      for (size_t i = 0; i < n; i+=8)
-          acc ^= p[i]^p[i+1]^p[i+2]^p[i+3]^p[i+4]^p[i+5]^p[i+6]^p[i+7];
-      sink ^= acc; }
+    const uint64_t *p = (const uint64_t *)buf;
+    size_t n = size / 8;
+
+    /* Warmup, gleichzeitig Einzelpass-Dauer schaetzen um reps zu bestimmen.
+     * Acht UNABHAENGIGE Akkumulatoren statt einer seriellen XOR-Kette
+     * (acc ^= a^b^...) - eine einzelne Kette laesst jede Iteration von der
+     * vorherigen abhaengen und deckelt so den erreichbaren Durchsatz der
+     * Schleife selbst (ILP-limitiert), unabhaengig vom Cache-Level. Das
+     * verschleiert echte L1/L2/L3-Bandbreitenunterschiede - mit acht
+     * unabhaengigen Ketten kann die Out-of-Order-Engine deutlich mehr
+     * Loads gleichzeitig in Flight halten (gleiches Prinzip wie die
+     * N_STREAMS-Technik bei den Random-Benchmarks). */
+    uint64_t warm_t0 = ns_now();
+    { uint64_t a0=0,a1=0,a2=0,a3=0,a4=0,a5=0,a6=0,a7=0;
+      size_t i = 0;
+      for (; i + 8 <= n; i += 8) {
+          a0^=p[i]; a1^=p[i+1]; a2^=p[i+2]; a3^=p[i+3];
+          a4^=p[i+4]; a5^=p[i+5]; a6^=p[i+6]; a7^=p[i+7];
+      }
+      for (; i < n; i++) a0 ^= p[i];
+      sink ^= a0^a1^a2^a3^a4^a5^a6^a7; }
+    uint64_t warm_t1 = ns_now();
+
+    double single_pass_ns = (double)(warm_t1 - warm_t0);
+    if (single_pass_ns < 1.0) single_pass_ns = 1.0;
+    int reps = (int)(MIN_MEASURE_NS / single_pass_ns) + 1;
+    if (reps < 1)      reps = 1;
+    if (reps > 100000) reps = 100000;  /* Sicherheitsnetz */
+
     for (int r = 0; r < runs; r++) {
         uint64_t t0 = ns_now();
-        const uint64_t *p = (const uint64_t *)buf; uint64_t acc = 0;
-        size_t n = size/8;
-        for (size_t i = 0; i < n; i+=8)
-            acc ^= p[i]^p[i+1]^p[i+2]^p[i+3]^p[i+4]^p[i+5]^p[i+6]^p[i+7];
+        for (int k = 0; k < reps; k++) {
+            uint64_t a0=0,a1=0,a2=0,a3=0,a4=0,a5=0,a6=0,a7=0;
+            size_t i = 0;
+            for (; i + 8 <= n; i += 8) {
+                a0^=p[i]; a1^=p[i+1]; a2^=p[i+2]; a3^=p[i+3];
+                a4^=p[i+4]; a5^=p[i+5]; a6^=p[i+6]; a7^=p[i+7];
+            }
+            for (; i < n; i++) a0 ^= p[i];
+            sink ^= a0^a1^a2^a3^a4^a5^a6^a7;
+        }
         uint64_t t1 = ns_now();
-        sink ^= acc;
-        samples[r] = (double)size / ((t1-t0)/1e9) / 1e9;
+        samples[r] = (double)size * reps / ((t1-t0)/1e9) / 1e9;
     }
     (void)sink;
     qsort(samples, runs, sizeof(double), cmp_double);
@@ -305,10 +346,21 @@ static double seq_read_bench(const char *buf, size_t size) {
 static double seq_write_bench(char *buf, size_t size) {
     int runs = seq_runs_for(size);
     double *samples = (double *)alloca(runs * sizeof(double));
+
+    uint64_t warm_t0 = ns_now();
     memset(buf, 0xAB, size);
+    uint64_t warm_t1 = ns_now();
+    double single_pass_ns = (double)(warm_t1 - warm_t0);
+    if (single_pass_ns < 1.0) single_pass_ns = 1.0;
+    int reps = (int)(MIN_MEASURE_NS / single_pass_ns) + 1;
+    if (reps < 1)      reps = 1;
+    if (reps > 100000) reps = 100000;
+
     for (int r = 0; r < runs; r++) {
-        uint64_t t0 = ns_now(); memset(buf, 0xAB, size); uint64_t t1 = ns_now();
-        samples[r] = (double)size / ((t1-t0)/1e9) / 1e9;
+        uint64_t t0 = ns_now();
+        for (int k = 0; k < reps; k++) memset(buf, 0xAB, size);
+        uint64_t t1 = ns_now();
+        samples[r] = (double)size * reps / ((t1-t0)/1e9) / 1e9;
     }
     qsort(samples, runs, sizeof(double), cmp_double);
     return samples[runs/2];
@@ -317,10 +369,21 @@ static double seq_write_bench(char *buf, size_t size) {
 static double seq_copy_bench(char *dst, const char *src, size_t size) {
     int runs = seq_runs_for(size);
     double *samples = (double *)alloca(runs * sizeof(double));
+
+    uint64_t warm_t0 = ns_now();
     memcpy(dst, src, size);
+    uint64_t warm_t1 = ns_now();
+    double single_pass_ns = (double)(warm_t1 - warm_t0);
+    if (single_pass_ns < 1.0) single_pass_ns = 1.0;
+    int reps = (int)(MIN_MEASURE_NS / single_pass_ns) + 1;
+    if (reps < 1)      reps = 1;
+    if (reps > 100000) reps = 100000;
+
     for (int r = 0; r < runs; r++) {
-        uint64_t t0 = ns_now(); memcpy(dst, src, size); uint64_t t1 = ns_now();
-        samples[r] = (double)size / ((t1-t0)/1e9) / 1e9;
+        uint64_t t0 = ns_now();
+        for (int k = 0; k < reps; k++) memcpy(dst, src, size);
+        uint64_t t1 = ns_now();
+        samples[r] = (double)size * reps / ((t1-t0)/1e9) / 1e9;
     }
     qsort(samples, runs, sizeof(double), cmp_double);
     return samples[runs/2];
@@ -723,7 +786,7 @@ static const char *bw_color(double bw, double max, int ch) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  RAMmler v4.2" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  RAMmler v4.3" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  4 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }
