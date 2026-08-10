@@ -1,5 +1,5 @@
 /*
- * RAMmler v4.3 - RAM Bandwidth & Latency Benchmark
+ * RAMmler v4.4 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy ueber alle Testgroessen
  * Kompilierung Linux:   gcc -O3 -march=native -o RAMmler RAMmler.c -lm
  * Kompilierung Windows: x86_64-w64-mingw32-gcc -O3 -march=native -static \
@@ -324,18 +324,30 @@ static double seq_read_bench(const char *buf, size_t size) {
     if (reps > 100000) reps = 100000;  /* Sicherheitsnetz */
 
     for (int r = 0; r < runs; r++) {
+        uint64_t a0=0,a1=0,a2=0,a3=0,a4=0,a5=0,a6=0,a7=0;
         uint64_t t0 = ns_now();
         for (int k = 0; k < reps; k++) {
-            uint64_t a0=0,a1=0,a2=0,a3=0,a4=0,a5=0,a6=0,a7=0;
             size_t i = 0;
             for (; i + 8 <= n; i += 8) {
                 a0^=p[i]; a1^=p[i+1]; a2^=p[i+2]; a3^=p[i+3];
                 a4^=p[i+4]; a5^=p[i+5]; a6^=p[i+6]; a7^=p[i+7];
             }
             for (; i < n; i++) a0 ^= p[i];
-            sink ^= a0^a1^a2^a3^a4^a5^a6^a7;
+            /* Compiler-Barriere: ohne diese koennte der Optimierer bei
+             * -O3 erkennen, dass p[i] sich zwischen den reps-
+             * Wiederholungen nicht aendert (kein Schreibzugriff auf buf
+             * im Sichtbereich der Funktion), und die wiederholten Reads
+             * per Redundant-Load-Elimination wegoptimieren - dann wuerde
+             * nur noch EIN echter Pass real gemessen, der Rest waere
+             * reine Register-Arithmetik. "memory"-Clobber zwingt den
+             * Compiler, nach jedem Pass so zu tun als koennte sich der
+             * Speicher geaendert haben, und verhindert das Zusammenlegen
+             * ueber reps hinweg - Vektorisierung INNERHALB eines
+             * einzelnen Passes bleibt davon unberuehrt. */
+            __asm__ __volatile__("" ::: "memory");
         }
         uint64_t t1 = ns_now();
+        sink ^= a0^a1^a2^a3^a4^a5^a6^a7;
         samples[r] = (double)size * reps / ((t1-t0)/1e9) / 1e9;
     }
     (void)sink;
@@ -786,7 +798,7 @@ static const char *bw_color(double bw, double max, int ch) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  RAMmler v4.3" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  RAMmler v4.4" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  4 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }

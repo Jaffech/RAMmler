@@ -1,0 +1,243 @@
+================================================================================
+ RAMmler - Changelog
+================================================================================
+
+--------------------------------------------------------------------------------
+v4.4  -  Fix: reps-batching overhead still distorted the smallest sizes
+--------------------------------------------------------------------------------
+  - 4-16 KiB remained noticeably lower than 32 KiB even after v4.3 (a dip
+    instead of a monotonic rise), especially visible in multi-threading
+    mode with very small chunks per thread. Cause: accumulators were
+    zeroed on every repetition, plus a write to the volatile sink
+    variable on every repetition - for tiny chunks, a noticeable share
+    of the measurement that has nothing to do with actual read
+    bandwidth.
+  - Fix: pulled the accumulators and sink update out of the reps loop,
+    now happening once per run instead of once per repetition.
+  - Side finding during implementation: the pass batching from v4.3
+    carried a correctness risk - the compiler could, at -O3, recognize
+    that the same address is read repeatedly (no write access to buf
+    within the function's visibility) and optimize away the repetitions
+    via redundant-load elimination - in that case only a single pass
+    would actually have been measured, the rest pure register arithmetic
+    with no real memory access.
+  - Fix: compiler barrier (__asm__ __volatile__("" ::: "memory")) after
+    each pass within the reps loop - prevents merging repeated reads
+    across reps, vectorization within a single pass remains unaffected.
+
+--------------------------------------------------------------------------------
+v4.3  -  Fix: sequential measurement distorted by timer floor + serial
+         read chain
+--------------------------------------------------------------------------------
+  - Read/write/copy delivered exactly the same value for small buffers
+    (e.g. 8 KiB) despite different code paths (163.840 GB/s = exactly
+    50ns rounded) - a single pass there takes only a few tens of
+    nanoseconds, on the same order of magnitude as the ns_now() overhead
+    itself; what was actually measured was the timer overhead instead of
+    the actual bandwidth.
+  - Fix: estimate single-pass duration via warmup, bundle several passes
+    within a time window for small buffers (target >= 20 microseconds
+    per run) instead of a single pass - affects seq_read_bench()/
+    seq_write_bench()/seq_copy_bench(). For larger buffers (single pass
+    already > 20us), behavior unchanged.
+  - The L1 range (4-48 KiB) was also not faster than L3 (up to 96 MiB):
+    the read loop accumulated over a single serial chain
+    (acc ^= p[i]^...^p[i+7]), capping the achievable throughput
+    independent of the cache level - same pattern as with the random
+    benchmark in v2.2.
+  - Fix: eight independent accumulators instead of a single serial
+    chain, analogous to the N_STREAMS technique of the random
+    benchmarks. Write/copy continue to use memset()/memcpy() (already
+    SIMD-optimized, only affected by the timer floor).
+
+--------------------------------------------------------------------------------
+v4.2  -  Test flag -a/--all-levels: multi-threading also for L1/L2
+--------------------------------------------------------------------------------
+  - New flag lifts the L2 threshold for testing purposes; multi-threading
+    then also applies to L1/L2 test sizes - makes the effect of the
+    threshold directly visible (e.g. 1 MiB @ 163 GB/s single-threaded
+    vs. 2 MiB @ 2.6 TB/s from L3 onward with MT).
+  - Still not cleanly interpretable from a technical standpoint (L1/L2
+    are per-core-private), default remains unchanged at the L2
+    threshold. The system header now explicitly shows the active mode.
+
+--------------------------------------------------------------------------------
+v4.1  -  Renamed: membench -> RAMmler
+--------------------------------------------------------------------------------
+  - Renamed the source file, Makefile targets, program header, all
+    hint/example invocations, as well as the changelog/status file
+    names. Purely cosmetic, no functional change.
+
+--------------------------------------------------------------------------------
+v4.0  -  Multi-threading for L3/DRAM bandwidth (sequential + random)
+--------------------------------------------------------------------------------
+  - Random bandwidth was roughly a factor of ~17x below sequential on
+    real hardware - a single core only has a limited number of memory
+    accesses in flight at once, regardless of software tricks; the
+    memory controller, however, can serve far more parallel requests
+    than a single core can issue.
+  - New dispatch layer splits the buffer into N disjoint, 64-byte-aligned
+    chunks per test, with one thread per chunk calling the unchanged
+    single-core kernel function (method as used by Intel MLC/AIDA64) -
+    aggregated result = sum of the individual results.
+  - Core count auto-detected via sysconf(_SC_NPROCESSORS_ONLN)/
+    GetSystemInfo(), overridable via -t/--threads. New threads line in
+    the system header.
+  - Multi-threading only applies above L2 (a per-core-private resource,
+    no meaningful multi-core single measure) - the latency curve stays
+    entirely single-threaded. New pthread dependency (-lpthread, both
+    platforms via winpthreads under MinGW).
+
+--------------------------------------------------------------------------------
+v3.2  -  RtlGetVersion()-based Windows detection + English UI
+--------------------------------------------------------------------------------
+  - Switched Windows version detection from the registry ProductName to
+    RtlGetVersion() (ntdll, loaded dynamically via GetProcAddress) -
+    bypasses the manifest-based "version lie" behavior of GetVersionEx().
+  - Windows 10 vs. 11 automatically distinguished by build number
+    (>= 22000 -> 11, since both report major version 10), plus release
+    codename (22H2/23H2/24H2) via a build-range table.
+  - Cache detection already uses GetLogicalProcessorInformation() since
+    v3.0 - no change.
+  - Switched all visible program output to English; code comments remain
+    German.
+
+--------------------------------------------------------------------------------
+v3.1  -  Fix: Windows console closed immediately + missing start
+         confirmation
+--------------------------------------------------------------------------------
+  - Double-click start on Windows ran immediately and closed the console
+    window right away at the end - no pause mechanism, no confirmation
+    step before the test started.
+  - Fix: win_pause_exit() ("Press any key to exit...") on all exit paths,
+    Windows only. New confirm_start() prompt ("Start test? [y/N]") after
+    the sysinfo output, before allocation, on both platforms; -y/--yes
+    skips it. Header/sysinfo now run before rather than after
+    allocation.
+
+--------------------------------------------------------------------------------
+v3.0  -  Windows port (cross-compile via MinGW)
+--------------------------------------------------------------------------------
+  - Linux APIs replaced inline via #ifdef _WIN32 with Windows equivalents,
+    no separate platform module: sysconf(_SC_LEVELx_
+    CACHE_SIZE) -> GetLogicalProcessorInformation(); /proc/cpuinfo ->
+    registry ProcessorNameString; sysconf(_SC_PHYS_PAGES) ->
+    GlobalMemoryStatusEx(); clock_gettime() -> QueryPerformanceCounter();
+    uname() -> get_os_info() (registry + GetComputerNameA()).
+  - New: enable_ansi_console() for ANSI colors/UTF-8 in the Windows
+    console.
+  - -march=native deliberately used only for the native Linux build -
+    the cross-build would otherwise bake in the build machine's ISA
+    instead of the target CPU's.
+
+--------------------------------------------------------------------------------
+v2.8  -  DRAM value in the summary now architecture-fair (16x L3)
+--------------------------------------------------------------------------------
+  - The DRAM value previously took the largest available test size -
+    barely comparable between CPUs with different L3 sizes.
+  - Fix: dedicated measurement point at 16x the L3 size (clamped to the
+    max buffer) - proportionally equally far "into DRAM" on every
+    architecture.
+  - Separate rnd_*_bench_mod() variants using modulo instead of
+    bitmask addressing for this usually-not-a-power-of-two size.
+    fmt_size_precise() displays odd sizes as a decimal number.
+
+--------------------------------------------------------------------------------
+v2.7  -  Smaller L1 test sizes for CPUs with smaller L1 (e.g. 32 KiB)
+--------------------------------------------------------------------------------
+  - The 32 KiB measurement point sat right at the cache boundary on
+    32 KiB L1 (8700F), slightly distorted by associativity/TLB/
+    code-footprint effects.
+  - Extended TEST_SIZES/LAT_SIZES by 4/8 KiB, header adjusted to
+    "4 KiB --> 4 GiB".
+  - System header now additionally shows the CPU model and total RAM
+    size.
+
+--------------------------------------------------------------------------------
+v2.6  -  Reworked summary: latency added, color per cache level
+--------------------------------------------------------------------------------
+  - Removed the size-range column (redundant with the system header).
+  - Added a latency column, measured using the same "largest test size"
+    logic; extended LAT_SIZES by 16/32/64/128 KiB.
+  - Coloring per row by cache level instead of per column/metric (L1
+    green, L2 cyan, L3 yellow, DRAM orange).
+
+--------------------------------------------------------------------------------
+v2.5  -  Fix: per-cache-level peak values distorted by spillover
+--------------------------------------------------------------------------------
+  - "Peak" per level took the maximum value across all test sizes -
+    structurally the smallest size, most heavily contaminated by
+    spillover from the level below.
+  - Fix: largest measured test size per level instead of the maximum
+    value. New "@Size" column shows the test size used.
+
+--------------------------------------------------------------------------------
+v2.4  -  Header fix + peak values broken down by cache level
+--------------------------------------------------------------------------------
+  - Header still showed "256 KiB --> 4 GiB" instead of "64 KiB --> 4 GiB"
+    (stale since v2.3).
+  - The summary previously showed only a single global peak - barely
+    meaningful, since it was practically always from L1. Fix: L1/L2/L3
+    size detected via sysconf(), summary lists peak per cache level for
+    all six metrics.
+  - Added 16/32 KiB to TEST_SIZES for smaller L1 caches.
+
+--------------------------------------------------------------------------------
+v2.3  -  L1 cache coverage + removed read bar
+--------------------------------------------------------------------------------
+  - Added test sizes 64/128 KiB (previously starting only at 256 KiB,
+    already L2).
+  - Removed the read-bar column (cost width across many test sizes
+    without adding value).
+
+--------------------------------------------------------------------------------
+v2.2  -  Fix: sequential outliers (median) + random was latency-bound
+         instead of bandwidth-bound
+--------------------------------------------------------------------------------
+  - The sequential 512 KiB value was unrealistically high (write up to
+    313 GB/s) - no warmup, no outlier filtering, cache warm-up effects
+    and turbo-boost ramp distorted individual measurements.
+  - Fix: multiple individual runs + warmup, median as the result,
+    size-dependent run count (<=4 MiB -> 9, <=256 MiB -> 5, otherwise 3).
+  - Random bandwidth implausibly low (factor of 10-40 instead of 2-3x) -
+    all accesses fed into a shared sink variable, a serial dependency
+    chain, effectively measuring latency instead of bandwidth.
+  - Fix: 32 independent PRNG streams with separate accumulators,
+    two-phase flow (compute+prefetch addresses, then loads/stores) for
+    genuine memory-level parallelism.
+
+--------------------------------------------------------------------------------
+v2.1  -  Fix: 64 MB cap on random + extended latency curve
+--------------------------------------------------------------------------------
+  - Random bandwidth was unrealistically constant for sizes > 64 MB -
+    the random index table was fixed at a 64 MB cap, larger test sizes
+    always hit the same offsets stuck in L3.
+  - Fix: replaced the precomputed table with an xorshift64 PRNG, offsets
+    now spread across the entire current buffer.
+  - The latency curve ended at 64 MiB, the DRAM range was missing
+    entirely - extended LAT_SIZES to 23 steps up to 4 GiB.
+
+--------------------------------------------------------------------------------
+v2.0  -  Split into sequential and random
+--------------------------------------------------------------------------------
+  - Split bandwidth measurement into sequential and random, each with
+    read/write/copy, across a test-size table from 256 KiB to 4 GiB
+    instead of a fixed buffer size.
+  - Random addressing initially via a pre-shuffled index table
+    (Fisher-Yates) - fixed at a 64 MB capacity (root cause for v2.1).
+  - -fast flag for shorter measurement time (0.5s instead of 1.5s),
+    buffer size configurable via command-line argument.
+
+--------------------------------------------------------------------------------
+v1.0  -  Initial version
+--------------------------------------------------------------------------------
+  - Read benchmark (64-bit unrolling), write (memset()), copy (memcpy(),
+    STREAM-style), latency benchmark (pointer chasing over a
+    Fisher-Yates-shuffled list).
+  - Fixed buffer of 512 MB (configurable), terminal output with ANSI
+    colors and bar charts (AIDA64 style), latency curve across 13 sizes
+    from 256 KB to 64 MB.
+  - Each benchmark ran time-based (2s measurement time), directly
+    computing a single bandwidth value - no median/multiple runs yet.
+
+================================================================================

@@ -3,6 +3,30 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+v4.4  -  Fix: Reps-Batching-Overhead verzerrte kleinste Groessen weiterhin
+--------------------------------------------------------------------------------
+  - 4-16 KiB blieben nach v4.3 noch spuerbar niedriger als 32 KiB (Delle
+    statt monotonem Anstieg), besonders sichtbar im Multi-Threading-Modus
+    mit sehr kleinen Chunks pro Thread. Ursache: Akkumulatoren wurden pro
+    Wiederholung neu genullt, zusaetzlich Schreibzugriff auf die volatile
+    Sink-Variable bei jeder Wiederholung - bei winzigen Chunks ein
+    spuerbarer Anteil der Messung, der nichts mit echter Lesebandbreite
+    zu tun hat.
+  - Fix: Akkumulatoren und Sink-Update aus der reps-Schleife
+    herausgezogen, nur noch einmal pro Run statt einmal pro Wiederholung.
+  - Nebenbefund waehrend der Umsetzung: das Pass-Batching aus v4.3 barg
+    ein Korrektheitsrisiko - der Compiler koennte bei -O3 erkennen, dass
+    wiederholt dieselbe Adresse gelesen wird (kein Schreibzugriff auf buf
+    im Sichtbereich der Funktion), und die Wiederholungen per
+    Redundant-Load-Elimination wegoptimieren - dann waere nur ein
+    einzelner Pass real gemessen worden, der Rest reine
+    Register-Arithmetik ohne echten Speicherzugriff.
+  - Fix: Compiler-Barriere (__asm__ __volatile__("" ::: "memory")) nach
+    jedem Pass innerhalb der reps-Schleife - verhindert das
+    Zusammenlegen wiederholter Reads ueber reps hinweg, Vektorisierung
+    innerhalb eines einzelnen Passes bleibt unberuehrt.
+
+--------------------------------------------------------------------------------
 v4.3  -  Fix: Sequential-Messung durch Timer-Floor + serielle Read-Kette
          verfaelscht
 --------------------------------------------------------------------------------
@@ -25,9 +49,6 @@ v4.3  -  Fix: Sequential-Messung durch Timer-Floor + serielle Read-Kette
     analog zur N_STREAMS-Technik der Random-Benchmarks. Write/Copy nutzen
     weiterhin memset()/memcpy() (bereits SIMD-optimiert, nur vom
     Timer-Floor betroffen).
-  - Verifiziert: Linux-/Windows-Build 0 Warnings. Diagnostisches Symptom
-    (identische R/W/C-Werte) verschwunden, Multi-Threading unveraendert
-    funktionsfaehig.
 
 --------------------------------------------------------------------------------
 v4.2  -  Test-Flag -a/--all-levels: Multi-Threading auch fuer L1/L2
@@ -39,7 +60,6 @@ v4.2  -  Test-Flag -a/--all-levels: Multi-Threading auch fuer L1/L2
   - Technisch weiterhin nicht sauber interpretierbar (L1/L2 sind
     pro-Kern-privat), Default bleibt unveraendert die L2-Schwelle.
     System-Kopfzeile zeigt jetzt explizit den aktiven Modus.
-  - Verifiziert: Linux-/Windows-Build 0 Warnings, Wine-Test beider Modi.
 
 --------------------------------------------------------------------------------
 v4.1  -  Umbenennung: membench -> RAMmler
@@ -47,8 +67,6 @@ v4.1  -  Umbenennung: membench -> RAMmler
   - Quelldatei, Makefile-Ziele, Programm-Kopfzeile, alle Tipp-/
     Beispielaufrufe sowie Changelog-/Status-Dateinamen umbenannt. Rein
     kosmetisch, keine funktionale Aenderung.
-  - Verifiziert: Linux-/Windows-Build 0 Warnings, Wine-Test bestaetigt
-    korrekten Namen in Kopfzeile und Tipp-Block.
 
 --------------------------------------------------------------------------------
 v4.0  -  Multi-Threading fuer L3/DRAM-Bandbreite (Sequential + Random)
@@ -69,8 +87,6 @@ v4.0  -  Multi-Threading fuer L3/DRAM-Bandbreite (Sequential + Random)
     kein sinnvolles Multi-Core-Einzelmass) - Latenz-Kurve bleibt komplett
     single-threaded. Neue pthread-Abhaengigkeit (-lpthread, beide
     Plattformen ueber winpthreads unter MinGW).
-  - Verifiziert: Linux-/Windows-Build 0 Warnings, Wine-Test inkl.
-    ungerader Thread-Anzahl (Rest-Chunk-Logik) und -t Override.
 
 --------------------------------------------------------------------------------
 v3.2  -  RtlGetVersion()-basierte Windows-Erkennung + englische UI
@@ -86,8 +102,6 @@ v3.2  -  RtlGetVersion()-basierte Windows-Erkennung + englische UI
     GetLogicalProcessorInformation() - keine Aenderung.
   - Komplette sichtbare Programmausgabe auf Englisch umgestellt,
     Code-Kommentare bleiben Deutsch.
-  - Verifiziert: Linux-/Windows-Build 0 Warnings, Wine-Test bestaetigt
-    Windows-10/11-Unterscheidung und vollstaendige englische Ausgabe.
 
 --------------------------------------------------------------------------------
 v3.1  -  Fix: Windows-Konsole schloss sofort + fehlende Start-Bestaetigung
@@ -100,7 +114,6 @@ v3.1  -  Fix: Windows-Konsole schloss sofort + fehlende Start-Bestaetigung
     [y/N]") nach der Sysinfo-Ausgabe, vor der Allokation, auf beiden
     Plattformen; -y/--yes ueberspringt sie. Header/Sysinfo laufen jetzt
     vor statt nach der Allokation.
-  - Verifiziert: Linux-/Windows-Build 0 Warnings, Wine-Test beider Pfade.
 
 --------------------------------------------------------------------------------
 v3.0  -  Windows-Portierung (Cross-Compile via MinGW)
@@ -115,8 +128,6 @@ v3.0  -  Windows-Portierung (Cross-Compile via MinGW)
     Windows-Konsole.
   - -march=native bewusst nur beim nativen Linux-Build - Cross-Build
     wuerde sonst die ISA der Build-Maschine statt der Ziel-CPU einbacken.
-  - Verifiziert: Linux-/Windows-Build 0 Warnings, Wine-Spotcheck komplett
-    fehlerfrei. Neues Makefile-Target `make windows`.
 
 --------------------------------------------------------------------------------
 v2.8  -  DRAM-Wert in der Zusammenfassung jetzt architektur-fair (16x L3)
