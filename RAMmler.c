@@ -1,5 +1,5 @@
 /*
- * RAMmler v4.4 - RAM Bandwidth & Latency Benchmark
+ * RAMmler v4.5 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy ueber alle Testgroessen
  * Kompilierung Linux:   gcc -O3 -march=native -o RAMmler RAMmler.c -lm
  * Kompilierung Windows: x86_64-w64-mingw32-gcc -O3 -march=native -static \
@@ -32,16 +32,21 @@ static double BENCH_SEC = 1.5;
 #define MB              (1024ULL * 1024ULL)
 #define GB              (1024ULL * 1024ULL * 1024ULL)
 
+/* 4/8 KiB bewusst entfernt - keine aktuelle (>2019) Desktop-/Mobile-/
+ * Server-CPU hat mehr einen L1-Cache dieser Groesse, typisch sind heute
+ * >= 16 KiB (z.B. 32-48 KiB bei Zen4/5, 48 KiB bei aktuellen Intel
+ * P-Cores). 48 KiB (haeufige L1-Obergrenze, u.a. 9800X3D) und 96 MiB
+ * (9800X3D V-Cache-Groesse) zusaetzlich als eigene Messpunkte ergaenzt. */
 static const size_t TEST_SIZES[] = {
-    4*KB, 8*KB, 16*KB, 32*KB, 64*KB, 128*KB, 256*KB, 512*KB,
-    1*MB, 2*MB, 4*MB, 8*MB, 16*MB, 32*MB, 64*MB,
+    16*KB, 32*KB, 48*KB, 64*KB, 128*KB, 256*KB, 512*KB,
+    1*MB, 2*MB, 4*MB, 8*MB, 16*MB, 32*MB, 64*MB, 96*MB,
     128*MB, 256*MB, 512*MB,
     1*GB, 2*GB, 4*GB
 };
 #define N_SIZES  (int)(sizeof(TEST_SIZES)/sizeof(TEST_SIZES[0]))
 
 static const size_t LAT_SIZES[] = {
-    4*KB, 8*KB, 16*KB, 32*KB, 64*KB, 128*KB, 256*KB, 512*KB,
+    16*KB, 32*KB, 48*KB, 64*KB, 128*KB, 256*KB, 512*KB,
     1*MB, 2*MB, 4*MB, 6*MB, 8*MB, 12*MB, 16*MB,
     24*MB, 32*MB, 48*MB, 64*MB, 96*MB, 128*MB,
     192*MB, 256*MB, 384*MB, 512*MB,
@@ -143,6 +148,14 @@ static int cache_level_of(size_t sz, const CacheInfo *c) {
     if (sz <= c->l3) return 2;   /* L3   */
     return 3;                    /* DRAM */
 }
+
+/* Einheitliche Cache-Ebenen-Farbgebung - von Bandbreiten- UND
+ * Latenztabelle sowie der Zusammenfassung gemeinsam genutzt, damit L1/L2/
+ * L3/DRAM ueberall dieselbe Farbe haben statt pro Tabelle ein eigenes,
+ * unabhaengiges Farbschema (z.B. Prozent-vom-Max oder feste ns-Schwellen)
+ * zu verwenden. */
+static const char *lvl_name[4]  = { "L1", "L2", "L3", "DRAM" };
+static const char *lvl_color[4] = { GREEN, CYAN, YELLOW, ORANGE };
 
 /* ─── Kernanzahl-Erkennung ────────────────────────────────────────────
  * Liefert LOGISCHE Prozessoren (inkl. SMT/Hyperthreading-Geschwister) -
@@ -787,19 +800,11 @@ static void fmt_size_precise(char *out, size_t sz) {
     sprintf(out, "%.1f GiB", (double)sz / (double)GB);
 }
 
-static const char *bw_color(double bw, double max, int ch) {
-    double pct = (max > 0) ? bw/max : 0;
-    if (pct > 0.65) { if (ch==0) return GREEN; if (ch==1) return BLUE; return MAGENTA; }
-    if (pct > 0.25) { if (ch==0) return CYAN;  if (ch==1) return TEAL; return ORANGE;  }
-    if (pct > 0.05) return YELLOW;
-    return GRAY;
-}
-
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  RAMmler v4.4" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
-        GRAY "  Sequential & Random  |  Read / Write / Copy  |  4 KiB --> 4 GiB\n" RESET);
+        "  RAMmler v4.5" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        GRAY "  Sequential & Random  |  Read / Write / Copy  |  16 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }
 
@@ -922,7 +927,7 @@ static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads,
 }
 
 static void print_bw_section(const char *title, BWRow *rows,
-                              double max_bw, int show_seq) {
+                              int show_seq, const CacheInfo *cache) {
     sep(0, 80);
     printf(BOLD WHITE "  %s\n" RESET, title);
     sep(0, 80);
@@ -939,22 +944,23 @@ static void print_bw_section(const char *title, BWRow *rows,
         double r = show_seq ? rows[i].seq_read  : rows[i].rnd_read;
         double w = show_seq ? rows[i].seq_write : rows[i].rnd_write;
         double c = show_seq ? rows[i].seq_copy  : rows[i].rnd_copy;
-        const char *cr = bw_color(r,max_bw,0);
-        const char *cw = bw_color(w,max_bw,1);
-        const char *cc = bw_color(c,max_bw,2);
+        /* Farbe pro Zeile nach tatsaechlicher Cache-Ebene der Testgroesse -
+         * konsistent mit Zusammenfassung und Latenz-Kurve, statt eines
+         * pro Tabelle unabhaengigen Prozent-vom-Max-Schemas. */
+        const char *col = lvl_color[cache_level_of(TEST_SIZES[i], cache)];
         printf("  " GRAY "%-9s" RESET "  ", szlbl);
-        printf("%s%8.3f     " RESET, cr, r);
-        printf("%s%8.3f     " RESET, cw, w);
-        printf("%s%8.3f     " RESET, cc, c);
+        printf("%s%8.3f     " RESET, col, r);
+        printf("%s%8.3f     " RESET, col, w);
+        printf("%s%8.3f     " RESET, col, c);
         printf("\n");
     }
-    (void)max_bw;
 }
 
-static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT]) {
+static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT],
+                           const CacheInfo *cache) {
     /* Labels passend zu LAT_SIZES[] */
     const char *lat_labels[] = {
-        "  4 KiB","  8 KiB"," 16 KiB"," 32 KiB"," 64 KiB","128 KiB","256 KiB","512 KiB",
+        " 16 KiB"," 32 KiB"," 48 KiB"," 64 KiB","128 KiB","256 KiB","512 KiB",
         "  1 MiB","  2 MiB","  4 MiB","  6 MiB","  8 MiB"," 12 MiB"," 16 MiB",
         " 24 MiB"," 32 MiB"," 48 MiB"," 64 MiB"," 96 MiB","128 MiB",
         "192 MiB","256 MiB","384 MiB","512 MiB",
@@ -977,21 +983,19 @@ static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT]) {
     for (int i = 0; i < N_LAT; i++) {
         if (out_lats[i] < 0) continue;
         double lat = out_lats[i];
-        const char *color =
-            lat <  5  ? GREEN  :
-            lat < 12  ? CYAN   :
-            lat < 40  ? YELLOW :
-            lat < 100 ? ORANGE : RED;
+        /* Farbe nach tatsaechlicher Cache-Ebene der Testgroesse statt
+         * fixer ns-Schwellen - konsistent mit Bandbreitentabellen und
+         * Zusammenfassung. */
+        const char *color = lvl_color[cache_level_of(LAT_SIZES[i], cache)];
         printf("  " GRAY "%s" RESET "  %s%7.1f ns" RESET "  ", lat_labels[i], color, lat);
         bar(lat, max_lat, 32, color);
         printf("\n");
     }
     printf("\n  " GRAY
-           GREEN  " # " RESET "L1/L2  "
-           CYAN   " # " RESET "L3     "
-           YELLOW " # " RESET "LLC    "
-           ORANGE " # " RESET "DRAM   "
-           RED    " # " RESET "DRAM far\n");
+           GREEN  " # " RESET "L1   "
+           CYAN   " # " RESET "L2   "
+           YELLOW " # " RESET "L3   "
+           ORANGE " # " RESET "DRAM\n");
     (void)measured;
 }
 
@@ -1095,12 +1099,19 @@ int main(int argc, char *argv[]) {
 
     CacheInfo cache = detect_cache_sizes();
 
-    /* Fairness-Punkt fuer den DRAM-Vergleich: 16x L3-Groesse. Damit
+    /* Fairness-Punkt fuer den DRAM-Vergleich: 8x L3-Groesse. Damit
      * bekommen unterschiedliche L3-Groessen (z.B. 96 MiB beim 9800X3D
      * vs. 16 MiB beim 8700F) einen proportional vergleichbaren
      * Messpunkt in der Zusammenfassung, statt einfach "die groesste
-     * verfuegbare Test-Size" zu nehmen. */
-    size_t dram_target = cache.l3 * 16;
+     * verfuegbare Test-Size" zu nehmen. Bewusst 8x statt 16x: bei 16x
+     * liegen die resultierenden Latenzwerte spuerbar hoeher als das, was
+     * Tools wie AIDA64 fuer denselben RAM anzeigen (dort meist naeher an
+     * echten JEDEC-Timings statt sehr tief im DRAM-Bereich gemessen) -
+     * ein weniger informierter Nutzer koennte faelschlich denken, die
+     * eigene Konfiguration sei schlechter als sie ist. 8x liegt immer
+     * noch sicher jenseits der L3-Grenze (also echt im DRAM-Bereich),
+     * aber naeher an vergleichbaren Referenzwerten. */
+    size_t dram_target = cache.l3 * 8;
     if (dram_target > max_size) dram_target = max_size;
     int dram_valid = (dram_target > cache.l3);
 
@@ -1138,7 +1149,6 @@ int main(int argc, char *argv[]) {
     g_done  = 0;
 
     BWRow rows[N_SIZES];
-    double gmax_seq = 0, gmax_rnd = 0;
 
     for (int i = 0; i < N_SIZES; i++) {
         size_t sz = TEST_SIZES[i];
@@ -1161,16 +1171,9 @@ int main(int argc, char *argv[]) {
         progress("Random",    "Read",  szlbl); rows[i].rnd_read  = run_read_mt (rnd_read_bench,  buf_a, sz, t);
         progress("Random",    "Write", szlbl); rows[i].rnd_write = run_write_mt(rnd_write_bench, buf_a, sz, t);
         progress("Random",    "Copy",  szlbl); rows[i].rnd_copy  = run_copy_mt (rnd_copy_bench,  buf_b, buf_a, sz, t);
-
-        double sv[] = {rows[i].seq_read, rows[i].seq_write, rows[i].seq_copy};
-        double rv[] = {rows[i].rnd_read, rows[i].rnd_write, rows[i].rnd_copy};
-        for (int j=0;j<3;j++) {
-            if (sv[j] > gmax_seq) gmax_seq = sv[j];
-            if (rv[j] > gmax_rnd) gmax_rnd = rv[j];
-        }
     }
 
-    /* Dedizierter DRAM-Fairness-Messpunkt bei L3 x 16 (siehe oben).
+    /* Dedizierter DRAM-Fairness-Messpunkt bei L3 x 8 (siehe oben).
      * Diese Groesse ist i.d.R. KEINE Zweierpotenz, daher die Modulo-
      * basierten rnd_*_bench_mod()-Varianten statt der Bitmasken-Version. */
     BWRow dram_row; double dram_lat = -1.0;
@@ -1188,21 +1191,21 @@ int main(int argc, char *argv[]) {
 
     printf("\033[2K\r");
 
-    print_bw_section("Sequential Bandwidth  (full-stream)", rows, gmax_seq, 1);
-    print_bw_section("Random Bandwidth  (64-byte cache-line accesses)", rows, gmax_rnd, 0);
+    print_bw_section("Sequential Bandwidth  (full-stream)", rows, 1, &cache);
+    print_bw_section("Random Bandwidth  (64-byte cache-line accesses)", rows, 0, &cache);
     double lats[N_LAT];
-    print_latency(max_size, lats);
+    print_latency(max_size, lats, &cache);
 
     /* Zusammenfassung */
     sep(1, 80);
-    printf(BOLD WHITE "  Summary  " GRAY "(L1-L3: largest tested size per level, DRAM: 16x L3 size)\n" RESET);
+    printf(BOLD WHITE "  Summary  " GRAY "(L1-L3: largest tested size per level, DRAM: 8x L3 size)\n" RESET);
     sep(0, 80);
 
     /* L1-L3: Statt eines "Peak" (= immer die kleinste Groesse einer Ebene,
      * die noch am meisten vom Cache-Spillover der darunterliegenden Ebene
      * profitiert) nehmen wir je Ebene die GROESSTE gemessene Test-Size.
      * DRAM wird NICHT aus TEST_SIZES uebernommen, sondern separat als
-     * dedizierter Messpunkt bei 16x L3-Groesse ermittelt (siehe oben) -
+     * dedizierter Messpunkt bei 8x L3-Groesse ermittelt (siehe oben) -
      * das macht DRAM-Werte zwischen unterschiedlichen CPUs/L3-Groessen
      * fair vergleichbar statt architekturabhaengig unterschiedlich weit
      * in den DRAM-Bereich hinein zu messen. */
@@ -1228,8 +1231,6 @@ int main(int argc, char *argv[]) {
             lat_lvl_idx[lvl] = i;
     }
 
-    static const char *lvl_name[4]  = { "L1", "L2", "L3", "DRAM" };
-    static const char *lvl_color[4] = { GREEN, CYAN, YELLOW, ORANGE };
     char used[4][16];
     for (int l = 0; l < 3; l++)
         if (have[l]) fmt_size(used[l], TEST_SIZES[lvl_idx[l]]);
@@ -1260,7 +1261,7 @@ int main(int argc, char *argv[]) {
         if (lat >= 0) printf("%s%6.1f ns\n" RESET, col, lat);
         else          printf(GRAY "     n/a\n" RESET);
     }
-    printf(GRAY "  (Bandwidth in GB/s  |  DRAM point = 16x L3 size = %s)\n" RESET,
+    printf(GRAY "  (Bandwidth in GB/s  |  DRAM point = 8x L3 size = %s)\n" RESET,
            dram_valid ? used[3] : "n/a");
 
     printf("\n" GRAY DIM

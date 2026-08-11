@@ -3,6 +3,36 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+v4.5  -  Reworked test sizes, DRAM point set to 8x L3, dynamic
+         cache-level colors everywhere
+--------------------------------------------------------------------------------
+  - TEST_SIZES/LAT_SIZES: removed 4/8 KiB (no current >2019
+    desktop/mobile/server CPU has an L1 that small anymore; >= 16 KiB is
+    common today). Added 48 KiB (common L1 upper bound, among others on
+    the 9800X3D) and 96 MiB (9800X3D V-Cache size) as dedicated
+    measurement points instead. Header adjusted to "16 KiB --> 4 GiB".
+  - Reduced the DRAM fairness point in the summary from 16x to 8x the L3
+    size - at 16x, the latency values were noticeably higher than what
+    comparable tools (e.g. AIDA64) show for the same RAM, which could
+    falsely make the hardware look worse than it is. 8x still lies
+    safely within the DRAM range, closer to common reference values.
+  - Latency curve: switched coloring from fixed ns thresholds
+    (5/12/40/100ns) to the same cache-level logic as the summary
+    (cache_level_of() + shared lvl_color[] array). Reduced the legend
+    from "L1/L2, L3, LLC, DRAM, DRAM far" (5 categories, of which LLC was
+    practically identical to L3 and "DRAM far" added no value) to "L1,
+    L2, L3, DRAM" (4 categories, each with its own color).
+  - Bandwidth tables (sequential/random): switched coloring from
+    percent-of-section-maximum (bw_color(), three different
+    read/write/copy palettes depending on utilization) to the same
+    cache-level logic - each row uniformly colored by its cache level,
+    consistent with the summary and latency curve. bw_color() thereby
+    became obsolete and was removed.
+  - Moved lvl_name[]/lvl_color[] from main() to file scope, so the
+    bandwidth and latency functions can share them instead of three
+    independent color schemes existing side by side.
+
+--------------------------------------------------------------------------------
 v4.4  -  Fix: reps-batching overhead still distorted the smallest sizes
 --------------------------------------------------------------------------------
   - 4-16 KiB remained noticeably lower than 32 KiB even after v4.3 (a dip

@@ -3,6 +3,37 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+v4.5  -  Testgroessen ueberarbeitet, DRAM-Punkt auf 8x L3, dynamische
+         Cache-Ebenen-Farben ueberall
+--------------------------------------------------------------------------------
+  - TEST_SIZES/LAT_SIZES: 4/8 KiB entfernt (keine aktuelle >2019
+    Desktop-/Mobile-/Server-CPU hat mehr ein so kleines L1, ueblich sind
+    heute >= 16 KiB). Dafuer 48 KiB (haeufige L1-Obergrenze, u.a.
+    9800X3D) und 96 MiB (9800X3D V-Cache-Groesse) als eigene Messpunkte
+    ergaenzt. Kopfzeile auf "16 KiB --> 4 GiB" angepasst.
+  - DRAM-Fairness-Punkt in der Zusammenfassung von 16x auf 8x L3-Groesse
+    reduziert - bei 16x lagen die Latenzwerte spuerbar hoeher als
+    vergleichbare Tools (z.B. AIDA64) fuer denselben RAM anzeigen, was
+    faelschlich nach schlechterer Hardware aussehen konnte. 8x liegt
+    weiterhin sicher im DRAM-Bereich, naeher an gaengigen
+    Referenzwerten.
+  - Latenz-Kurve: Farbgebung von fixen ns-Schwellen (5/12/40/100ns) auf
+    dieselbe Cache-Ebenen-Logik wie die Zusammenfassung umgestellt
+    (cache_level_of() + gemeinsames lvl_color[]-Array). Legende von
+    "L1/L2, L3, LLC, DRAM, DRAM far" (5 Kategorien, davon LLC praktisch
+    identisch zu L3 und DRAM far ohne Mehrwert) auf "L1, L2, L3, DRAM"
+    (4 Kategorien, je eigene Farbe) reduziert.
+  - Bandbreitentabellen (Sequential/Random): Farbgebung von
+    Prozent-vom-Sektionsmaximum (bw_color(), drei verschiedene
+    Read/Write/Copy-Paletten je nach Auslastung) auf dieselbe
+    Cache-Ebenen-Logik umgestellt - jede Zeile einheitlich in der Farbe
+    ihrer Cache-Ebene, konsistent mit Zusammenfassung und Latenz-Kurve.
+    bw_color() dadurch ueberfluessig, entfernt.
+  - lvl_name[]/lvl_color[] von main() auf Dateiebene verschoben, damit
+    Bandbreiten- und Latenzfunktion sie mitnutzen koennen, statt
+    dreier unabhaengiger Farbschemata nebeneinander.
+
+--------------------------------------------------------------------------------
 v4.4  -  Fix: Reps-Batching-Overhead verzerrte kleinste Groessen weiterhin
 --------------------------------------------------------------------------------
   - 4-16 KiB blieben nach v4.3 noch spuerbar niedriger als 32 KiB (Delle
