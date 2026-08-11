@@ -3,6 +3,76 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+v5.0  -  Interaktives Menue mit auswaehlbarem Testumfang (Sequential /
+         Random / Latenz / Alle)
+--------------------------------------------------------------------------------
+  - Die bisherige "Start test? [y/N]"-Abfrage ist einem zahlengesteuerten
+    Menue gewichen (Vorbild: RAMpage-eigene Menuefuehrung), analog zu
+    print_sysinfo() zeigt ein neuer "Actual Testsettings"-Block das
+    aktuell gewaehlte Test-Set. Grund fuer den Sprung auf eine neue
+    Hauptversion statt 4.8: die Bedienung aendert sich grundlegend, nicht
+    nur ein einzelnes Feature kommt hinzu.
+  - Vier auswaehlbare Test-Sets: [1] All Tests (Default, entspricht dem
+    bisherigen Verhalten), [2] Sequential Only, [3] Random Only,
+    [4] Latency Only. Aktuelle Auswahl wird in der Menueliste farblich
+    hervorgehoben (BOLD GREEN), analog zum RAMpage-Vorbild.
+  - Neues Flag -s/--set <all|seq|rnd|lat> setzt das Test-Set vorab -
+    kombiniert mit -y (das jetzt das MENUE statt der alten
+    Bestaetigungsabfrage ueberspringt) fuer vollautomatische,
+    unbeaufsichtigte Laeufe eines einzelnen Testbereichs, z.B.
+    "-y -s rnd" fuer einen Skript-Random-Only-Lauf.
+  - [6]/[7]/[8] (Tests auflisten, Einstellungen editieren, Hilfe) bewusst
+    NICHT implementiert - Nummern bleiben fuer kuenftige Erweiterungen
+    reserviert, analog zum RAMpage-Vorbild, das diese Slots bereits
+    nutzt.
+  - Fix (Voraussetzung fuer die Test-Set-Auswahl): BWRow.seq_read < 0
+    wurde bisher als impliziter "wurde diese Groesse gemessen?"-Marker
+    missbraucht (Bandbreitentabelle UND Zusammenfassung). Im Random-Only-
+    Modus wird seq_read nie geschrieben - ohne Fix waeren dort die
+    komplette Random-Tabelle und Zusammenfassung faelschlich leer
+    geblieben, obwohl korrekt gemessen wurde. Neues explizites
+    BWRow.valid-Feld ersetzt den impliziten Sentinel.
+  - Pufferallokation (2x max_size, Default 2x 4 GiB) entfaellt komplett
+    im Latency-Only-Modus - bench_latency() alloziert ihren Speicher
+    selbst, die Hauptpuffer werden dort nicht gebraucht. Macht den Modus
+    erst auf RAM-knappen Systemen sinnvoll nutzbar.
+  - Zusammenfassung zeigt jetzt nur noch die Spaltengruppen des
+    tatsaechlich gelaufenen Test-Sets (SeqRead/Write/Copy nur bei
+    Sequential, RndRead/Write/Copy nur bei Random, Latency nur bei
+    Latenz) statt einer "n/a"-Wueste. have_bw[]/have_lat[] getrennt
+    ermittelt, damit z.B. im Latency-Only-Modus eine Cache-Ebene auch
+    ohne Bandbreitendaten erscheint, wenn Latenzdaten vorliegen (und
+    umgekehrt).
+  - Bugfund waehrend der Verifikation (unabhaengig vom Menue-Umbau,
+    vorbestehend): die Latenz-Kurve nahm nie am gemeinsamen
+    [N/N]-Fortschrittszaehler teil (eigene, separate Fortschrittszeile,
+    g_done wurde nie erhoeht) - der Zaehler blieb bei jedem Lauf mit
+    Latenzmessung unter dem eigentlichen Totalwert stehen. progress()
+    dafuer vor print_latency() verschoben (Datei-Reihenfolge), Latenz-
+    Schleife nutzt jetzt denselben Zaehler. Zusaetzlich g_total-
+    Berechnung von einem pauschalen N_LAT auf die tatsaechlich
+    innerhalb von max_size liegende Anzahl Latenz-Groessen umgestellt
+    (zuvor lief der Zaehler bei kleinen Puffergrenzen nie auf [N/N] aus,
+    da uebersprungene, zu grosse Latenz-Groessen mitgezaehlt wurden).
+  - clear_screen() (ANSI \033[2J\033[3J\033[H) ausschliesslich innerhalb
+    der Menueschleife genutzt - nach [0] Start Test wird kein einziges
+    Mal mehr geloescht und es gibt keine Rueckkehr ins Menue, damit
+    Testergebnisse nach Laufende sichtbar stehen bleiben (Linux: im
+    Terminal-Scrollback, Windows: durch win_pause_exit() offengehalten,
+    wie seit v3.1).
+  - EOF-Behandlung in der Menueschleife (fgets() liefert NULL): ohne sie
+    wuerde die Schleife bei geschlossenem/umgeleitetem stdin
+    (z.B. "./RAMmler < /dev/null", Pipes, CI-Laeufe ohne TTY) endlos
+    drehen und eine CPU voll auslasten, statt sauber zu beenden.
+  - System-Block (Threads, Max Alloc) bewusst unveraendert gelassen -
+    der zweite Systeminfo-Block vor der Zusammenfassung bleibt damit wie
+    seit v4.6 vorgesehen identisch zum ersten.
+  - Per Wine 9.0 verifiziert: Menue-Navigation, ANSI-Rendering, alle vier
+    Test-Sets, EOF-Verhalten und win_pause_exit() funktionieren unter
+    Windows korrekt (inkl. RtlGetVersion()- und
+    GetLogicalProcessorInformation()-basierter Erkennung).
+
+--------------------------------------------------------------------------------
 v4.7  -  Hostname-Zeile aus System-Info-Block entfernt, Windows-Versionscode
          fuer 25H2/26H2 korrigiert, Cache-Erkennung fuer heterogene
          CCD/CCX-Designs (3D-V-Cache) korrigiert

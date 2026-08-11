@@ -3,6 +3,72 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+v5.0  -  Interactive menu with selectable test scope (Sequential / Random /
+         Latency / All)
+--------------------------------------------------------------------------------
+  - The previous "Start test? [y/N]" prompt has given way to a
+    number-driven menu (modeled on RAMpage's own menu system) -
+    analogous to print_sysinfo(), a new "Actual Testsettings" block
+    shows the currently selected test set. Reason for jumping to a new
+    major version instead of 4.8: the way the program is operated
+    changes fundamentally, not just a single feature being added.
+  - Four selectable test sets: [1] All Tests (default, matches previous
+    behavior), [2] Sequential Only, [3] Random Only, [4] Latency Only.
+    The current selection is highlighted in the menu list (BOLD GREEN),
+    matching the RAMpage model.
+  - New flag -s/--set <all|seq|rnd|lat> pre-sets the test set -
+    combined with -y (which now skips the MENU instead of the old
+    confirmation prompt) enables fully automated, unattended runs of a
+    single test area, e.g. "-y -s rnd" for a scripted random-only run.
+  - [6]/[7]/[8] (list available tests, edit settings, help) deliberately
+    NOT implemented - the numbers stay reserved for future extensions,
+    matching the RAMpage model, which already uses these slots.
+  - Fix (prerequisite for the test-set selection): BWRow.seq_read < 0
+    was previously misused as an implicit "was this size measured?"
+    marker (bandwidth table AND summary). In Random-Only mode seq_read
+    is never written - without the fix, the entire random table and
+    summary would have incorrectly ended up empty there, even though
+    measurement was correct. New explicit BWRow.valid field replaces
+    the implicit sentinel.
+  - Buffer allocation (2x max_size, default 2x 4 GiB) is skipped
+    entirely in Latency-Only mode - bench_latency() allocates its own
+    memory, the main buffers aren't needed there. Makes the mode
+    actually usable on RAM-constrained systems.
+  - The summary now only shows the column groups of the test set that
+    actually ran (SeqRead/Write/Copy only for Sequential, RndRead/
+    Write/Copy only for Random, Latency only for latency) instead of an
+    "n/a" wasteland. have_bw[]/have_lat[] determined separately, so
+    that e.g. in Latency-Only mode a cache level still appears without
+    bandwidth data as long as latency data is present (and vice versa).
+  - Bug found during verification (unrelated to the menu rework,
+    pre-existing): the latency curve never participated in the shared
+    [N/N] progress counter (its own separate progress line, g_done was
+    never incremented) - the counter always fell short of the actual
+    total on any run that included a latency measurement. Moved
+    progress() ahead of print_latency() (file ordering) so the latency
+    loop can now use the same counter. Additionally switched the
+    g_total calculation from a flat N_LAT to the number of latency
+    sizes actually within max_size (previously the counter never ran
+    up to [N/N] with small buffer limits, since skipped, too-large
+    latency sizes were still counted).
+  - clear_screen() (ANSI \033[2J\033[3J\033[H) used exclusively within
+    the menu loop - after [0] Start Test, nothing is ever cleared again
+    and there is no return to the menu, so test results remain visible
+    after the run ends (Linux: in the terminal scrollback, Windows:
+    held open via win_pause_exit(), as since v3.1).
+  - EOF handling in the menu loop (fgets() returns NULL): without it,
+    the loop would spin endlessly and max out a CPU core instead of
+    exiting cleanly whenever stdin is closed/redirected (e.g.
+    "./RAMmler < /dev/null", pipes, CI runs without a TTY).
+  - The System block (Threads, Max Alloc) was deliberately left
+    unchanged - the second system-info block before the summary
+    therefore remains identical to the first, as intended since v4.6.
+  - Verified via Wine 9.0: menu navigation, ANSI rendering, all four
+    test sets, EOF handling, and win_pause_exit() all work correctly on
+    Windows (including RtlGetVersion()- and
+    GetLogicalProcessorInformation()-based detection).
+
+--------------------------------------------------------------------------------
 v4.7  -  Removed hostname line from system info block, fixed Windows version
          code for 25H2/26H2, fixed cache detection for heterogeneous
          CCD/CCX designs (3D V-Cache)

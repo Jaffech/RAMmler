@@ -1,5 +1,5 @@
 /*
- * RAMmler v4.7 - RAM Bandwidth & Latency Benchmark
+ * RAMmler v5.0 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy ueber alle Testgroessen
  * Kompilierung Linux:   gcc -O3 -march=native -o RAMmler RAMmler.c -lm
  * Kompilierung Windows: x86_64-w64-mingw32-gcc -O3 -march=native -static \
@@ -73,7 +73,15 @@ static const size_t LAT_SIZES[] = {
 #define ORANGE   "\033[38;5;208m"
 
 /* ─── Ergebnisstruktur ───────────────────────────────────────────── */
+/* valid zeigt explizit an, ob diese Testgroesse ueberhaupt gemessen
+ * wurde - bisher wurde stattdessen seq_read < 0 als impliziter Marker
+ * missbraucht. Seit es auswaehlbare Test-Sets gibt (Sequential Only,
+ * Random Only, Latency Only) reicht das nicht mehr: im Random-Only-Modus
+ * z.B. wird seq_read nie geschrieben, seq_read<0 waere dann fuer JEDE
+ * Zeile wahr, obwohl die Random-Werte korrekt vorliegen - die komplette
+ * Random-Tabelle und Zusammenfassung waeren faelschlich leer. */
 typedef struct {
+    int    valid;
     double seq_read;
     double seq_write;
     double seq_copy;
@@ -260,6 +268,30 @@ static int cache_level_of(size_t sz, const CacheInfo *c) {
  * zu verwenden. */
 static const char *lvl_name[4]  = { "L1", "L2", "L3", "DRAM" };
 static const char *lvl_color[4] = { GREEN, CYAN, YELLOW, ORANGE };
+
+/* ─── Auswaehlbarer Testumfang (Menue) ───────────────────────────────
+ * Wird im interaktiven Menue gesetzt und steuert danach sowohl die
+ * Messschleifen als auch welche Ausgabesektionen erscheinen. */
+typedef enum {
+    SET_ALL = 0,
+    SET_SEQ,
+    SET_RND,
+    SET_LAT
+} TestSet;
+#define N_SETS 4
+
+static const char *set_name[N_SETS] = {
+    "All Tests", "Sequential Only", "Random Only", "Latency Only"
+};
+static const char *set_desc[N_SETS] = {
+    "Sequential + Random bandwidth + latency curve",
+    "Sequential read/write/copy bandwidth",
+    "Random read/write/copy bandwidth",
+    "Pointer-chasing latency curve"
+};
+static const char *set_sections[N_SETS] = {
+    "Sequential + Random + Latency", "Sequential", "Random", "Latency"
+};
 
 /* ─── Kernanzahl-Erkennung ────────────────────────────────────────────
  * Liefert LOGISCHE Prozessoren (inkl. SMT/Hyperthreading-Geschwister) -
@@ -908,7 +940,7 @@ static void fmt_size_precise(char *out, size_t sz) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  RAMmler v4.7" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  RAMmler v5.0" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  16 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }
@@ -1020,6 +1052,62 @@ static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads,
     printf(GRAY "  `- " RESET "Max Alloc   " CYAN "%zu MiB\n\n" RESET, max_mb);
 }
 
+/* Zeigt den aktuell gewaehlten Testumfang - gleicher Baum-Stil wie
+ * print_sysinfo(), damit beide Bloecke optisch als zusammengehoerig
+ * wahrgenommen werden. BENCH_SEC wird direkt als globale Variable
+ * gelesen (bereits an mehreren Stellen im File so gehandhabt, z.B.
+ * g_total/g_done), kein Parameter noetig. */
+static void print_testsettings(TestSet set) {
+    printf(BOLD WHITE "  Actual Testsettings\n" RESET);
+    printf(GRAY "  +- " RESET "Test Set    " CYAN "%s\n" RESET, set_name[set]);
+    printf(GRAY "  +- " RESET "Time/Test   " CYAN "%.1fs\n" RESET, BENCH_SEC);
+    printf(GRAY "  `- " RESET "Sections    " CYAN "%s\n\n" RESET, set_sections[set]);
+}
+
+/* Zeichnet die Test-Set-Auswahl (aktueller Eintrag in BOLD GREEN
+ * hervorgehoben, analog zum RAMpage-Vorbild) sowie den Control-Block.
+ * [6]/[7]/[8] bleiben bewusst unbelegt/unsichtbar - fuer kuenftige
+ * Erweiterungen (Listing verfuegbarer Tests, Einstellungen editieren,
+ * Hilfe) reserviert, aber noch nicht implementiert. */
+static void print_menu(TestSet set) {
+    sep(0, 80);
+    printf(BOLD WHITE "  Test Sets\n" RESET);
+    sep(0, 80);
+    for (int i = 0; i < N_SETS; i++) {
+        if (i == (int)set)
+            printf(BOLD GREEN "  [%d] %-17s" RESET BOLD GREEN " %s\n" RESET,
+                   i + 1, set_name[i], set_desc[i]);
+        else
+            printf(GRAY "  [%d] " RESET "%-17s" GRAY " %s\n" RESET,
+                   i + 1, set_name[i], set_desc[i]);
+    }
+    printf("\n");
+    printf(BOLD WHITE "  Control\n" RESET);
+    sep(0, 80);
+    printf(GRAY "  [0] " RESET "Start Test\n");
+    printf(GRAY "  [9] " RESET "Exit\n\n");
+    printf(BOLD YELLOW "  Selection: " RESET);
+    fflush(stdout);
+}
+
+/* Loescht Bildschirm + Scrollback und setzt den Cursor nach oben links -
+ * das Menue wird bei jeder Eingabe komplett neu gezeichnet statt
+ * angehaengt, sonst scrollt die Auswahl bei mehrfachem Umschalten aus
+ * dem Bild. WICHTIG: darf ausschliesslich innerhalb der Menueschleife
+ * aufgerufen werden. Nach [0] Start Test wird kein einziges Mal mehr
+ * geloescht - sonst wuerden Testergebnisse nach Laufende weggewischt,
+ * sobald man (was main() bewusst nicht tut) zurueck ins Menue ginge. */
+static void clear_screen(void) { printf("\033[2J\033[3J\033[H"); }
+
+/* ─── Fortschritt ────────────────────────────────────────────────── */
+static int g_total, g_done;
+static void progress(const char *mode, const char *op, const char *szlbl) {
+    g_done++;
+    printf(GRAY "  [%2d/%2d]  %-12s  %-8s  %-9s...    " RESET "\r",
+           g_done, g_total, mode, op, szlbl);
+    fflush(stdout);
+}
+
 static void print_bw_section(const char *title, BWRow *rows,
                               int show_seq, const CacheInfo *cache) {
     sep(0, 80);
@@ -1033,7 +1121,7 @@ static void print_bw_section(const char *title, BWRow *rows,
     sep(0, 80);
 
     for (int i = 0; i < N_SIZES; i++) {
-        if (rows[i].seq_read < 0) continue;
+        if (!rows[i].valid) continue;
         char szlbl[16]; fmt_size(szlbl, TEST_SIZES[i]);
         double r = show_seq ? rows[i].seq_read  : rows[i].rnd_read;
         double w = show_seq ? rows[i].seq_write : rows[i].rnd_write;
@@ -1065,8 +1153,7 @@ static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT],
     for (int i = 0; i < N_LAT; i++) {
         out_lats[i] = -1.0;
         if (LAT_SIZES[i] > max_alloc_bytes) continue;
-        printf(GRAY "  Latency %-8s...    " RESET "\r", lat_labels[i]);
-        fflush(stdout);
+        progress("Latency", "Curve", lat_labels[i]);
         out_lats[i] = bench_latency(LAT_SIZES[i]);
         measured++;
         if (out_lats[i] > max_lat) max_lat = out_lats[i];
@@ -1091,15 +1178,6 @@ static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT],
            YELLOW " # " RESET "L3   "
            ORANGE " # " RESET "DRAM\n");
     (void)measured;
-}
-
-/* ─── Fortschritt ────────────────────────────────────────────────── */
-static int g_total, g_done;
-static void progress(const char *mode, const char *op, const char *szlbl) {
-    g_done++;
-    printf(GRAY "  [%2d/%2d]  %-12s  %-8s  %-9s...    " RESET "\r",
-           g_done, g_total, mode, op, szlbl);
-    fflush(stdout);
 }
 
 #ifdef _WIN32
@@ -1132,15 +1210,36 @@ static void win_pause_exit(void) {
 }
 #endif
 
-/* Sicherheitsabfrage vor Testbeginn - verhindert versehentliches Starten
- * (z.B. Doppelklick aus Neugier, ohne dass gerade Zeit/RAM-Spielraum fuer
- * einen laengeren Lauf ist). Mit -y/--yes ueberspringbar fuer Skripte. */
-static int confirm_start(void) {
-    printf(BOLD YELLOW "  Start test? " RESET GRAY "[y/N]: " RESET);
-    fflush(stdout);
+/* Interaktives Menue (loest die alte "Start test? [y/N]"-Abfrage ab) -
+ * zeichnet bei jeder Eingabe komplett neu, erlaubt Umschalten des
+ * Test-Sets per [1]-[4], startet per [0], beendet per [9]. Rueckgabe:
+ * 1 = Start Test, 0 = Exit oder EOF.
+ * EOF-Behandlung ist kein Nice-to-have: ohne sie wuerde fgets() bei
+ * geschlossenem/umgeleitetem stdin (z.B. `./RAMmler < /dev/null`, Pipes,
+ * CI-Laeufe ohne TTY) dauerhaft 0 Bytes liefern - die Schleife wuerde
+ * endlos drehen und eine CPU voll auslasten, statt sauber zu beenden. */
+static int menu_loop(size_t max_mb, const CacheInfo *cache, int threads,
+                      int threads_manual, TestSet *set) {
     char line[64];
-    if (!fgets(line, sizeof(line), stdin)) return 0;
-    return (line[0] == 'y' || line[0] == 'Y');
+    for (;;) {
+        clear_screen();
+        print_header();
+        print_sysinfo(max_mb, cache, threads, threads_manual);
+        print_testsettings(*set);
+        print_menu(*set);
+
+        if (!fgets(line, sizeof(line), stdin)) return 0;  /* EOF */
+
+        switch (line[0]) {
+            case '1': *set = SET_ALL; break;
+            case '2': *set = SET_SEQ; break;
+            case '3': *set = SET_RND; break;
+            case '4': *set = SET_LAT; break;
+            case '0': return 1;
+            case '9': return 0;
+            default:  break;  /* ungueltige Eingabe - Menue wird neu gezeichnet */
+        }
+    }
 }
 
 /* ─── main ───────────────────────────────────────────────────────── */
@@ -1149,18 +1248,34 @@ int main(int argc, char *argv[]) {
 #ifdef _WIN32
     enable_ansi_console();
 #endif
-    size_t max_mb          = 4096;
-    int    fast            = 0;
-    int    skip_confirm    = 0;
-    int    threads_override = 0;
+    size_t  max_mb          = 4096;
+    int     fast            = 0;
+    int     skip_menu       = 0;
+    int     threads_override = 0;
+    TestSet set             = SET_ALL;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-fast") == 0 || strcmp(argv[i], "--fast") == 0)
             fast = 1;
         else if (strcmp(argv[i], "-y") == 0 || strcmp(argv[i], "--yes") == 0)
-            skip_confirm = 1;
+            skip_menu = 1;
         else if ((strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "--threads") == 0)
                  && i + 1 < argc)
             threads_override = atoi(argv[++i]);
+        else if ((strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "--set") == 0)
+                 && i + 1 < argc) {
+            const char *s = argv[++i];
+            if      (strcmp(s, "all") == 0) set = SET_ALL;
+            else if (strcmp(s, "seq") == 0) set = SET_SEQ;
+            else if (strcmp(s, "rnd") == 0) set = SET_RND;
+            else if (strcmp(s, "lat") == 0) set = SET_LAT;
+            else {
+                fprintf(stderr, "Unknown test set '%s' (use all/seq/rnd/lat).\n", s);
+#ifdef _WIN32
+                win_pause_exit();
+#endif
+                return 1;
+            }
+        }
         else
             max_mb = (size_t)atoi(argv[i]);
     }
@@ -1206,45 +1321,89 @@ int main(int argc, char *argv[]) {
     if (dram_target > max_size) dram_target = max_size;
     int dram_valid = (dram_target > cache.l3);
 
-    print_header();
-    print_sysinfo(max_mb, &cache, threads, threads_manual);
-
-    if (!skip_confirm && !confirm_start()) {
-        printf(GRAY "  Aborted.\n" RESET);
+    /* Menue vs. Skriptbetrieb: -y ueberspringt das interaktive Menue und
+     * startet direkt mit dem per -s gewaehlten (oder per Default:
+     * SET_ALL) Test-Set - z.B. "-y -s rnd" fuer einen vollautomatischen
+     * Random-Only-Lauf ohne Interaktion. Ohne -y entscheidet menu_loop()
+     * sowohl ueber das Set als auch darueber, ob ueberhaupt gestartet
+     * wird ([9] Exit beendet hier sauber, ohne dass ueberhaupt ein
+     * Puffer alloziert wurde). Da menu_loop() Header+Sysinfo selbst
+     * zeichnet, werden sie im Skriptbetrieb (-y) hier manuell einmal
+     * ausgegeben - sonst fehlt bei automatisierten Laeufen jeglicher
+     * Hardware-Kontext im Output. */
+    if (skip_menu) {
+        print_header();
+        print_sysinfo(max_mb, &cache, threads, threads_manual);
+        print_testsettings(set);
+        printf("\n");
+    } else {
+        if (!menu_loop(max_mb, &cache, threads, threads_manual, &set)) {
 #ifdef _WIN32
-        win_pause_exit();
+            win_pause_exit();
 #endif
-        return 0;
+            return 0;
+        }
+        printf("\n");
     }
-    printf("\n");
 
-    char *buf_a = (char *)malloc(max_size);
-    char *buf_b = (char *)malloc(max_size);
-    if (!buf_a || !buf_b) {
-        fprintf(stderr,"Allocation failed (%zu MiB).\n"
-                "Use a smaller limit: ./RAMmler <MiB>\n", max_mb);
-        free(buf_a); free(buf_b);
+    int run_seq = (set == SET_ALL || set == SET_SEQ);
+    int run_rnd = (set == SET_ALL || set == SET_RND);
+    int run_lat = (set == SET_ALL || set == SET_LAT);
+
+    /* Puffer werden nur alloziert, wenn Sequential- oder Random-Tests
+     * ueberhaupt laufen - im Latency-Only-Modus alloziert
+     * bench_latency() ihren Speicher selbst, die hier sonst reservierten
+     * 2x Puffergroesse (Default: 2x 4 GiB) waeren komplett ungenutzt und
+     * wuerden den Modus auf RAM-knappen Systemen unnoetig einschraenken.
+     * free(NULL) ist unproblematisch, daher kein Sonderfall am Ende
+     * noetig. */
+    char *buf_a = NULL, *buf_b = NULL;
+    if (run_seq || run_rnd) {
+        buf_a = (char *)malloc(max_size);
+        buf_b = (char *)malloc(max_size);
+        if (!buf_a || !buf_b) {
+            fprintf(stderr,"Allocation failed (%zu MiB).\n"
+                    "Use a smaller limit: ./RAMmler <MiB>\n", max_mb);
+            free(buf_a); free(buf_b);
 #ifdef _WIN32
-        win_pause_exit();
+            win_pause_exit();
 #endif
-        return 1;
+            return 1;
+        }
+        memset(buf_a, 0xAA, max_size);
+        memset(buf_b, 0x55, max_size);
     }
-    memset(buf_a, 0xAA, max_size);
-    memset(buf_b, 0x55, max_size);
 
     int n_valid = 0;
     for (int i = 0; i < N_SIZES; i++)
         if (TEST_SIZES[i] <= max_mb*MB) n_valid++;
 
-    g_total = n_valid * 6 + N_LAT + (dram_valid ? 7 : 0);  /* konservativ, übersprungene Latenzen sind fast nichts */
+    /* Anzahl der tatsaechlich gemessenen Latenz-Groessen - print_latency()
+     * ueberspringt LAT_SIZES-Eintraege oberhalb max_size stillschweigend
+     * (kein progress()-Aufruf), ein pauschales N_LAT wuerde den Zaehler
+     * daher nie ganz auf [N/N] auflaufen lassen. */
+    int n_lat_valid = 0;
+    for (int i = 0; i < N_LAT; i++)
+        if (LAT_SIZES[i] <= max_size) n_lat_valid++;
+
+    int per_size   = (run_seq ? 3 : 0) + (run_rnd ? 3 : 0);
+    int dram_steps = (run_seq ? 3 : 0) + (run_rnd ? 3 : 0) + (run_lat ? 1 : 0);
+    g_total = n_valid * per_size + (run_lat ? n_lat_valid : 0) + (dram_valid ? dram_steps : 0);
     g_done  = 0;
 
     BWRow rows[N_SIZES];
 
     for (int i = 0; i < N_SIZES; i++) {
         size_t sz = TEST_SIZES[i];
-        rows[i].seq_read = -1;
+        rows[i].valid = 0;
+        /* Alle Metrikfelder explizit auf -1.0, nicht uninitialisiert
+         * lassen - die Zusammenfassung liest diese Felder unabhaengig
+         * vom Test-Set und muss "nicht gemessen" sauber erkennen
+         * koennen (siehe BWRow-Definition weiter oben). */
+        rows[i].seq_read = rows[i].seq_write = rows[i].seq_copy = -1.0;
+        rows[i].rnd_read = rows[i].rnd_write = rows[i].rnd_copy = -1.0;
         if (sz > max_mb*MB) continue;
+        rows[i].valid = 1;
         char szlbl[16]; fmt_size(szlbl, sz);
 
         /* Multi-Threading gilt fuer alle Cache-Ebenen inkl. L1/L2 (seit
@@ -1255,36 +1414,58 @@ int main(int argc, char *argv[]) {
          * nur eben ein anderes als "Durchsatz eines einzelnen Kerns". */
         int t = (threads > 1) ? threads : 1;
 
-        progress("Sequential","Read",  szlbl); rows[i].seq_read  = run_read_mt (seq_read_bench,  buf_a, sz, t);
-        progress("Sequential","Write", szlbl); rows[i].seq_write = run_write_mt(seq_write_bench, buf_a, sz, t);
-        progress("Sequential","Copy",  szlbl); rows[i].seq_copy  = run_copy_mt (seq_copy_bench,  buf_b, buf_a, sz, t);
-        progress("Random",    "Read",  szlbl); rows[i].rnd_read  = run_read_mt (rnd_read_bench,  buf_a, sz, t);
-        progress("Random",    "Write", szlbl); rows[i].rnd_write = run_write_mt(rnd_write_bench, buf_a, sz, t);
-        progress("Random",    "Copy",  szlbl); rows[i].rnd_copy  = run_copy_mt (rnd_copy_bench,  buf_b, buf_a, sz, t);
+        if (run_seq) {
+            progress("Sequential","Read",  szlbl); rows[i].seq_read  = run_read_mt (seq_read_bench,  buf_a, sz, t);
+            progress("Sequential","Write", szlbl); rows[i].seq_write = run_write_mt(seq_write_bench, buf_a, sz, t);
+            progress("Sequential","Copy",  szlbl); rows[i].seq_copy  = run_copy_mt (seq_copy_bench,  buf_b, buf_a, sz, t);
+        }
+        if (run_rnd) {
+            progress("Random",    "Read",  szlbl); rows[i].rnd_read  = run_read_mt (rnd_read_bench,  buf_a, sz, t);
+            progress("Random",    "Write", szlbl); rows[i].rnd_write = run_write_mt(rnd_write_bench, buf_a, sz, t);
+            progress("Random",    "Copy",  szlbl); rows[i].rnd_copy  = run_copy_mt (rnd_copy_bench,  buf_b, buf_a, sz, t);
+        }
     }
 
     /* Dedizierter DRAM-Fairness-Messpunkt bei L3 x 8 (siehe oben).
      * Diese Groesse ist i.d.R. KEINE Zweierpotenz, daher die Modulo-
      * basierten rnd_*_bench_mod()-Varianten statt der Bitmasken-Version. */
-    BWRow dram_row; double dram_lat = -1.0;
+    BWRow dram_row;
+    dram_row.valid = 1;
+    dram_row.seq_read = dram_row.seq_write = dram_row.seq_copy = -1.0;
+    dram_row.rnd_read = dram_row.rnd_write = dram_row.rnd_copy = -1.0;
+    double dram_lat = -1.0;
     if (dram_valid) {
         int t = (threads > 1) ? threads : 1;
         char szlbl[16]; fmt_size_precise(szlbl, dram_target);
-        progress("DRAM Point","Read",   szlbl); dram_row.seq_read  = run_read_mt (seq_read_bench,      buf_a, dram_target, t);
-        progress("DRAM Point","Write",  szlbl); dram_row.seq_write = run_write_mt(seq_write_bench,     buf_a, dram_target, t);
-        progress("DRAM Point","Copy",   szlbl); dram_row.seq_copy  = run_copy_mt (seq_copy_bench,       buf_b, buf_a, dram_target, t);
-        progress("DRAM Point","RRead",  szlbl); dram_row.rnd_read  = run_read_mt (rnd_read_bench_mod,   buf_a, dram_target, t);
-        progress("DRAM Point","RWrite", szlbl); dram_row.rnd_write = run_write_mt(rnd_write_bench_mod,  buf_a, dram_target, t);
-        progress("DRAM Point","RCopy",  szlbl); dram_row.rnd_copy  = run_copy_mt (rnd_copy_bench_mod,   buf_b, buf_a, dram_target, t);
-        progress("DRAM Point","Latency",szlbl); dram_lat           = bench_latency(dram_target);
+        if (run_seq) {
+            progress("DRAM Point","Read",   szlbl); dram_row.seq_read  = run_read_mt (seq_read_bench,      buf_a, dram_target, t);
+            progress("DRAM Point","Write",  szlbl); dram_row.seq_write = run_write_mt(seq_write_bench,     buf_a, dram_target, t);
+            progress("DRAM Point","Copy",   szlbl); dram_row.seq_copy  = run_copy_mt (seq_copy_bench,       buf_b, buf_a, dram_target, t);
+        }
+        if (run_rnd) {
+            progress("DRAM Point","RRead",  szlbl); dram_row.rnd_read  = run_read_mt (rnd_read_bench_mod,   buf_a, dram_target, t);
+            progress("DRAM Point","RWrite", szlbl); dram_row.rnd_write = run_write_mt(rnd_write_bench_mod,  buf_a, dram_target, t);
+            progress("DRAM Point","RCopy",  szlbl); dram_row.rnd_copy  = run_copy_mt (rnd_copy_bench_mod,   buf_b, buf_a, dram_target, t);
+        }
+        if (run_lat) {
+            progress("DRAM Point","Latency",szlbl); dram_lat           = bench_latency(dram_target);
+        }
     }
 
     printf("\033[2K\r");
 
-    print_bw_section("Sequential Bandwidth  (full-stream)", rows, 1, &cache);
-    print_bw_section("Random Bandwidth  (64-byte cache-line accesses)", rows, 0, &cache);
+    if (run_seq) print_bw_section("Sequential Bandwidth  (full-stream)", rows, 1, &cache);
+    if (run_rnd) print_bw_section("Random Bandwidth  (64-byte cache-line accesses)", rows, 0, &cache);
     double lats[N_LAT];
-    print_latency(max_size, lats, &cache);
+    if (run_lat) {
+        print_latency(max_size, lats, &cache);
+    } else {
+        /* Von der Zusammenfassung unabhaengig vom Test-Set gelesen -
+         * explizit auf -1.0 setzen statt uninitialisiert zu lassen,
+         * sonst wuerde zufaelliger Stack-Inhalt als Latenzwert
+         * interpretiert. */
+        for (int i = 0; i < N_LAT; i++) lats[i] = -1.0;
+    }
 
     /* Zusammenfassung - Systeminfo hier nochmal ausgegeben, damit ein
      * Screenshot von nur diesem unteren Teil (ohne zum Programmanfang
@@ -1302,69 +1483,126 @@ int main(int argc, char *argv[]) {
      * dedizierter Messpunkt bei 8x L3-Groesse ermittelt (siehe oben) -
      * das macht DRAM-Werte zwischen unterschiedlichen CPUs/L3-Groessen
      * fair vergleichbar statt architekturabhaengig unterschiedlich weit
-     * in den DRAM-Bereich hinein zu messen. */
-    int lvl_idx[4]     = { -1, -1, -1, -1 };
-    int have[4]        = { 0, 0, 0, 0 };
-    for (int i = 0; i < N_SIZES; i++) {
-        if (rows[i].seq_read < 0) continue;
-        int lvl = cache_level_of(TEST_SIZES[i], &cache);
-        if (lvl == 3) continue;   /* DRAM: siehe dram_row/dram_target */
-        have[lvl] = 1;
-        if (lvl_idx[lvl] == -1 || TEST_SIZES[i] > TEST_SIZES[lvl_idx[lvl]])
-            lvl_idx[lvl] = i;
+     * in den DRAM-Bereich hinein zu messen.
+     * have_bw/have_lat getrennt ermittelt (statt eines gemeinsamen
+     * have[]) - im Latency-Only-Modus gibt es keine Bandbreitenzeilen,
+     * die Ebene soll aber trotzdem erscheinen, wenn Latenzdaten
+     * vorliegen; umgekehrt im Sequential/Random-Only-Modus ohne
+     * Latenzdaten. */
+    int lvl_idx[4]  = { -1, -1, -1, -1 };
+    int have_bw[4]  = { 0, 0, 0, 0 };
+    if (run_seq || run_rnd) {
+        for (int i = 0; i < N_SIZES; i++) {
+            if (!rows[i].valid) continue;
+            int lvl = cache_level_of(TEST_SIZES[i], &cache);
+            if (lvl == 3) continue;   /* DRAM: siehe dram_row/dram_target */
+            have_bw[lvl] = 1;
+            if (lvl_idx[lvl] == -1 || TEST_SIZES[i] > TEST_SIZES[lvl_idx[lvl]])
+                lvl_idx[lvl] = i;
+        }
     }
-    have[3] = dram_valid;
+    have_bw[3] = dram_valid && (run_seq || run_rnd);
 
     /* Gleiche Logik fuer die Latenz-Werte (eigene Groessentabelle) */
     int lat_lvl_idx[4] = { -1, -1, -1, -1 };
-    for (int i = 0; i < N_LAT; i++) {
-        if (lats[i] < 0) continue;
-        int lvl = cache_level_of(LAT_SIZES[i], &cache);
-        if (lvl == 3) continue;   /* DRAM: siehe dram_lat */
-        if (lat_lvl_idx[lvl] == -1 || LAT_SIZES[i] > LAT_SIZES[lat_lvl_idx[lvl]])
-            lat_lvl_idx[lvl] = i;
+    int have_lat[4]    = { 0, 0, 0, 0 };
+    if (run_lat) {
+        for (int i = 0; i < N_LAT; i++) {
+            if (lats[i] < 0) continue;
+            int lvl = cache_level_of(LAT_SIZES[i], &cache);
+            if (lvl == 3) continue;   /* DRAM: siehe dram_lat */
+            have_lat[lvl] = 1;
+            if (lat_lvl_idx[lvl] == -1 || LAT_SIZES[i] > LAT_SIZES[lat_lvl_idx[lvl]])
+                lat_lvl_idx[lvl] = i;
+        }
     }
+    have_lat[3] = (dram_lat >= 0);
 
+    int have[4];
+    for (int l = 0; l < 4; l++) have[l] = have_bw[l] || have_lat[l];
+
+    /* Explizit vorbelegt: die Fusszeile unten liest used[3] auch dann,
+     * wenn fuer DRAM gar keine Daten zustande kamen - z.B. wenn
+     * dram_valid zwar gilt, bench_latency(dram_target) aber am malloc
+     * scheitert (im Latency-Only-Modus werden dort 2x dram_target
+     * alloziert, bei grossem L3 schnell > 1 GiB). Ohne Vorbelegung
+     * landet in dem Fall uninitialisierter Stack-Inhalt in der
+     * Ausgabe. */
     char used[4][16];
-    for (int l = 0; l < 3; l++)
-        if (have[l]) fmt_size(used[l], TEST_SIZES[lvl_idx[l]]);
+    for (int l = 0; l < 4; l++) {
+        used[l][0] = 'n'; used[l][1] = '/'; used[l][2] = 'a'; used[l][3] = '\0';
+    }
+    for (int l = 0; l < 3; l++) {
+        if (have_bw[l])       fmt_size(used[l], TEST_SIZES[lvl_idx[l]]);
+        else if (have_lat[l]) fmt_size(used[l], LAT_SIZES[lat_lvl_idx[l]]);
+    }
     if (have[3]) fmt_size_precise(used[3], dram_target);
 
-    printf(GRAY "  %-6s%-9s" RESET
-           BOLD "%-10s" BOLD "%-10s" BOLD "%-10s"
-           "%-10s" "%-10s" "%-10s" "%-9s\n" RESET,
-           "", "@Size", "SeqRead", "SeqWrite", "SeqCopy",
-           "RndRead", "RndWrite", "RndCopy", "Latency");
+    /* Kopf- UND Datenzeilen nutzen dieselbe run_seq/run_rnd/run_lat-
+     * Bedingung fuer die Spaltenauswahl, sonst verrutschen die Spalten
+     * gegeneinander. Nicht gemessene Spaltengruppen werden komplett
+     * weggelassen statt mit "n/a" aufgefuellt. */
+    printf(GRAY "  %-6s%-9s" RESET BOLD, "", "@Size");
+    if (run_seq) printf("%-10s%-10s%-10s", "SeqRead", "SeqWrite", "SeqCopy");
+    if (run_rnd) printf("%-10s%-10s%-10s", "RndRead", "RndWrite", "RndCopy");
+    if (run_lat) printf("%-9s", "Latency");
+    printf(RESET "\n");
     sep(0, 80);
     for (int l = 0; l < 4; l++) {
         if (!have[l]) continue;
-        const BWRow *r = (l < 3) ? &rows[lvl_idx[l]] : &dram_row;
+        /* Bei reiner Latenzmessung existiert fuer diese Ebene kein
+         * BWRow (lvl_idx[l] bleibt -1) - dann NULL statt &rows[-1],
+         * das waere schon als blosse Adressbildung undefiniert. Die
+         * r->-Zugriffe unten haengen an run_seq/run_rnd und laufen in
+         * genau diesem Fall nicht. */
+        const BWRow *r = NULL;
+        if (l < 3) { if (lvl_idx[l] >= 0) r = &rows[lvl_idx[l]]; }
+        else       { r = &dram_row; }
         const char *col = lvl_color[l];
         double lat = (l < 3) ? ((lat_lvl_idx[l] >= 0) ? lats[lat_lvl_idx[l]] : -1.0)
                               : dram_lat;
-        printf("  %s%-6s" RESET GRAY "%-9s" RESET
-               "%s%7.1f   " RESET
-               "%s%7.1f   " RESET
-               "%s%7.1f   " RESET
-               "%s%7.1f   " RESET
-               "%s%7.1f   " RESET
-               "%s%7.1f   " RESET,
-               col, lvl_name[l], used[l],
-               col, r->seq_read, col, r->seq_write, col, r->seq_copy,
-               col, r->rnd_read, col, r->rnd_write, col, r->rnd_copy);
-        if (lat >= 0) printf("%s%6.1f ns\n" RESET, col, lat);
-        else          printf(GRAY "     n/a\n" RESET);
+        printf("  %s%-6s" RESET GRAY "%-9s" RESET, col, lvl_name[l], used[l]);
+        if (run_seq) {
+            if (r) {
+                printf("%s%7.1f   " RESET, col, r->seq_read);
+                printf("%s%7.1f   " RESET, col, r->seq_write);
+                printf("%s%7.1f   " RESET, col, r->seq_copy);
+            } else {
+                printf(GRAY "%7s   %7s   %7s   " RESET, "n/a", "n/a", "n/a");
+            }
+        }
+        if (run_rnd) {
+            if (r) {
+                printf("%s%7.1f   " RESET, col, r->rnd_read);
+                printf("%s%7.1f   " RESET, col, r->rnd_write);
+                printf("%s%7.1f   " RESET, col, r->rnd_copy);
+            } else {
+                printf(GRAY "%7s   %7s   %7s   " RESET, "n/a", "n/a", "n/a");
+            }
+        }
+        if (run_lat) {
+            if (lat >= 0) printf("%s%6.1f ns\n" RESET, col, lat);
+            else          printf(GRAY "     n/a\n" RESET);
+        } else {
+            printf("\n");
+        }
     }
-    printf(GRAY "  (Bandwidth in GB/s  |  DRAM point = 8x L3 size = %s)\n" RESET,
-           dram_valid ? used[3] : "n/a");
+    if (run_seq || run_rnd)
+        printf(GRAY "  (Bandwidth in GB/s  |  DRAM point = 8x L3 size = %s)\n" RESET,
+               have[3] ? used[3] : "n/a");
+    else
+        printf(GRAY "  (Latency in ns  |  DRAM point = 8x L3 size = %s)\n" RESET,
+               have[3] ? used[3] : "n/a");
 
     printf("\n" GRAY DIM
            "  Tip: root + performance governor for more precise values\n"
            "        sudo taskset -c 0 ./RAMmler\n"
            "        ./RAMmler -fast         -- faster run (0.5s/test)\n"
            "        ./RAMmler 2048          -- max 2 GiB buffer\n"
-           "        ./RAMmler -y            -- skip start prompt (for scripts)\n"
-           "        ./RAMmler -t 1          -- force single-threaded (compare)\n" RESET);
+           "        ./RAMmler -y            -- skip menu (for scripts)\n"
+           "        ./RAMmler -t 1          -- force single-threaded (compare)\n"
+           "        ./RAMmler -s seq        -- run only sequential tests\n"
+           "        ./RAMmler -y -s rnd     -- scripted random-only run\n" RESET);
     sep(1, 80);
 
     free(buf_a); free(buf_b);

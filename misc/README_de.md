@@ -40,11 +40,13 @@ make clean             # Aufräumen (RAMmler, RAMmler.exe)
 ## Verwendung
 
 ```bash
-./RAMmler                  # Standardlauf, max. 4096 MiB Puffer, alle Kerne
+./RAMmler                  # interaktives Menue, max. 4096 MiB Puffer, alle Kerne
 ./RAMmler 2048              # max. 2 GiB Puffer (z.B. bei wenig freiem RAM)
 ./RAMmler -fast             # schneller Durchlauf, 0.5s statt 1.5s pro Test
 ./RAMmler -fast 1024        # beides kombiniert
-./RAMmler -y                # Start-Abfrage überspringen (für Skripte)
+./RAMmler -y                # Menue ueberspringen, direkt starten (fuer Skripte)
+./RAMmler -s rnd            # Test-Set vorwaehlen (all/seq/rnd/lat), Menue erscheint trotzdem
+./RAMmler -y -s rnd         # vollautomatischer Random-Only-Lauf ohne Interaktion
 ./RAMmler -t 1              # single-threaded (Vergleich/Referenz)
 ./RAMmler -t 8              # feste Thread-Anzahl statt Auto-Erkennung
 ```
@@ -52,15 +54,49 @@ make clean             # Aufräumen (RAMmler, RAMmler.exe)
 Unter Windows entsprechend `RAMmler.exe` statt `./RAMmler` - auch per
 Doppelklick startbar.
 
-Nach der System-Info-Ausgabe fragt das Programm **"Start test? [y/N]"**,
-bevor der Puffer alloziert und die eigentliche Messung beginnt - alles
-außer `y` (auch einfaches Enter) bricht sauber ab. Damit startet
-nichts versehentlich, z.B. bei einem Doppelklick aus Neugier. Für
-automatisierte/skriptgesteuerte Läufe überspringt `-y`/`--yes` diese
-Abfrage. Unter Windows bleibt das Konsolenfenster nach Programmende
-zusätzlich offen ("Press any key to exit...") - sonst würde es bei
-Doppelklick-Start sofort wieder verschwinden, bevor das Ergebnis lesbar
+Nach der System-Info-Ausgabe erscheint ein zahlengesteuertes Menue (Vorbild:
+das eigene Schwesterprojekt RAMpage im gleichen Stil), über das sich
+der Testumfang wählen lässt:
+
+```
+  Actual Testsettings
+  +- Test Set    All Tests
+  +- Time/Test   1.5s
+  `- Sections    Sequential + Random + Latency
+
+  Test Sets
+  --------------------------------------------------------------------------
+  [1] All Tests         Sequential + Random bandwidth + latency curve
+  [2] Sequential Only   Sequential read/write/copy bandwidth
+  [3] Random Only       Random read/write/copy bandwidth
+  [4] Latency Only      Pointer-chasing latency curve
+
+  Control
+  --------------------------------------------------------------------------
+  [0] Start Test
+  [9] Exit
+
+  Selection:
+```
+
+`[1]`-`[4]` wechseln das Test-Set (aktuelle Auswahl wird grün hervorgehoben
+und im `Actual Testsettings`-Block oben gespiegelt), `[0]` startet den
+gewählten Testlauf, `[9]` beendet das Programm ohne zu testen. Für
+automatisierte/skriptgesteuerte Läufe überspringt `-y`/`--yes` das Menü
+komplett und startet direkt mit dem per `-s`/`--set` vorgewählten (oder
+per Default: `all`) Test-Set. Unter Windows bleibt das Konsolenfenster nach
+Programmende zusätzlich offen ("Press any key to exit...") - sonst würde es
+bei Doppelklick-Start sofort wieder verschwinden, bevor das Ergebnis lesbar
 wäre.
+
+`[6]` (verfügbare Tests auflisten), `[7]` (Einstellungen editieren) und
+`[8]` (Hilfe) sind aktuell nicht belegt - die Nummern sind für künftige
+Erweiterungen reserviert.
+
+Im **Latency Only**-Modus wird kein Bandbreitenpuffer alloziert (der
+Modus braucht ihn nicht) - das macht ihn auch auf Systemen mit wenig
+freiem RAM nutzbar, wo der reguläre Doppelpuffer (Default: 2x 4 GiB)
+sonst fehlschlagen würde.
 
 Für aussagekräftigere Werte (weniger Jitter durch Scheduler/Turbo-Boost):
 ```bash
@@ -126,16 +162,34 @@ hier nicht abgebildete Metrik).
 ## Ausgabe-Beispiel (Kurzform)
 
 ```
-RAMmler v4.6  -  RAM Bandwidth & Latency Benchmark
+RAMmler v5.0  -  RAM Bandwidth & Latency Benchmark
 
   System
   +- CPU         AMD Ryzen 9 9800X3D
   +- RAM         96 GiB
   +- Kernel      Linux 6.9.1-arch1-1
-  +- Hostname    cachy-desktop
   +- Cache       L1  48 KiB  |  L2   1 MiB  |  L3  96 MiB
   +- Threads     16 (auto-detected)
   `- Max Alloc   4096 MiB
+
+  Actual Testsettings
+  +- Test Set    All Tests
+  +- Time/Test   1.5s
+  `- Sections    Sequential + Random + Latency
+
+  Test Sets
+  --------------------------------------------------------------------------
+  [1] All Tests         Sequential + Random bandwidth + latency curve
+  [2] Sequential Only   Sequential read/write/copy bandwidth
+  [3] Random Only       Random read/write/copy bandwidth
+  [4] Latency Only      Pointer-chasing latency curve
+
+  Control
+  --------------------------------------------------------------------------
+  [0] Start Test
+  [9] Exit
+
+  Selection: 0
 
   Sequential Bandwidth  (full-stream)
   ...
