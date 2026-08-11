@@ -1,5 +1,7 @@
 # RAMmler
 
+![RAMmler Logo](RAMmler_logo.png)
+
 RAM-Bandbreiten- und Latenz-Benchmark für Linux und Windows, im Stil von
 AIDA64: Sequential- und Random-Bandbreite (Read/Write/Copy) über einen
 Größenbereich von 16 KiB bis 4 GiB, eine Latenz-Kurve per Pointer-Chasing,
@@ -20,8 +22,9 @@ make                  # entspricht: gcc -O3 -march=native -Wall -Wextra -o RAMml
 
 ### Windows (Cross-Compile via MinGW)
 ```bash
-make windows          # entspricht: x86_64-w64-mingw32-gcc -O3 -Wall -Wextra -static \
-                       #               -o RAMmler.exe RAMmler.c -lm -lpthread -ladvapi32
+make windows          # entspricht: windres assets/RAMmler.rc -O coff -o RAMmler_res.o
+                       #             x86_64-w64-mingw32-gcc -O3 -Wall -Wextra -static \
+                       #               -o RAMmler.exe RAMmler.c RAMmler_res.o -lm -lpthread -ladvapi32
 ```
 `-march=native` wird beim Windows-Build bewusst **nicht** gesetzt: Da hier
 für eine andere Maschine cross-kompiliert wird, würde `-march=native` die
@@ -31,10 +34,26 @@ Illegal-Instruction-Crash. Wer nativ unter Windows selbst kompiliert (z.B.
 über MSYS2/MinGW-w64 direkt auf der Zielmaschine), kann `-march=native`
 gefahrlos ergänzen.
 
+Die `.exe` bekommt dabei automatisch das RAMmler-Logo als Programm-Icon
+(Taskleiste, Explorer, Alt-Tab) - dafür sorgen zwei zusätzliche Dateien im
+`assets`-Unterordner: `RAMmler.ico` (Multi-Resolution-Icon, 16/32/48/256 px)
+und `RAMmler.rc` (Windows-Ressourcendatei, verweist nur auf die `.ico`;
+`windres` löst diesen Verweis relativ zur `.rc`-Datei auf, der Ordnername
+selbst ist also frei wählbar). `windres` (Teil jeder MinGW-Installation,
+kein Extra-Paket nötig) kompiliert die `.rc` zu einer `.o`, die mit ins
+Executable gelinkt wird - der Linux-Build bleibt davon komplett unberührt,
+da `windres`/`RAMmler.rc` nur im `windows`-Target auftauchen. Wer die
+`.exe` ohne die Makefile-Automatik von Hand baut:
+```bash
+x86_64-w64-mingw32-windres assets/RAMmler.rc -O coff -o RAMmler_res.o
+x86_64-w64-mingw32-gcc -O3 -Wall -Wextra -static \
+    -o RAMmler.exe RAMmler.c RAMmler_res.o -lm -lpthread -ladvapi32
+```
+
 Weitere Targets:
 ```bash
 make debug            # -O0 -g Debug-Build
-make clean             # Aufräumen (RAMmler, RAMmler.exe)
+make clean             # Aufräumen (RAMmler, RAMmler.exe, RAMmler_res.o)
 ```
 
 ## Verwendung
@@ -71,6 +90,10 @@ der Testumfang wählen lässt:
   [3] Random Only       Random read/write/copy bandwidth
   [4] Latency Only      Pointer-chasing latency curve
 
+  Tools
+  --------------------------------------------------------------------------
+  [8] Advanced Settings    Command-line flags & performance tips
+
   Control
   --------------------------------------------------------------------------
   [0] Start Test
@@ -80,18 +103,19 @@ der Testumfang wählen lässt:
 ```
 
 `[1]`-`[4]` wechseln das Test-Set (aktuelle Auswahl wird grün hervorgehoben
-und im `Actual Testsettings`-Block oben gespiegelt), `[0]` startet den
-gewählten Testlauf, `[9]` beendet das Programm ohne zu testen. Für
-automatisierte/skriptgesteuerte Läufe überspringt `-y`/`--yes` das Menü
-komplett und startet direkt mit dem per `-s`/`--set` vorgewählten (oder
-per Default: `all`) Test-Set. Unter Windows bleibt das Konsolenfenster nach
-Programmende zusätzlich offen ("Press any key to exit...") - sonst würde es
-bei Doppelklick-Start sofort wieder verschwinden, bevor das Ergebnis lesbar
-wäre.
+und im `Actual Testsettings`-Block oben gespiegelt), `[8]` zeigt eine eigene
+Ansicht mit allen Kommandozeilen-Flags und dem Performance-Tipp (Enter
+kehrt zurück ins Menü), `[0]` startet den gewählten Testlauf, `[9]` beendet
+das Programm ohne zu testen. Für automatisierte/skriptgesteuerte Läufe
+überspringt `-y`/`--yes` das Menü komplett und startet direkt mit dem per
+`-s`/`--set` vorgewählten (oder per Default: `all`) Test-Set. Unter Windows
+bleibt das Konsolenfenster nach Programmende zusätzlich offen ("Press any
+key to exit...") - sonst würde es bei Doppelklick-Start sofort wieder
+verschwinden, bevor das Ergebnis lesbar wäre.
 
-`[6]` (verfügbare Tests auflisten), `[7]` (Einstellungen editieren) und
-`[8]` (Hilfe) sind aktuell nicht belegt - die Nummern sind für künftige
-Erweiterungen reserviert.
+`[6]` (verfügbare Tests auflisten) und `[7]` (Einstellungen editieren) sind
+aktuell nicht belegt - die Nummern sind für künftige Erweiterungen
+reserviert.
 
 Im **Latency Only**-Modus wird kein Bandbreitenpuffer alloziert (der
 Modus braucht ihn nicht) - das macht ihn auch auf Systemen mit wenig
@@ -162,7 +186,7 @@ hier nicht abgebildete Metrik).
 ## Ausgabe-Beispiel (Kurzform)
 
 ```
-RAMmler v5.0  -  RAM Bandwidth & Latency Benchmark
+RAMmler v5.1  -  RAM Bandwidth & Latency Benchmark
 
   System
   +- CPU         AMD Ryzen 9 9800X3D
@@ -183,6 +207,10 @@ RAMmler v5.0  -  RAM Bandwidth & Latency Benchmark
   [2] Sequential Only   Sequential read/write/copy bandwidth
   [3] Random Only       Random read/write/copy bandwidth
   [4] Latency Only      Pointer-chasing latency curve
+
+  Tools
+  --------------------------------------------------------------------------
+  [8] Advanced Settings    Command-line flags & performance tips
 
   Control
   --------------------------------------------------------------------------

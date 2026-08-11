@@ -1,0 +1,5 @@
+// RAMmler.rc - Windows-Ressourcendatei
+// Bindet RAMmler.ico als Programm-Icon ein (Taskleiste, Explorer, Alt-Tab).
+// Wird von windres zu einer .o kompiliert und mit ins Executable gelinkt -
+// kein Einfluss auf den Linux-Build, komplett optional/zusaetzlich.
+IDI_ICON1 ICON "RAMmler.ico"

@@ -1,5 +1,5 @@
 /*
- * RAMmler v5.0 - RAM Bandwidth & Latency Benchmark
+ * RAMmler v5.1 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy ueber alle Testgroessen
  * Kompilierung Linux:   gcc -O3 -march=native -o RAMmler RAMmler.c -lm
  * Kompilierung Windows: x86_64-w64-mingw32-gcc -O3 -march=native -static \
@@ -940,7 +940,7 @@ static void fmt_size_precise(char *out, size_t sz) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  RAMmler v5.0" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  RAMmler v5.1" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  16 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }
@@ -1065,10 +1065,11 @@ static void print_testsettings(TestSet set) {
 }
 
 /* Zeichnet die Test-Set-Auswahl (aktueller Eintrag in BOLD GREEN
- * hervorgehoben, analog zum RAMpage-Vorbild) sowie den Control-Block.
- * [6]/[7]/[8] bleiben bewusst unbelegt/unsichtbar - fuer kuenftige
- * Erweiterungen (Listing verfuegbarer Tests, Einstellungen editieren,
- * Hilfe) reserviert, aber noch nicht implementiert. */
+ * hervorgehoben, analog zum RAMpage-Vorbild) sowie Tools- und
+ * Control-Block. [6]/[7] bleiben bewusst unbelegt/unsichtbar - fuer
+ * kuenftige Erweiterungen (Listing verfuegbarer Tests, Einstellungen
+ * editieren) reserviert, aber noch nicht implementiert. [8] Advanced
+ * Settings ist seit v5.1 belegt (siehe print_advanced_settings()). */
 static void print_menu(TestSet set) {
     sep(0, 80);
     printf(BOLD WHITE "  Test Sets\n" RESET);
@@ -1082,6 +1083,10 @@ static void print_menu(TestSet set) {
                    i + 1, set_name[i], set_desc[i]);
     }
     printf("\n");
+    printf(BOLD WHITE "  Tools\n" RESET);
+    sep(0, 80);
+    printf(GRAY "  [8] " RESET "%-20s" GRAY " %s\n\n" RESET,
+           "Advanced Settings", "Command-line flags & performance tips");
     printf(BOLD WHITE "  Control\n" RESET);
     sep(0, 80);
     printf(GRAY "  [0] " RESET "Start Test\n");
@@ -1098,6 +1103,36 @@ static void print_menu(TestSet set) {
  * geloescht - sonst wuerden Testergebnisse nach Laufende weggewischt,
  * sobald man (was main() bewusst nicht tut) zurueck ins Menue ginge. */
 static void clear_screen(void) { printf("\033[2J\033[3J\033[H"); }
+
+/* Menuepunkt [8] Advanced Settings - zeigt Kommandozeilen-Flags und den
+ * Performance-Tipp, die bis v5.0 statisch am Ende JEDES Testlaufs
+ * abgedruckt wurden (siehe Changelog v5.1). Da sich dieser Text zwischen
+ * Laeufen nie aendert, steht er jetzt nur noch auf Anfrage im Menue -
+ * die eigentliche Testausgabe endet direkt mit der Zusammenfassung.
+ * Wartet auf Enter und kehrt dann zurueck; fgets()-Rueckgabe wird
+ * bewusst ignoriert - bei EOF faengt der naechste fgets()-Aufruf in
+ * menu_loop() das ohnehin sauber ab (kein Sonderfall noetig). */
+static void print_advanced_settings(void) {
+    clear_screen();
+    print_header();
+    sep(0, 80);
+    printf(BOLD WHITE "  Advanced Settings & Tips\n" RESET);
+    sep(0, 80);
+    printf(GRAY
+           "  ./RAMmler -fast         -- faster run (0.5s/test)\n"
+           "  ./RAMmler 2048          -- max 2 GiB buffer\n"
+           "  ./RAMmler -y            -- skip menu (for scripts)\n"
+           "  ./RAMmler -t 1          -- force single-threaded (compare)\n"
+           "  ./RAMmler -s seq        -- run only sequential tests\n"
+           "  ./RAMmler -y -s rnd     -- scripted random-only run\n"
+           "\n"
+           "  Tip: root + performance governor for more precise values\n"
+           "        sudo taskset -c 0 ./RAMmler\n" RESET);
+    printf("\n" GRAY "  Press Enter to return to the menu..." RESET);
+    fflush(stdout);
+    char line[64];
+    if (fgets(line, sizeof(line), stdin)) { /* Inhalt irrelevant, nur auf Enter warten */ }
+}
 
 /* ─── Fortschritt ────────────────────────────────────────────────── */
 static int g_total, g_done;
@@ -1235,6 +1270,7 @@ static int menu_loop(size_t max_mb, const CacheInfo *cache, int threads,
             case '2': *set = SET_SEQ; break;
             case '3': *set = SET_RND; break;
             case '4': *set = SET_LAT; break;
+            case '8': print_advanced_settings(); break;
             case '0': return 1;
             case '9': return 0;
             default:  break;  /* ungueltige Eingabe - Menue wird neu gezeichnet */
@@ -1594,15 +1630,9 @@ int main(int argc, char *argv[]) {
         printf(GRAY "  (Latency in ns  |  DRAM point = 8x L3 size = %s)\n" RESET,
                have[3] ? used[3] : "n/a");
 
-    printf("\n" GRAY DIM
-           "  Tip: root + performance governor for more precise values\n"
-           "        sudo taskset -c 0 ./RAMmler\n"
-           "        ./RAMmler -fast         -- faster run (0.5s/test)\n"
-           "        ./RAMmler 2048          -- max 2 GiB buffer\n"
-           "        ./RAMmler -y            -- skip menu (for scripts)\n"
-           "        ./RAMmler -t 1          -- force single-threaded (compare)\n"
-           "        ./RAMmler -s seq        -- run only sequential tests\n"
-           "        ./RAMmler -y -s rnd     -- scripted random-only run\n" RESET);
+    printf(GRAY DIM
+           "\n  Tip: for flags & performance tips, see [8] Advanced Settings"
+           " in the menu\n" RESET);
     sep(1, 80);
 
     free(buf_a); free(buf_b);
