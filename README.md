@@ -1,138 +1,136 @@
 # RAMmler
 
-RAM-Bandbreiten- und Latenz-Benchmark für Linux und Windows, im Stil von
-AIDA64: Sequential- und Random-Bandbreite (Read/Write/Copy) über einen
-Größenbereich von 16 KiB bis 4 GiB, eine Latenz-Kurve per Pointer-Chasing,
-sowie eine nach Cache-Ebene (L1/L2/L3/DRAM) aufgeschlüsselte Zusammenfassung.
-Alle Bandbreitentests laufen standardmäßig Multi-Threaded über alle
-logischen Kerne.
+RAM bandwidth and latency benchmark for Linux and Windows, in the style of
+AIDA64: sequential and random bandwidth (read/write/copy) across a size
+range from 16 KiB to 4 GiB, a latency curve via pointer chasing, and a
+summary broken down by cache level (L1/L2/L3/DRAM). All bandwidth tests
+run multi-threaded across all logical cores by default.
 
-Cache-Größen werden zur Laufzeit automatisch erkannt (nicht hartkodiert) -
-das Tool liefert also auf unterschiedlicher Hardware sinnvolle Messpunkte,
-egal ob z.B. 32 KiB oder 48 KiB L1-Cache, 8 oder 24 Kerne.
+Cache sizes are auto-detected at runtime (not hardcoded) - so the tool
+delivers meaningful measurement points on different hardware, whether
+that's e.g. 32 KiB or 48 KiB L1 cache, 8 or 24 cores.
 
 ## Build
 
 ### Linux
 ```bash
-make                  # entspricht: gcc -O3 -march=native -Wall -Wextra -o RAMmler RAMmler.c -lm -lpthread
+make                  # equivalent to: gcc -O3 -march=native -Wall -Wextra -o RAMmler RAMmler.c -lm -lpthread
 ```
 
-### Windows (Cross-Compile via MinGW)
+### Windows (cross-compiled via MinGW)
 ```bash
-make windows          # entspricht: x86_64-w64-mingw32-gcc -O3 -Wall -Wextra -static \
-                       #               -o RAMmler.exe RAMmler.c -lm -lpthread -ladvapi32
+make windows          # equivalent to: x86_64-w64-mingw32-gcc -O3 -Wall -Wextra -static \
+                       #                  -o RAMmler.exe RAMmler.c -lm -lpthread -ladvapi32
 ```
-`-march=native` wird beim Windows-Build bewusst **nicht** gesetzt: Da hier
-für eine andere Maschine cross-kompiliert wird, würde `-march=native` die
-Fähigkeiten der Build-Maschine einbacken statt die des Ziel-Rechners - bei
-abweichender CPU (z.B. ein Kollege mit anderem Prozessor) droht sonst ein
-Illegal-Instruction-Crash. Wer nativ unter Windows selbst kompiliert (z.B.
-über MSYS2/MinGW-w64 direkt auf der Zielmaschine), kann `-march=native`
-gefahrlos ergänzen.
+`-march=native` is deliberately **not** set for the Windows build: since
+this cross-compiles for a different machine, `-march=native` would bake
+in the capabilities of the build machine instead of the target machine -
+on a different CPU (e.g. a tester with a different processor) this
+risks an illegal-instruction crash. Anyone compiling natively on Windows
+themselves (e.g. via MSYS2/MinGW-w64 directly on the target machine) can
+safely add `-march=native`.
 
-Weitere Targets:
+Further targets:
 ```bash
-make debug            # -O0 -g Debug-Build
-make clean             # Aufräumen (RAMmler, RAMmler.exe)
-```
-
-## Verwendung
-
-```bash
-./RAMmler                  # Standardlauf, max. 4096 MiB Puffer, alle Kerne
-./RAMmler 2048              # max. 2 GiB Puffer (z.B. bei wenig freiem RAM)
-./RAMmler -fast             # schneller Durchlauf, 0.5s statt 1.5s pro Test
-./RAMmler -fast 1024        # beides kombiniert
-./RAMmler -y                # Start-Abfrage überspringen (für Skripte)
-./RAMmler -t 1              # single-threaded (Vergleich/Referenz)
-./RAMmler -t 8              # feste Thread-Anzahl statt Auto-Erkennung
+make debug            # -O0 -g debug build
+make clean             # cleanup (RAMmler, RAMmler.exe)
 ```
 
-Unter Windows entsprechend `RAMmler.exe` statt `./RAMmler` - auch per
-Doppelklick startbar.
+## Usage
 
-Nach der System-Info-Ausgabe fragt das Programm **"Start test? [y/N]"**,
-bevor der Puffer alloziert und die eigentliche Messung beginnt - alles
-außer `y` (auch einfaches Enter) bricht sauber ab. Damit startet
-nichts versehentlich, z.B. bei einem Doppelklick aus Neugier. Für
-automatisierte/skriptgesteuerte Läufe überspringt `-y`/`--yes` diese
-Abfrage. Unter Windows bleibt das Konsolenfenster nach Programmende
-zusätzlich offen ("Press any key to exit...") - sonst würde es bei
-Doppelklick-Start sofort wieder verschwinden, bevor das Ergebnis lesbar
-wäre.
-
-Für aussagekräftigere Werte (weniger Jitter durch Scheduler/Turbo-Boost):
 ```bash
-sudo taskset -c 0 ./RAMmler -t 1  # an einen festen Kern binden (Linux, root)
+./RAMmler                  # default run, max. 4096 MiB buffer, all cores
+./RAMmler 2048              # max. 2 GiB buffer (e.g. when free RAM is limited)
+./RAMmler -fast             # faster run, 0.5s instead of 1.5s per test
+./RAMmler -fast 1024        # both combined
+./RAMmler -y                # skip start prompt (for scripts)
+./RAMmler -t 1              # single-threaded (comparison/reference)
+./RAMmler -t 8              # fixed thread count instead of auto-detection
+```
+
+On Windows, use `RAMmler.exe` instead of `./RAMmler` accordingly - can
+also be started via double-click.
+
+After printing the system info, the program asks **"Start test? [y/N]"**
+before allocating the buffer and starting the actual measurement -
+anything other than `y` (including a plain Enter) aborts cleanly. This
+prevents anything from starting accidentally, e.g. on a curious
+double-click. For automated/scripted runs, `-y`/`--yes` skips this
+prompt. On Windows, the console window additionally stays open after the
+program ends ("Press any key to exit...") - otherwise it would close
+immediately again on a double-click start, before the result could be
+read.
+
+For more meaningful values (less jitter from scheduler/turbo boost):
+```bash
+sudo taskset -c 0 ./RAMmler -t 1  # pin to a fixed core (Linux, root)
 ```
 
 ## Multi-Threading
 
-Bandbreitentests (Sequential + Random) laufen standardmäßig über alle
-automatisch erkannten logischen Kerne - der Puffer wird pro Test in N
-disjunkte Chunks aufgeteilt, jeder Thread misst sein eigenes Stück, die
-Ergebnisse werden aufsummiert (gleiche Methode wie Intel MLC/AIDA64 für
-Multi-Thread-Bandbreite). Das gilt für alle Cache-Ebenen inkl. L1/L2 -
-auch wenn L1/L2 pro-Kern-private Ressourcen sind, ist "N Kerne liefern
-gleichzeitig L1/L2-residenten Durchsatz" ein eigenständiges, valides
-Maß (nur ein anderes als "Durchsatz eines einzelnen Kerns").
+Bandwidth tests (sequential + random) run multi-threaded across all
+auto-detected logical cores by default - the buffer is split into N
+disjoint chunks per test, each thread measures its own piece, and the
+results are summed (same method as Intel MLC/AIDA64 for multi-thread
+bandwidth). This applies to all cache levels including L1/L2 - even
+though L1/L2 are per-core-private resources, "N cores simultaneously
+deliver L1/L2-resident throughput" is a distinct, valid measure (just a
+different one than "throughput of a single core").
 
-Mit `-t 1` lässt sich das alte Single-Core-Verhalten erzwingen, z.B. zum
-Vergleich. Die Latenz-Kurve bleibt immer single-threaded, da sie bewusst
-unbelastete Zugriffslatenz misst ("Loaded Latency" wäre eine andere,
-hier nicht abgebildete Metrik).
+`-t 1` forces the old single-core behavior, e.g. for comparison. The
+latency curve always stays single-threaded, since it deliberately
+measures unloaded access latency ("loaded latency" would be a different
+metric, not covered here).
 
-## Was gemessen wird
+## What Is Measured
 
-- **Sequentielle Bandbreite** (`memcpy`/`memset`-artige Zugriffsmuster):
-  Read, Write, Copy über 21 Testgrößen von 16 KiB bis 4 GiB (inkl. 48 KiB
-  als häufige L1-Obergrenze und 96 MiB als typische große-L3-Größe).
-  Ergebnis ist jeweils der Median mehrerer Einzelläufe (9 bei ≤4 MiB,
-  5 bei ≤256 MiB, 3 darüber), um Cache-Aufwärmeffekte und
-  Turbo-Boost-Ramp-Ausreißer herauszufiltern.
-- **Random-Bandbreite** (64-Byte-granulare Zugriffe, Cache-Line-Größe):
-  32 unabhängige xorshift64-Streams mit getrennten Akkumulatoren laufen
-  parallel, um echte Speicher-Bandbreite statt reiner Zugriffslatenz zu
-  messen (eine einzelne serielle Zugriffskette würde nur Latenz zeigen).
-- **Latenz-Kurve** (Pointer-Chasing): eine zufällig verkettete Liste wird
-  Schritt für Schritt durchlaufen, über 28 Größen von 16 KiB bis 4 GiB -
-  macht sichtbar, wo L1 endet, wo L2/L3 beginnen und wo der Sprung in den
-  DRAM-Bereich passiert. Immer single-threaded.
-- **Zusammenfassung**: pro Cache-Ebene (L1/L2/L3/DRAM) wird die *größte*
-  gemessene Testgröße dieser Ebene gezeigt, nicht der Peak-Wert - die
-  kleinste Größe einer Ebene ist am stärksten vom Cache-Spillover der
-  darunterliegenden Ebene verfälscht. Der DRAM-Wert ist ein dedizierter
-  Messpunkt bei der 8-fachen L3-Größe, damit CPUs mit unterschiedlich
-  großem L3 (z.B. 96 MiB vs. 16 MiB) einen fair vergleichbaren
-  DRAM-Messpunkt bekommen statt einfach die größte verfügbare Testgröße.
-  Farbgebung überall (Bandbreitentabellen, Latenz-Kurve, Zusammenfassung)
-  konsistent nach tatsächlicher Cache-Ebene der Testgröße (L1 grün,
-  L2 cyan, L3 gelb, DRAM orange). Der System-Info-Block wird zusätzlich
-  direkt vor der Zusammenfassung wiederholt, damit ein Screenshot von nur
-  dem unteren Teil trotzdem vollständigen Hardware-Kontext zeigt.
+- **Sequential bandwidth** (`memcpy`/`memset`-style access patterns):
+  read, write, copy across 21 test sizes from 16 KiB to 4 GiB (including
+  48 KiB as a common L1 upper bound and 96 MiB as a typical large-L3
+  size). The result is the median of several individual runs (9 for
+  ≤4 MiB, 5 for ≤256 MiB, 3 above that), to filter out cache warm-up
+  effects and turbo-boost-ramp outliers.
+- **Random bandwidth** (64-byte-granular accesses, cache-line size):
+  32 independent xorshift64 streams with separate accumulators run in
+  parallel, to measure genuine memory bandwidth rather than pure access
+  latency (a single serial access chain would only show latency).
+- **Latency curve** (pointer chasing): a randomly linked list is walked
+  step by step, across 28 sizes from 16 KiB to 4 GiB - reveals where L1
+  ends, where L2/L3 begin, and where the jump into the DRAM range
+  happens. Always single-threaded.
+- **Summary**: per cache level (L1/L2/L3/DRAM), the *largest* measured
+  test size of that level is shown, not the peak value - the smallest
+  size of a level is most heavily distorted by cache spillover from the
+  level below. The DRAM value is a dedicated measurement point at 8x the
+  L3 size, so CPUs with different L3 sizes (e.g. 96 MiB vs. 16 MiB) get
+  a fairly comparable DRAM measurement point instead of simply the
+  largest available test size. Coloring everywhere (bandwidth tables,
+  latency curve, summary) consistently follows the actual cache level of
+  the test size (L1 green, L2 cyan, L3 yellow, DRAM orange). The system
+  info block is additionally repeated directly before the summary, so a
+  screenshot of just the lower part still shows the full hardware
+  context.
 
-## Systemanforderungen
+## System Requirements
 
-- Linux: glibc mit `sysconf(_SC_LEVELx_CACHE_SIZE)`-Unterstützung (Standard
-  auf allen gängigen Distributionen), `/proc/cpuinfo` lesbar, pthread
-  (`-lpthread`, auf jeder gängigen Distribution vorhanden).
-- Windows: Windows 10 oder neuer empfohlen (für ANSI-Farbausgabe in der
-  Konsole via `ENABLE_VIRTUAL_TERMINAL_PROCESSING`) - läuft auch auf
-  älteren Versionen, dann ggf. ohne Farben/mit rohen Escape-Codes.
-- Ausreichend freier RAM für den gewünschten Puffer (Default 4096 MiB,
-  über das Größenargument reduzierbar).
+- Linux: glibc with `sysconf(_SC_LEVELx_CACHE_SIZE)` support (standard on
+  all common distributions), `/proc/cpuinfo` readable, pthread
+  (`-lpthread`, present on any common distribution).
+- Windows: Windows 10 or newer recommended (for ANSI color output in the
+  console via `ENABLE_VIRTUAL_TERMINAL_PROCESSING`) - also runs on older
+  versions, then possibly without colors/with raw escape codes.
+- Enough free RAM for the desired buffer (default 4096 MiB, reducible via
+  the size argument).
 
-## Ausgabe-Beispiel (Kurzform)
+## Sample Output (Short Form)
 
 ```
-RAMmler v4.6  -  RAM Bandwidth & Latency Benchmark
+RAMmler v4.7  -  RAM Bandwidth & Latency Benchmark
 
   System
   +- CPU         AMD Ryzen 9 9800X3D
   +- RAM         96 GiB
   +- Kernel      Linux 6.9.1-arch1-1
-  +- Hostname    cachy-desktop
   +- Cache       L1  48 KiB  |  L2   1 MiB  |  L3  96 MiB
   +- Threads     16 (auto-detected)
   `- Max Alloc   4096 MiB
@@ -141,7 +139,7 @@ RAMmler v4.6  -  RAM Bandwidth & Latency Benchmark
   ...
 
   System
-  ... (identisch zum obigen Block, direkt vor der Zusammenfassung)
+  ... (identical to the block above, directly before the summary)
 
   Summary  (L1-L3: largest tested size per level, DRAM: 8x L3 size)
   L1    48 KiB    ...
@@ -150,9 +148,9 @@ RAMmler v4.6  -  RAM Bandwidth & Latency Benchmark
   DRAM  768 MiB   ...
 ```
 
-## Bekannte Einschränkungen
+## Known Limitations
 
-- Random-Bandbreitenwerte in virtualisierten Umgebungen (VMs ohne echten
-  DRAM-Controller-Durchgriff) sind nicht repräsentativ für reale Hardware.
-- Der Windows-Build wurde per Cross-Compile + Wine-Spotcheck verifiziert,
-  bisher nicht auf realer Windows-Hardware gegengeprüft.
+- Random bandwidth values in virtualized environments (VMs without real
+  DRAM controller pass-through) are not representative of real hardware.
+- The Windows build was verified via cross-compile + Wine spot-check;
+  it has not yet been cross-checked on real Windows hardware.

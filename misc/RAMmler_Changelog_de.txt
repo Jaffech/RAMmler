@@ -3,6 +3,43 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+v4.7  -  Hostname-Zeile aus System-Info-Block entfernt, Windows-Versionscode
+         fuer 25H2/26H2 korrigiert, Cache-Erkennung fuer heterogene
+         CCD/CCX-Designs (3D-V-Cache) korrigiert
+--------------------------------------------------------------------------------
+  - Hostname (Kopfzeile UND Zusammenfassung, da beide dieselbe
+    print_sysinfo()-Funktion nutzen) lieferte keinen relevanten
+    Erkenntniswert fuer die Einordnung der Messergebnisse - anders als
+    CPU/RAM/Cache/Threads sagt er nichts ueber die getestete Hardware
+    aus.
+  - hostname-Feld aus OSInfo entfernt, dazu die zugehoerige Erkennung
+    (GetComputerNameA() unter Windows, uname().nodename unter Linux) -
+    beides war sonst totes Feld ohne Verwendung.
+  - Fix: win_release_codename() zeigte fuer Build 26200 (Windows 11
+    25H2) faelschlich "24H2" an - die Build-Range-Tabelle endete bei
+    ">= 26100 -> 24H2" und deckte 25H2 (ab Build 26200) sowie 26H2
+    (ab Build 26300) nicht ab. Beide Grenzen ergaenzt.
+  - Fix: L3-Erkennung lieferte bei CPUs mit mehreren, UNTERSCHIEDLICH
+    grossen CCDs (3D-V-Cache-Modelle mit zwei CCDs, z.B. 9950X3D: CCD0
+    32+64 MiB V-Cache = 96 MiB, CCD1 nur 32 MiB) den kleineren Wert -
+    sysconf(_SC_LEVEL3_CACHE_SIZE) bzw. GetLogicalProcessorInformation()
+    liefern beide nur den Wert EINES Kerns, je nachdem welcher zuerst
+    abgefragt/gefunden wird. Betraf nicht nur die Cache-Ebenen-
+    Einordnung in Bandbreiten-/Latenztabellen, sondern insbesondere den
+    DRAM-Fairness-Punkt der Zusammenfassung (8x L3): bei faelschlich
+    32 statt 96 MiB L3 lag der DRAM-Punkt bei nur 256 statt 768 MiB -
+    noch grossteils cache-resident, sichtbar an unrealistisch hohen
+    "DRAM"-Bandbreitenwerten (400+ GB/s).
+  - Fix (Linux): neue max_cache_bytes_for_level()-Funktion durchsucht
+    /sys/devices/system/cpu/cpuN/cache/ ueber ALLE Kerne und nimmt je
+    Level (L1 Data/L2/L3, jeweils Unified ausser L1) den GROESSTEN
+    gefundenen Wert - sysconf() bleibt Fallback fuer Systeme ohne
+    sysfs-Zugriff (z.B. manche Container).
+  - Fix (Windows): GetLogicalProcessorInformation()-Auswertung nahm
+    bisher den ERSTEN Treffer je Level, jetzt (analog zu Linux) den
+    GROESSTEN ueber alle CACHE_DESCRIPTOR-Eintraege.
+
+--------------------------------------------------------------------------------
 v4.6  -  Multi-Threading standardmaessig fuer alle Cache-Ebenen, Systeminfo
          auch in der Zusammenfassung
 --------------------------------------------------------------------------------

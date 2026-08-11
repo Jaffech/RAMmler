@@ -3,6 +3,42 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+v4.7  -  Removed hostname line from system info block, fixed Windows version
+         code for 25H2/26H2, fixed cache detection for heterogeneous
+         CCD/CCX designs (3D V-Cache)
+--------------------------------------------------------------------------------
+  - Hostname (both header AND summary, since both use the same
+    print_sysinfo() function) provided no relevant insight for
+    interpreting the measurement results - unlike CPU/RAM/Cache/Threads,
+    it says nothing about the hardware being tested.
+  - Removed the hostname field from OSInfo, along with its detection
+    (GetComputerNameA() on Windows, uname().nodename on Linux) - both
+    were otherwise dead code with no use.
+  - Fix: win_release_codename() incorrectly showed "24H2" for build
+    26200 (Windows 11 25H2) - the build-range table ended at
+    ">= 26100 -> 24H2" and didn't cover 25H2 (from build 26200) or 26H2
+    (from build 26300). Both boundaries added.
+  - Fix: L3 detection returned the smaller value on CPUs with multiple,
+    DIFFERENTLY sized CCDs (3D V-Cache models with two CCDs, e.g.
+    9950X3D: CCD0 32+64 MiB V-Cache = 96 MiB, CCD1 only 32 MiB) -
+    sysconf(_SC_LEVEL3_CACHE_SIZE) and GetLogicalProcessorInformation()
+    both only return the value of ONE core, depending on which one is
+    queried/found first. This affected not only the cache-level
+    classification in the bandwidth/latency tables, but especially the
+    DRAM fairness point of the summary (8x L3): with an incorrect
+    32 instead of 96 MiB L3, the DRAM point landed at only 256 instead
+    of 768 MiB - still largely cache-resident, visible as unrealistically
+    high "DRAM" bandwidth values (400+ GB/s).
+  - Fix (Linux): new max_cache_bytes_for_level() function scans
+    /sys/devices/system/cpu/cpuN/cache/ across ALL cores and takes the
+    LARGEST value found per level (L1 data/L2/L3, each unified except
+    L1) - sysconf() remains the fallback for systems without sysfs
+    access (e.g. some containers).
+  - Fix (Windows): GetLogicalProcessorInformation() evaluation previously
+    took the FIRST match per level, now (analogous to Linux) takes the
+    LARGEST across all CACHE_DESCRIPTOR entries.
+
+--------------------------------------------------------------------------------
 v4.6  -  Multi-threading by default for all cache levels, system info
          also in the summary
 --------------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 /*
- * RAMmler v4.6 - RAM Bandwidth & Latency Benchmark
+ * RAMmler v4.7 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy ueber alle Testgroessen
  * Kompilierung Linux:   gcc -O3 -march=native -o RAMmler RAMmler.c -lm
  * Kompilierung Windows: x86_64-w64-mingw32-gcc -O3 -march=native -static \
@@ -23,6 +23,7 @@
 #else
   #include <unistd.h>
   #include <sys/utsname.h>
+  #include <dirent.h>
 #endif
 
 /* ─── Konfiguration ──────────────────────────────────────────────── */
@@ -95,7 +96,12 @@ typedef struct { size_t l1, l2, l3; } CacheInfo;
  * benoetigte Groesse, da die Eintragsanzahl von der CPU-Topologie abhaengt. Fuer L1 wird
  * gezielt CacheData (nicht CacheInstruction) gefiltert, damit der Daten-Cache und nicht
  * der separate Instruktions-Cache gemessen wird - Linux' _SC_LEVEL1_DCACHE_SIZE macht
- * exakt dieselbe Unterscheidung. */
+ * exakt dieselbe Unterscheidung.
+ * Je Level wird der GROESSTE gefundene Wert genommen, nicht einfach der erste Treffer -
+ * bei heterogenen Cache-Designs (3D-V-Cache-CPUs mit mehreren CCDs, von denen nur eines
+ * den vergroesserten L3 traegt, z.B. 9950X3D: CCD0 96 MiB, CCD1 32 MiB) haengt der erste
+ * Treffer sonst von der - fuer uns nicht kontrollierbaren - Reihenfolge der von Windows
+ * gelieferten Liste ab und koennte faelschlich den kleineren CCD-Wert liefern. */
 static CacheInfo detect_cache_sizes(void) {
     CacheInfo c;
     c.l1 = 48*KB; c.l2 = 1*MB; c.l3 = 32*MB; /* Fallback, falls API nichts liefert */
@@ -112,12 +118,15 @@ static CacheInfo detect_cache_sizes(void) {
                 for (DWORD i = 0; i < count; i++) {
                     if (buf[i].Relationship != RelationCache) continue;
                     CACHE_DESCRIPTOR *cache = &buf[i].Cache;
-                    if (cache->Level == 1 && cache->Type == CacheData && !have_l1) {
-                        c.l1 = cache->Size; have_l1 = 1;
-                    } else if (cache->Level == 2 && !have_l2) {
-                        c.l2 = cache->Size; have_l2 = 1;
-                    } else if (cache->Level == 3 && !have_l3) {
-                        c.l3 = cache->Size; have_l3 = 1;
+                    if (cache->Level == 1 && cache->Type == CacheData) {
+                        if (!have_l1 || cache->Size > c.l1) c.l1 = cache->Size;
+                        have_l1 = 1;
+                    } else if (cache->Level == 2) {
+                        if (!have_l2 || cache->Size > c.l2) c.l2 = cache->Size;
+                        have_l2 = 1;
+                    } else if (cache->Level == 3) {
+                        if (!have_l3 || cache->Size > c.l3) c.l3 = cache->Size;
+                        have_l3 = 1;
                     }
                 }
             }
@@ -129,12 +138,107 @@ static CacheInfo detect_cache_sizes(void) {
     return c;
 }
 #else
+/* sysconf(_SC_LEVELx_CACHE_SIZE) liefert nur den Cache-Wert EINES Kerns
+ * (in der Praxis der von glibc zuerst gefundene, i.d.R. CPU 0) - bei
+ * heterogenen Cache-Designs (3D-V-Cache-CPUs mit mehreren CCDs, von denen
+ * nur eines den vergroesserten L3 traegt, z.B. 9950X3D: CCD0 96 MiB, CCD1
+ * 32 MiB) haengt das Ergebnis davon ab, auf welchem physischen Kern CPU 0
+ * zufaellig liegt - im ungluecklichen Fall wird der kleinere CCD-Wert
+ * gemeldet, obwohl der groessere tatsaechlich verfuegbar ist (das faellt
+ * dann u.a. beim DRAM-Fairness-Punkt der Zusammenfassung auf: 8x eines zu
+ * kleinen L3 ist selbst noch grossteils cache-resident, das ergibt
+ * unrealistisch hohe "DRAM"-Werte).
+ * Fix: primaer alle CPUs per sysfs (/sys/devices/system/cpu/cpuN/cache/)
+ * durchsuchen und je Level den GROESSTEN gefundenen Wert nehmen -
+ * sysconf() bleibt als Fallback fuer Systeme ohne sysfs-Zugriff (z.B.
+ * manche Container). */
+
+/* Liest eine sysfs-Cache-Groessenangabe ("32K", "1M", ...) und liefert
+ * Bytes, oder -1 bei Fehler/unbekanntem Format. */
+static long read_sysfs_cache_bytes(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    char buf[32] = {0};
+    char *r = fgets(buf, sizeof(buf), f);
+    fclose(f);
+    if (!r) return -1;
+    char *end;
+    long val = strtol(buf, &end, 10);
+    if (val <= 0) return -1;
+    if (*end == 'K')      val *= 1024;
+    else if (*end == 'M') val *= 1024*1024;
+    else if (*end == 'G') val *= 1024*1024*1024;
+    return val;
+}
+
+/* Groesster gefundener Cache eines Levels ueber ALLE CPUs (nicht nur die
+ * erste). want_data_only filtert bei L1 auf den Daten-Cache (nicht den
+ * separaten Instruktions-Cache) - fuer L2/L3 (immer "Unified") irrelevant. */
+static long max_cache_bytes_for_level(int level, int want_data_only) {
+    long best = -1;
+    DIR *cpudir = opendir("/sys/devices/system/cpu");
+    if (!cpudir) return -1;
+
+    struct dirent *cpuent;
+    while ((cpuent = readdir(cpudir)) != NULL) {
+        if (strncmp(cpuent->d_name, "cpu", 3) != 0) continue;
+        char *numend;
+        strtol(cpuent->d_name + 3, &numend, 10);
+        if (*numend != '\0') continue;  /* "cpufreq"/"cpuidle" etc. ausfiltern */
+
+        char cachedir_path[320];
+        snprintf(cachedir_path, sizeof(cachedir_path),
+                 "/sys/devices/system/cpu/%s/cache", cpuent->d_name);
+        DIR *cachedir = opendir(cachedir_path);
+        if (!cachedir) continue;
+
+        struct dirent *idxent;
+        while ((idxent = readdir(cachedir)) != NULL) {
+            if (strncmp(idxent->d_name, "index", 5) != 0) continue;
+
+            char lvl_path[600];
+            snprintf(lvl_path, sizeof(lvl_path), "%s/%s/level", cachedir_path, idxent->d_name);
+            FILE *lf = fopen(lvl_path, "r");
+            if (!lf) continue;
+            int lvl = 0;
+            int ok = (fscanf(lf, "%d", &lvl) == 1);
+            fclose(lf);
+            if (!ok || lvl != level) continue;
+
+            if (want_data_only) {
+                char type_path[600];
+                snprintf(type_path, sizeof(type_path), "%s/%s/type", cachedir_path, idxent->d_name);
+                FILE *tf = fopen(type_path, "r");
+                if (!tf) continue;
+                char type[32] = {0};
+                char *r = fgets(type, sizeof(type), tf);
+                fclose(tf);
+                if (!r || (strncmp(type, "Data", 4) != 0 && strncmp(type, "Unified", 7) != 0))
+                    continue;
+            }
+
+            char size_path[600];
+            snprintf(size_path, sizeof(size_path), "%s/%s/size", cachedir_path, idxent->d_name);
+            long sz = read_sysfs_cache_bytes(size_path);
+            if (sz > best) best = sz;
+        }
+        closedir(cachedir);
+    }
+    closedir(cpudir);
+    return best;
+}
+
 static CacheInfo detect_cache_sizes(void) {
     CacheInfo c;
-    long v;
-    v = sysconf(_SC_LEVEL1_DCACHE_SIZE); c.l1 = (v > 0) ? (size_t)v : 48*KB;
-    v = sysconf(_SC_LEVEL2_CACHE_SIZE);  c.l2 = (v > 0) ? (size_t)v : 1*MB;
-    v = sysconf(_SC_LEVEL3_CACHE_SIZE);  c.l3 = (v > 0) ? (size_t)v : 32*MB;
+    long v1 = max_cache_bytes_for_level(1, 1);
+    long v2 = max_cache_bytes_for_level(2, 0);
+    long v3 = max_cache_bytes_for_level(3, 0);
+    if (v1 <= 0) v1 = sysconf(_SC_LEVEL1_DCACHE_SIZE);
+    if (v2 <= 0) v2 = sysconf(_SC_LEVEL2_CACHE_SIZE);
+    if (v3 <= 0) v3 = sysconf(_SC_LEVEL3_CACHE_SIZE);
+    c.l1 = (v1 > 0) ? (size_t)v1 : 48*KB;
+    c.l2 = (v2 > 0) ? (size_t)v2 : 1*MB;
+    c.l3 = (v3 > 0) ? (size_t)v3 : 32*MB;
     /* Plausibilitaets-Fallback falls Werte unsinnig/0/absteigend sind */
     if (c.l2 <= c.l1) c.l2 = c.l1 * 8;
     if (c.l3 <= c.l2) c.l3 = c.l2 * 16;
@@ -804,15 +908,15 @@ static void fmt_size_precise(char *out, size_t sz) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  RAMmler v4.6" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  RAMmler v4.7" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  16 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }
 
-/* ─── Betriebssystem-Info (Kernel/Version + Hostname) ────────────────
+/* ─── Betriebssystem-Info (Kernel/Version) ───────────────────────────
  * Windows kennt kein uname() - "Kernel"-Zeile wird stattdessen ueber
- * RtlGetVersion() gebildet (siehe unten), Hostname per GetComputerNameA(). */
-typedef struct { char sysname[64]; char release[128]; char hostname[256]; } OSInfo;
+ * RtlGetVersion() gebildet (siehe unten). */
+typedef struct { char sysname[64]; char release[128]; } OSInfo;
 
 #ifdef _WIN32
 /* RtlGetVersion() statt GetVersionEx()/Registry-ProductName: GetVersionEx()
@@ -851,7 +955,9 @@ static DWORD win_get_build_number(void) {
  * (22H2 etc.) sind ebenfalls nur ueber Build-Ranges bestimmbar, dafuer
  * bietet Windows keine direkte API. */
 static const char *win_release_codename(DWORD build) {
-    if (build >= 26100) return "24H2";  /* Windows 11 */
+    if (build >= 26300) return "26H2";  /* Windows 11 */
+    if (build >= 26200) return "25H2";
+    if (build >= 26100) return "24H2";
     if (build >= 22631) return "23H2";
     if (build >= 22621) return "22H2";
     if (build >= 22000) return "21H2";
@@ -881,12 +987,6 @@ static void get_os_info(OSInfo *o) {
         strncpy(o->release, "unknown", sizeof(o->release) - 1);
         o->release[sizeof(o->release) - 1] = '\0';
     }
-
-    DWORD sz = (DWORD)sizeof(o->hostname);
-    if (!GetComputerNameA(o->hostname, &sz)) {
-        strncpy(o->hostname, "unknown", sizeof(o->hostname) - 1);
-        o->hostname[sizeof(o->hostname) - 1] = '\0';
-    }
 }
 #else
 static void get_os_info(OSInfo *o) {
@@ -895,8 +995,6 @@ static void get_os_info(OSInfo *o) {
     o->sysname[sizeof(o->sysname) - 1] = '\0';
     strncpy(o->release, u.release, sizeof(o->release) - 1);
     o->release[sizeof(o->release) - 1] = '\0';
-    strncpy(o->hostname, u.nodename, sizeof(o->hostname) - 1);
-    o->hostname[sizeof(o->hostname) - 1] = '\0';
 }
 #endif
 
@@ -915,7 +1013,6 @@ static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads,
     else
         printf(GRAY "  +- " RESET "RAM         " CYAN "unknown\n" RESET);
     printf(GRAY "  +- " RESET "Kernel      " CYAN "%s %s\n" RESET, u.sysname, u.release);
-    printf(GRAY "  +- " RESET "Hostname    " CYAN "%s\n"    RESET, u.hostname);
     printf(GRAY "  +- " RESET "Cache       " CYAN "L1 %s  |  L2 %s  |  L3 %s\n" RESET,
            l1s, l2s, l3s);
     printf(GRAY "  +- " RESET "Threads     " CYAN "%d%s\n" RESET,
