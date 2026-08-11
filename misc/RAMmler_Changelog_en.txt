@@ -3,6 +3,20 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+v4.6  -  Multi-threading by default for all cache levels, system info
+         also in the summary
+--------------------------------------------------------------------------------
+  - Removed the -a/--all-levels flag; its behavior (multi-threading also
+    for L1/L2) is now the default - no more L2 threshold in the main
+    benchmark loop. -t/--threads remains unchanged (among other things
+    for -t 1 as a single-core comparison).
+  - The system info block is now additionally printed directly before
+    the summary (identical to the block at program start) - a
+    screenshot of just the lower part of the output therefore still
+    shows the full hardware context (CPU/RAM/Cache/Threads), without
+    having to scroll back up to the beginning.
+
+--------------------------------------------------------------------------------
 v4.5  -  Reworked test sizes, DRAM point set to 8x L3, dynamic
          cache-level colors everywhere
 --------------------------------------------------------------------------------

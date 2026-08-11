@@ -3,6 +3,20 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+v4.6  -  Multi-Threading standardmaessig fuer alle Cache-Ebenen, Systeminfo
+         auch in der Zusammenfassung
+--------------------------------------------------------------------------------
+  - -a/--all-levels-Flag entfernt, dessen Verhalten (Multi-Threading auch
+    fuer L1/L2) ist jetzt der Standard - keine L2-Schwelle mehr in der
+    Haupt-Benchmarkschleife. -t/--threads bleibt unveraendert (u.a. fuer
+    -t 1 als Single-Core-Vergleich).
+  - System-Info-Block wird jetzt zusaetzlich direkt vor der Zusammenfassung
+    ausgegeben (identisch zum Block am Programmanfang) - ein Screenshot
+    von nur dem unteren Ausgabeteil zeigt damit weiterhin vollstaendigen
+    Hardware-Kontext (CPU/RAM/Cache/Threads), ohne zum Anfang
+    hochscrollen zu muessen.
+
+--------------------------------------------------------------------------------
 v4.5  -  Testgroessen ueberarbeitet, DRAM-Punkt auf 8x L3, dynamische
          Cache-Ebenen-Farben ueberall
 --------------------------------------------------------------------------------
