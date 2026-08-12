@@ -3,6 +3,47 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+v5.2  -  Messfehler behoben: Random-Adressierung bei krummen Chunk-Groessen,
+         Latenzmessung auf heterogenen 3D-V-Cache-CPUs, reps-Kalibrierung
+--------------------------------------------------------------------------------
+  - Random-Adressierung nutzt Fastrange statt der Bitmaske (size-1)&~63.
+    Die Maske ist nur bei Zweierpotenzen korrekt; seit v4.6 bekommen die
+    Kernel aber den Chunk size/threads, der das meist nicht ist -
+    erreichbar waren dann nur die 2^popcount(maske) Offsets aus den
+    gesetzten Bits. Abdeckung vorher: 9950X3D/32T bei 96 MiB 67 %,
+    6C/12T bei 1 MiB 2,3 %, bei 2 GiB 0,07 % - deren "DRAM"-Random-Werte
+    waren in Wahrheit L2-Messungen. Jetzt 100 %, hoechster Offset exakt
+    chunk-64. Die rnd_*_bench_mod()-Varianten entfallen, alle Kernel
+    nutzen denselben Pfad inklusive DRAM-Punkt.
+  - Prefetch-Lookahead vereinheitlicht: PREFETCH_D war definiert aber
+    ungenutzt, der Wert steckte hartkodiert und je Kernel verschieden im
+    Code (Read zwei Runden, Write und Copy eine).
+  - Latenzmessung wird auf die groesste L3-Domain gepinnt. Bisher verschob
+    der Scheduler den single-threaded Thread frei, bei heterogenen
+    3D-V-Cache-CPUs (9950X3D: CCD0 96 MiB, CCD1 32 MiB) meist auf das
+    Frequenz-CCD: die Kurve knickte an der KLEINEN L3-Grenze ein, waehrend
+    Header und Zusammenfassung die grosse meldeten, und ein CCD-Wechsel
+    mitten in der Kurve erzeugte nicht-monotone Verlaeufe (48 MiB
+    langsamer als 64 MiB).
+  - detect_cache_sizes() haelt dafuer die Kern-Zuordnung der groessten
+    L3-Domain fest (Linux: CPU-Nummer aus dem sysfs-Scan, Windows:
+    ProcessorMask) sowie den kleinsten L3-Wert. Gepinnt wird per
+    sched_setaffinity() bzw. SetThreadAffinityMask() inklusive Aufbau der
+    Zeigerkette, danach Wiederherstellung der alten Affinitaet. Nur die
+    Latenzkurve wird gepinnt, die Bandbreite laeuft ueber alle Kerne.
+  - Bei heterogenem L3 weist die Cache-Zeile beide Domains aus ("L3
+    96 MiB + 32 MiB") und die Ueberschrift der Latenzkurve nennt die
+    gemessene Domain; homogene CPUs bleiben unveraendert.
+  - reps wird adaptiv kalibriert statt aus einem kalten Warmup-Pass
+    geschaetzt, der um Faktor 5-20 zu langsam war: das reale Messfenster
+    lag bei 1-5 us statt der angepeilten 20 us (bei 1536 B reps 22 statt
+    447), wodurch ausgerechnet die L1-Zeile zu niedrige Werte lieferte.
+    Jetzt beginnt reps bei 1 und verdoppelt sich, bis das gemessene
+    Fenster MIN_MEASURE_NS erreicht (Deckel MAX_REPS) - unabhaengig von
+    der Timer-Aufloesung der Plattform, mit Cache-Warmup gleich
+    miterledigt. Betrifft alle drei Sequential-Kernel.
+
+--------------------------------------------------------------------------------
 v5.1  -  Menuepunkt [8] Advanced Settings: Kommandozeilen-Flags und
          Performance-Tipp aus der Testausgabe in eine eigene Ansicht
          verschoben

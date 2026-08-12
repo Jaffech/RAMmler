@@ -1,5 +1,5 @@
 /*
- * RAMmler v5.1 - RAM Bandwidth & Latency Benchmark
+ * RAMmler v5.2 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy ueber alle Testgroessen
  * Kompilierung Linux:   gcc -O3 -march=native -o RAMmler RAMmler.c -lm
  * Kompilierung Windows: x86_64-w64-mingw32-gcc -O3 -march=native -static \
@@ -24,6 +24,7 @@
   #include <unistd.h>
   #include <sys/utsname.h>
   #include <dirent.h>
+  #include <sched.h>   /* cpu_set_t / sched_setaffinity fuer das Latenz-Pinning */
 #endif
 
 /* ─── Konfiguration ──────────────────────────────────────────────── */
@@ -94,7 +95,23 @@ typedef struct {
  * Nutzt sysconf() (glibc/Linux-Erweiterung), um L1/L2/L3-Groessen
  * zur Laufzeit zu ermitteln. Fallback auf typische Desktop-Werte,
  * falls das System nichts liefert (z.B. in manchen Containern). */
-typedef struct { size_t l1, l2, l3; } CacheInfo;
+/* l3_min haelt zusaetzlich den KLEINSTEN gefundenen L3-Wert - bei
+ * homogenen CPUs identisch zu l3, bei heterogenen 3D-V-Cache-Designs
+ * (9950X3D: CCD0 96 MiB, CCD1 32 MiB) verschieden. Nur wenn beide
+ * Werte auseinanderlaufen, ist die CPU heterogen und die Anzeige/das
+ * Pinning muessen das beruecksichtigen.
+ * l3_cpu / l3_mask zeigen auf die Kerne, die zum GROESSTEN L3 gehoeren -
+ * ohne diese Information kann zwar die richtige Groesse gemeldet, aber
+ * nicht auf dem passenden Kern gemessen werden (siehe lat_pin_begin()). */
+typedef struct {
+    size_t l1, l2, l3;
+    size_t l3_min;
+#ifdef _WIN32
+    ULONG_PTR l3_mask;   /* ProcessorMask der groessten L3-Domain, 0 = unbekannt */
+#else
+    int       l3_cpu;    /* eine CPU-Nummer aus der groessten L3-Domain, -1 = unbekannt */
+#endif
+} CacheInfo;
 
 #ifdef _WIN32
 /* Windows kennt kein sysconf(_SC_LEVELx_CACHE_SIZE) - GetLogicalProcessorInformation()
@@ -113,6 +130,7 @@ typedef struct { size_t l1, l2, l3; } CacheInfo;
 static CacheInfo detect_cache_sizes(void) {
     CacheInfo c;
     c.l1 = 48*KB; c.l2 = 1*MB; c.l3 = 32*MB; /* Fallback, falls API nichts liefert */
+    c.l3_min = 0; c.l3_mask = 0;
 
     DWORD len = 0;
     GetLogicalProcessorInformation(NULL, &len);
@@ -133,7 +151,14 @@ static CacheInfo detect_cache_sizes(void) {
                         if (!have_l2 || cache->Size > c.l2) c.l2 = cache->Size;
                         have_l2 = 1;
                     } else if (cache->Level == 3) {
-                        if (!have_l3 || cache->Size > c.l3) c.l3 = cache->Size;
+                        /* ProcessorMask des Eintrags mitnehmen, sobald ein
+                         * neuer Groesstwert gefunden wird - genau diese
+                         * Kerne sehen den grossen L3. */
+                        if (!have_l3 || cache->Size > c.l3) {
+                            c.l3      = cache->Size;
+                            c.l3_mask = buf[i].ProcessorMask;
+                        }
+                        if (!have_l3 || cache->Size < c.l3_min) c.l3_min = cache->Size;
                         have_l3 = 1;
                     }
                 }
@@ -143,6 +168,7 @@ static CacheInfo detect_cache_sizes(void) {
     }
     if (c.l2 <= c.l1) c.l2 = c.l1 * 8;
     if (c.l3 <= c.l2) c.l3 = c.l2 * 16;
+    if (c.l3_min == 0 || c.l3_min > c.l3) c.l3_min = c.l3;
     return c;
 }
 #else
@@ -182,16 +208,24 @@ static long read_sysfs_cache_bytes(const char *path) {
 /* Groesster gefundener Cache eines Levels ueber ALLE CPUs (nicht nur die
  * erste). want_data_only filtert bei L1 auf den Daten-Cache (nicht den
  * separaten Instruktions-Cache) - fuer L2/L3 (immer "Unified") irrelevant. */
-static long max_cache_bytes_for_level(int level, int want_data_only) {
-    long best = -1;
+/* out_min / out_best_cpu duerfen NULL sein. out_best_cpu liefert die
+ * CPU-Nummer, bei der der groesste Wert gefunden wurde - fuer L3 ist das
+ * ein Kern der grossen Cache-Domain (V-Cache-CCD), auf den die
+ * Latenzmessung gepinnt werden kann. */
+static long max_cache_bytes_for_level(int level, int want_data_only,
+                                      long *out_min, int *out_best_cpu) {
+    long best = -1, worst = -1;
+    int  best_cpu = -1;
     DIR *cpudir = opendir("/sys/devices/system/cpu");
+    if (out_min)      *out_min = -1;
+    if (out_best_cpu) *out_best_cpu = -1;
     if (!cpudir) return -1;
 
     struct dirent *cpuent;
     while ((cpuent = readdir(cpudir)) != NULL) {
         if (strncmp(cpuent->d_name, "cpu", 3) != 0) continue;
         char *numend;
-        strtol(cpuent->d_name + 3, &numend, 10);
+        long cpunum = strtol(cpuent->d_name + 3, &numend, 10);
         if (*numend != '\0') continue;  /* "cpufreq"/"cpuidle" etc. ausfiltern */
 
         char cachedir_path[320];
@@ -228,28 +262,36 @@ static long max_cache_bytes_for_level(int level, int want_data_only) {
             char size_path[600];
             snprintf(size_path, sizeof(size_path), "%s/%s/size", cachedir_path, idxent->d_name);
             long sz = read_sysfs_cache_bytes(size_path);
-            if (sz > best) best = sz;
+            if (sz <= 0) continue;
+            if (sz > best)  { best = sz; best_cpu = (int)cpunum; }
+            if (worst < 0 || sz < worst) worst = sz;
         }
         closedir(cachedir);
     }
     closedir(cpudir);
+    if (out_min)      *out_min      = worst;
+    if (out_best_cpu) *out_best_cpu = best_cpu;
     return best;
 }
 
 static CacheInfo detect_cache_sizes(void) {
     CacheInfo c;
-    long v1 = max_cache_bytes_for_level(1, 1);
-    long v2 = max_cache_bytes_for_level(2, 0);
-    long v3 = max_cache_bytes_for_level(3, 0);
+    long v3_min = -1;
+    int  l3_cpu = -1;
+    long v1 = max_cache_bytes_for_level(1, 1, NULL, NULL);
+    long v2 = max_cache_bytes_for_level(2, 0, NULL, NULL);
+    long v3 = max_cache_bytes_for_level(3, 0, &v3_min, &l3_cpu);
     if (v1 <= 0) v1 = sysconf(_SC_LEVEL1_DCACHE_SIZE);
     if (v2 <= 0) v2 = sysconf(_SC_LEVEL2_CACHE_SIZE);
     if (v3 <= 0) v3 = sysconf(_SC_LEVEL3_CACHE_SIZE);
     c.l1 = (v1 > 0) ? (size_t)v1 : 48*KB;
     c.l2 = (v2 > 0) ? (size_t)v2 : 1*MB;
     c.l3 = (v3 > 0) ? (size_t)v3 : 32*MB;
+    c.l3_cpu = l3_cpu;
     /* Plausibilitaets-Fallback falls Werte unsinnig/0/absteigend sind */
     if (c.l2 <= c.l1) c.l2 = c.l1 * 8;
     if (c.l3 <= c.l2) c.l3 = c.l2 * 16;
+    c.l3_min = (v3_min > 0 && (size_t)v3_min <= c.l3) ? (size_t)v3_min : c.l3;
     return c;
 }
 #endif
@@ -437,7 +479,28 @@ static int cmp_double(const void *a, const void *b) {
  * Zeitfenster buendeln, bis das Fenster weit ueber dem Overhead liegt -
  * gleiches Grundprinzip wie das deadline-basierte Messen bei den
  * Random-Benchmarks, nur pass-batched statt zeitgesteuert. */
+/*
+ * Bis v5.1 wurde reps aus EINEM Warmup-Pass geschaetzt. Dieser Pass lief
+ * aber per Definition auf kaltem Cache und war dadurch um Faktor 5-20
+ * langsamer als der eingeschwungene Zustand - reps fiel entsprechend zu
+ * klein aus und das reale Messfenster lag bei 1-5 us statt der
+ * angepeilten 20 us. Der Schutz griff also genau dort nicht, wofuer er
+ * gebaut wurde, und der Fehler war bei den KLEINSTEN Groessen am
+ * groessten (gemessen: 1536 B -> Warmup 922 ns vs. eingeschwungen
+ * 44,8 ns, reps 22 statt 447). Sichtbare Folge: die kleinsten
+ * Testgroessen - also ausgerechnet die L1-Zeile - lieferten zu niedrige
+ * Werte, teils unter denen groesserer Puffer.
+ *
+ * Seit v5.2 wird stattdessen adaptiv kalibriert: reps beginnt bei 1 und
+ * verdoppelt sich, bis das tatsaechlich gemessene Fenster
+ * MIN_MEASURE_NS erreicht. Damit ist keine Schaetzung mehr noetig, das
+ * Verfahren ist unabhaengig von der Timer-Aufloesung der Plattform
+ * (Linux clock_gettime ~1 ns vs. Windows QPC ~100 ns) und die
+ * Kalibrierung waermt den Cache gleich mit auf. Kosten: rund die
+ * doppelte Dauer eines Messfensters pro Aufruf, also ~40 us.
+ */
 #define MIN_MEASURE_NS  20000.0
+#define MAX_REPS        100000   /* Sicherheitsnetz gegen Endlosschleifen */
 
 static double seq_read_bench(const char *buf, size_t size) {
     int runs = seq_runs_for(size);
@@ -446,7 +509,8 @@ static double seq_read_bench(const char *buf, size_t size) {
     const uint64_t *p = (const uint64_t *)buf;
     size_t n = size / 8;
 
-    /* Warmup, gleichzeitig Einzelpass-Dauer schaetzen um reps zu bestimmen.
+    /* Kalibrierungsschleife: verdoppelt reps solange, bis das gemessene
+     * Fenster MIN_MEASURE_NS erreicht - sie dient GLEICHZEITIG als Warmup.
      * Acht UNABHAENGIGE Akkumulatoren statt einer seriellen XOR-Kette
      * (acc ^= a^b^...) - eine einzelne Kette laesst jede Iteration von der
      * vorherigen abhaengen und deckelt so den erreichbaren Durchsatz der
@@ -455,22 +519,25 @@ static double seq_read_bench(const char *buf, size_t size) {
      * unabhaengigen Ketten kann die Out-of-Order-Engine deutlich mehr
      * Loads gleichzeitig in Flight halten (gleiches Prinzip wie die
      * N_STREAMS-Technik bei den Random-Benchmarks). */
-    uint64_t warm_t0 = ns_now();
-    { uint64_t a0=0,a1=0,a2=0,a3=0,a4=0,a5=0,a6=0,a7=0;
-      size_t i = 0;
-      for (; i + 8 <= n; i += 8) {
-          a0^=p[i]; a1^=p[i+1]; a2^=p[i+2]; a3^=p[i+3];
-          a4^=p[i+4]; a5^=p[i+5]; a6^=p[i+6]; a7^=p[i+7];
-      }
-      for (; i < n; i++) a0 ^= p[i];
-      sink ^= a0^a1^a2^a3^a4^a5^a6^a7; }
-    uint64_t warm_t1 = ns_now();
-
-    double single_pass_ns = (double)(warm_t1 - warm_t0);
-    if (single_pass_ns < 1.0) single_pass_ns = 1.0;
-    int reps = (int)(MIN_MEASURE_NS / single_pass_ns) + 1;
-    if (reps < 1)      reps = 1;
-    if (reps > 100000) reps = 100000;  /* Sicherheitsnetz */
+    int reps = 1;
+    for (;;) {
+        uint64_t c0 = ns_now();
+        for (int k = 0; k < reps; k++) {
+            uint64_t a0=0,a1=0,a2=0,a3=0,a4=0,a5=0,a6=0,a7=0;
+            size_t i = 0;
+            for (; i + 8 <= n; i += 8) {
+                a0^=p[i]; a1^=p[i+1]; a2^=p[i+2]; a3^=p[i+3];
+                a4^=p[i+4]; a5^=p[i+5]; a6^=p[i+6]; a7^=p[i+7];
+            }
+            for (; i < n; i++) a0 ^= p[i];
+            sink ^= a0^a1^a2^a3^a4^a5^a6^a7;
+            __asm__ __volatile__("" ::: "memory");
+        }
+        uint64_t c1 = ns_now();
+        if ((double)(c1 - c0) >= MIN_MEASURE_NS) break;
+        if (reps >= MAX_REPS) break;
+        reps *= 2;
+    }
 
     for (int r = 0; r < runs; r++) {
         uint64_t a0=0,a1=0,a2=0,a3=0,a4=0,a5=0,a6=0,a7=0;
@@ -508,14 +575,15 @@ static double seq_write_bench(char *buf, size_t size) {
     int runs = seq_runs_for(size);
     double *samples = (double *)alloca(runs * sizeof(double));
 
-    uint64_t warm_t0 = ns_now();
-    memset(buf, 0xAB, size);
-    uint64_t warm_t1 = ns_now();
-    double single_pass_ns = (double)(warm_t1 - warm_t0);
-    if (single_pass_ns < 1.0) single_pass_ns = 1.0;
-    int reps = (int)(MIN_MEASURE_NS / single_pass_ns) + 1;
-    if (reps < 1)      reps = 1;
-    if (reps > 100000) reps = 100000;
+    int reps = 1;
+    for (;;) {
+        uint64_t c0 = ns_now();
+        for (int k = 0; k < reps; k++) memset(buf, 0xAB, size);
+        uint64_t c1 = ns_now();
+        if ((double)(c1 - c0) >= MIN_MEASURE_NS) break;
+        if (reps >= MAX_REPS) break;
+        reps *= 2;
+    }
 
     for (int r = 0; r < runs; r++) {
         uint64_t t0 = ns_now();
@@ -531,14 +599,15 @@ static double seq_copy_bench(char *dst, const char *src, size_t size) {
     int runs = seq_runs_for(size);
     double *samples = (double *)alloca(runs * sizeof(double));
 
-    uint64_t warm_t0 = ns_now();
-    memcpy(dst, src, size);
-    uint64_t warm_t1 = ns_now();
-    double single_pass_ns = (double)(warm_t1 - warm_t0);
-    if (single_pass_ns < 1.0) single_pass_ns = 1.0;
-    int reps = (int)(MIN_MEASURE_NS / single_pass_ns) + 1;
-    if (reps < 1)      reps = 1;
-    if (reps > 100000) reps = 100000;
+    int reps = 1;
+    for (;;) {
+        uint64_t c0 = ns_now();
+        for (int k = 0; k < reps; k++) memcpy(dst, src, size);
+        uint64_t c1 = ns_now();
+        if ((double)(c1 - c0) >= MIN_MEASURE_NS) break;
+        if (reps >= MAX_REPS) break;
+        reps *= 2;
+    }
 
     for (int r = 0; r < runs; r++) {
         uint64_t t0 = ns_now();
@@ -584,15 +653,68 @@ static double seq_copy_bench(char *dst, const char *src, size_t size) {
  * ────────────────────────────────────────────────────────────────── */
 
 #define N_STREAMS   32      /* parallele unabhängige Streams      */
-#define PREFETCH_D  4       /* Runden voraus prefetchen           */
+#define PREFETCH_D  2       /* Runden voraus prefetchen           */
 #define INNER       32      /* Iterationen pro Zeitmessung-Check  */
 
 static inline uint64_t xs64(uint64_t s) {
     s ^= s << 13; s ^= s >> 7; s ^= s << 17; return s;
 }
 
+/* ─── Adressbildung: Fastrange statt Bitmaske ────────────────────────
+ *
+ * Bis v5.1 wurde die Zieladresse per Bitmaske gebildet:
+ *     off = rnd & ((size - 1) & ~63)
+ * Das ist NUR bei Zweierpotenz-Groessen korrekt. Seit dem
+ * Multi-Threading-Umbau (v4.6) bekommen die Kernel aber nicht mehr die
+ * Testgroesse, sondern den Chunk `size / threads` - und der ist bei fast
+ * jeder Kombination aus Testgroesse und Kernzahl KEINE Zweierpotenz.
+ *
+ * Bei einer Nicht-Zweierpotenz ist (chunk-1) kein zusammenhaengender
+ * Maskenbereich mehr: erreichbar sind nur noch die 2^popcount(maske)
+ * Offsets, die sich aus den gesetzten Bits kombinieren lassen. Beispiele:
+ *   9950X3D, 32 Threads, 96 MiB  -> Chunk 3 MiB, 32768 von 49152 Lines (67 %)
+ *   8700F,   12 Threads,  1 MiB  -> Chunk 87 KiB,   32 von  1365 Lines (2,3 %)
+ *   8700F,   12 Threads,  2 GiB  -> Chunk 178 MiB, 2048 von 2,8 Mio. (0,07 %)
+ * Auf CPUs mit Nicht-Zweierpotenz-Threadzahl (6C/12T, 24C/32T mit -t 24,
+ * ...) schrumpft das tatsaechlich beruehrte Arbeitsset dadurch auf wenige
+ * hundert KiB - die "DRAM"-Random-Werte solcher Systeme waren in
+ * Wahrheit L2-Messungen.
+ *
+ * Die vorhandene Modulo-Variante (rnd_*_bench_mod(), fuer den
+ * DRAM-Fairness-Punkt eingefuehrt) ist zwar korrekt, taugt aber nicht als
+ * genereller Ersatz: eine 64-Bit-Division in der Adressphase kostet ein
+ * Vielfaches eines L1-Zugriffs und wuerde bei kleinen Groessen den
+ * Divider messen statt den Cache.
+ *
+ * Fastrange (Lemire) loest beides: die 64x64->128-Bit-Multiplikation
+ * bildet einen gleichverteilten 64-Bit-Wert in einem Schritt auf
+ * [0, nblocks) ab - korrekt fuer JEDE Groesse, ohne Division, wenige
+ * Zyklen Latenz und voll pipelined. Damit entfaellt die Unterscheidung
+ * zwischen Masken- und Modulo-Variante komplett; alle sechs
+ * Random-Kernel nutzen denselben Pfad, auch der DRAM-Punkt. */
+static inline size_t rnd_off(uint64_t r, size_t nblocks) {
+    return (size_t)(((__uint128_t)r * (__uint128_t)nblocks) >> 64) * 64;
+}
+
+/* Anzahl adressierbarer 64-Byte-Bloecke; mindestens einer, damit auch
+ * entartet kleine Chunks (< 64 Byte, moeglich bei sehr vielen Threads auf
+ * der kleinsten Testgroesse) keine Division durch 0 ausloesen. */
+static inline size_t rnd_nblocks(size_t size) {
+    size_t nb = size / 64;
+    return nb ? nb : 1;
+}
+
+/* Prefetch-Lookahead einheitlich PREFETCH_D Runden voraus. Bis v5.1 war
+ * der Wert hartkodiert und je Kernel verschieden (Read zwei Runden, Write
+ * und Copy nur eine), PREFETCH_D selbst war definiert aber ungenutzt -
+ * Read und Write waren dadurch nicht miteinander vergleichbar. */
+static inline uint64_t xs64_ahead(uint64_t s) {
+    for (int i = 0; i < PREFETCH_D; i++) s = xs64(s);
+    return s;
+}
+
 static double rnd_read_bench(const char *buf, size_t size) {
-    size_t mask = (size - 1) & ~(size_t)63;
+    size_t nblocks = rnd_nblocks(size);
     uint64_t st[N_STREAMS];
     uint64_t acc[N_STREAMS];
     for (int i = 0; i < N_STREAMS; i++) {
@@ -609,9 +731,8 @@ static double rnd_read_bench(const char *buf, size_t size) {
             size_t off[N_STREAMS];
             for (int s = 0; s < N_STREAMS; s++) {
                 st[s] = xs64(st[s]);
-                off[s] = st[s] & mask;
-                /* Prefetch für übernächste Runde */
-                __builtin_prefetch(buf + (xs64(xs64(st[s])) & mask), 0, 0);
+                off[s] = rnd_off(st[s], nblocks);
+                __builtin_prefetch(buf + rnd_off(xs64_ahead(st[s]), nblocks), 0, 0);
             }
             /* Phase 2: Loads — jeder Stream hat eigenen acc → keine Dep */
             for (int s = 0; s < N_STREAMS; s++)
@@ -627,7 +748,7 @@ static double rnd_read_bench(const char *buf, size_t size) {
 }
 
 static double rnd_write_bench(char *buf, size_t size) {
-    size_t mask = (size - 1) & ~(size_t)63;
+    size_t nblocks = rnd_nblocks(size);
     uint64_t st[N_STREAMS];
     for (int i = 0; i < N_STREAMS; i++)
         st[i] = 0xfedcba9876543210ULL ^ ((uint64_t)i * 0x9e3779b97f4a7c15ULL);
@@ -640,8 +761,8 @@ static double rnd_write_bench(char *buf, size_t size) {
             size_t off[N_STREAMS];
             for (int s = 0; s < N_STREAMS; s++) {
                 st[s] = xs64(st[s]);
-                off[s] = st[s] & mask;
-                __builtin_prefetch(buf + (xs64(st[s]) & mask), 1, 0);
+                off[s] = rnd_off(st[s], nblocks);
+                __builtin_prefetch(buf + rnd_off(xs64_ahead(st[s]), nblocks), 1, 0);
             }
             for (int s = 0; s < N_STREAMS; s++)
                 *(volatile uint64_t *)(buf + off[s]) = st[s];
@@ -653,7 +774,7 @@ static double rnd_write_bench(char *buf, size_t size) {
 }
 
 static double rnd_copy_bench(char *dst, const char *src, size_t size) {
-    size_t mask = (size - 1) & ~(size_t)63;
+    size_t nblocks = rnd_nblocks(size);
     uint64_t st[N_STREAMS];
     uint64_t acc[N_STREAMS];
     for (int i = 0; i < N_STREAMS; i++) {
@@ -669,104 +790,8 @@ static double rnd_copy_bench(char *dst, const char *src, size_t size) {
             size_t off[N_STREAMS];
             for (int s = 0; s < N_STREAMS; s++) {
                 st[s] = xs64(st[s]);
-                off[s] = st[s] & mask;
-                __builtin_prefetch(src + (xs64(st[s]) & mask), 0, 0);
-            }
-            for (int s = 0; s < N_STREAMS; s++) {
-                uint64_t v = *(const volatile uint64_t *)(src + off[s]);
-                *(volatile uint64_t *)(dst + off[s]) = v;
-                acc[s] ^= v;
-            }
-        }
-        iters += (uint64_t)INNER * N_STREAMS;
-    }
-    uint64_t sink = 0;
-    for (int s = 0; s < N_STREAMS; s++) sink ^= acc[s];
-    (void)sink;
-    uint64_t t1 = ns_now();
-    return (double)iters * 8 / ((t1 - t0) / 1e9) / 1e9;
-}
-
-/* ─── Random Benchmarks (Modulo-Variante) ────────────────────────────
- *
- * Die obigen rnd_*_bench()-Funktionen nutzen eine Bitmaske (size-1) fuer
- * die Adressberechnung - das ist nur bei Zweierpotenz-Groessen korrekt.
- * Fuer den "DRAM-Fairness-Punkt" (L3-Groesse * 16, siehe main()) ist die
- * Test-Size i.d.R. KEINE Zweierpotenz (z.B. 96 MiB * 16 = 1536 MiB).
- * Diese Varianten nutzen daher Modulo statt Bitmaske und funktionieren
- * mit jeder beliebigen Groesse >= 64 Byte. */
-
-static double rnd_read_bench_mod(const char *buf, size_t size) {
-    size_t nblocks = size / 64;
-    uint64_t st[N_STREAMS];
-    uint64_t acc[N_STREAMS];
-    for (int i = 0; i < N_STREAMS; i++) {
-        st[i]  = 0x123456789abcdef0ULL ^ ((uint64_t)i * 0x9e3779b97f4a7c15ULL);
-        acc[i] = 0;
-    }
-    uint64_t iters = 0;
-    uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC * 1e9);
-    while (ns_now() < deadline) {
-        for (int k = 0; k < INNER; k++) {
-            size_t off[N_STREAMS];
-            for (int s = 0; s < N_STREAMS; s++) {
-                st[s] = xs64(st[s]);
-                off[s] = (size_t)(st[s] % nblocks) * 64;
-                __builtin_prefetch(buf + (size_t)(xs64(xs64(st[s])) % nblocks) * 64, 0, 0);
-            }
-            for (int s = 0; s < N_STREAMS; s++)
-                acc[s] ^= *(const volatile uint64_t *)(buf + off[s]);
-        }
-        iters += (uint64_t)INNER * N_STREAMS;
-    }
-    uint64_t t1 = ns_now();
-    uint64_t sink = 0;
-    for (int s = 0; s < N_STREAMS; s++) sink ^= acc[s];
-    (void)sink;
-    return (double)iters * 8 / ((t1 - t0) / 1e9) / 1e9;
-}
-
-static double rnd_write_bench_mod(char *buf, size_t size) {
-    size_t nblocks = size / 64;
-    uint64_t st[N_STREAMS];
-    for (int i = 0; i < N_STREAMS; i++)
-        st[i] = 0xfedcba9876543210ULL ^ ((uint64_t)i * 0x9e3779b97f4a7c15ULL);
-    uint64_t iters = 0;
-    uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC * 1e9);
-    while (ns_now() < deadline) {
-        for (int k = 0; k < INNER; k++) {
-            size_t off[N_STREAMS];
-            for (int s = 0; s < N_STREAMS; s++) {
-                st[s] = xs64(st[s]);
-                off[s] = (size_t)(st[s] % nblocks) * 64;
-                __builtin_prefetch(buf + (size_t)(xs64(st[s]) % nblocks) * 64, 1, 0);
-            }
-            for (int s = 0; s < N_STREAMS; s++)
-                *(volatile uint64_t *)(buf + off[s]) = st[s];
-        }
-        iters += (uint64_t)INNER * N_STREAMS;
-    }
-    uint64_t t1 = ns_now();
-    return (double)iters * 8 / ((t1 - t0) / 1e9) / 1e9;
-}
-
-static double rnd_copy_bench_mod(char *dst, const char *src, size_t size) {
-    size_t nblocks = size / 64;
-    uint64_t st[N_STREAMS];
-    uint64_t acc[N_STREAMS];
-    for (int i = 0; i < N_STREAMS; i++) {
-        st[i]  = 0x0f1e2d3c4b5a6978ULL ^ ((uint64_t)i * 0x9e3779b97f4a7c15ULL);
-        acc[i] = 0;
-    }
-    uint64_t iters = 0;
-    uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC * 1e9);
-    while (ns_now() < deadline) {
-        for (int k = 0; k < INNER; k++) {
-            size_t off[N_STREAMS];
-            for (int s = 0; s < N_STREAMS; s++) {
-                st[s] = xs64(st[s]);
-                off[s] = (size_t)(st[s] % nblocks) * 64;
-                __builtin_prefetch(src + (size_t)(xs64(st[s]) % nblocks) * 64, 0, 0);
+                off[s] = rnd_off(st[s], nblocks);
+                __builtin_prefetch(src + rnd_off(xs64_ahead(st[s]), nblocks), 0, 0);
             }
             for (int s = 0; s < N_STREAMS; s++) {
                 uint64_t v = *(const volatile uint64_t *)(src + off[s]);
@@ -881,7 +906,61 @@ static double run_copy_mt(CopyFn fn, char *dst, const char *src, size_t size, in
     return total;
 }
 
-/* ─── Latenz (Pointer Chasing) ───────────────────────────────────── */
+/* ─── Latenz (Pointer Chasing) ─────────────────────────────────────
+ *
+ * Pinning auf die groesste L3-Domain: bei heterogenen 3D-V-Cache-CPUs
+ * (9950X3D: CCD0 96 MiB, CCD1 32 MiB) darf der Scheduler den
+ * single-threaded Latenz-Thread frei zwischen den CCDs verschieben - und
+ * schiebt ihn bei nicht-spielaehnlichen Lasten typischerweise auf das
+ * Frequenz-CCD ohne V-Cache. Die Latenzkurve knickt dann bereits an der
+ * KLEINEN L3-Grenze ein (Messung auf 32 MiB), waehrend der Header und die
+ * Zusammenfassung die GROSSE Groesse (96 MiB) melden - Erkennung und
+ * Messung widersprechen sich also. Zusaetzlich kann der Thread MITTEN in
+ * der Kurve wechseln, was zu nicht-monotonen Verlaeufen fuehrt (48 MiB
+ * langsamer als 64 MiB).
+ *
+ * Der v4.7-Fix ("groesster Wert je Level") war deshalb nur die halbe
+ * Loesung: er meldet die richtige Groesse, sorgt aber nicht dafuer, dass
+ * auch auf dem passenden Kern gemessen wird. detect_cache_sizes() haelt
+ * dafuer seit v5.2 zusaetzlich die Kern-Zuordnung der groessten L3-Domain
+ * fest, auf die hier gepinnt wird.
+ *
+ * Nur die Latenzkurve wird gepinnt - sie ist per Definition
+ * single-threaded. Die Bandbreitenmessung soll bewusst weiterhin ueber
+ * alle Kerne laufen. Die alte Affinitaet wird nach der Messung
+ * wiederhergestellt, damit das Pinning nicht in andere Programmteile
+ * durchschlaegt. */
+#ifdef _WIN32
+typedef struct { DWORD_PTR prev; int active; } LatPin;
+static LatPin lat_pin_begin(const CacheInfo *c) {
+    LatPin p = { 0, 0 };
+    if (!c || c->l3_mask == 0) return p;
+    DWORD_PTR prev = SetThreadAffinityMask(GetCurrentThread(),
+                                           (DWORD_PTR)c->l3_mask);
+    if (prev != 0) { p.prev = prev; p.active = 1; }
+    return p;
+}
+static void lat_pin_end(LatPin *p) {
+    if (p && p->active) SetThreadAffinityMask(GetCurrentThread(), p->prev);
+}
+#else
+typedef struct { cpu_set_t prev; int active; } LatPin;
+static LatPin lat_pin_begin(const CacheInfo *c) {
+    LatPin p; p.active = 0; CPU_ZERO(&p.prev);
+    if (!c || c->l3_cpu < 0 || c->l3_cpu >= CPU_SETSIZE) return p;
+    if (sched_getaffinity(0, sizeof(cpu_set_t), &p.prev) != 0) return p;
+    cpu_set_t want; CPU_ZERO(&want); CPU_SET(c->l3_cpu, &want);
+    if (sched_setaffinity(0, sizeof(cpu_set_t), &want) == 0) p.active = 1;
+    return p;
+}
+static void lat_pin_end(LatPin *p) {
+    if (p && p->active) sched_setaffinity(0, sizeof(cpu_set_t), &p->prev);
+}
+#endif
+
+/* Nur ueber lat_pin_begin()/lat_pin_end() gesetzt - die Zeigerjagd selbst
+ * bleibt unveraendert. cache darf NULL sein (dann kein Pinning). */
+static double bench_latency_pinned(size_t size_bytes, const CacheInfo *cache);
 
 static double bench_latency(size_t size_bytes) {
     size_t n = size_bytes / sizeof(size_t);
@@ -907,6 +986,19 @@ static double bench_latency(size_t size_bytes) {
     }
     uint64_t t1 = ns_now(); (void)pos; free(chain);
     return (double)(t1-t0) / (double)iters;
+}
+
+/* Pinning umschliesst bewusst AUCH den Aufbau der Zeigerkette, nicht nur
+ * die eigentliche Messschleife: der Fisher-Yates-Shuffle und das
+ * Befuellen von chain[] laufen sonst auf einem anderen Kern und ziehen
+ * den Puffer in dessen Cache-Hierarchie - die anschliessende Messung
+ * begaenne dann auf dem Ziel-CCD mit kaltem L3 und wuerde bei
+ * cache-residenten Groessen zu hohe Werte liefern. */
+static double bench_latency_pinned(size_t size_bytes, const CacheInfo *cache) {
+    LatPin p = lat_pin_begin(cache);
+    double r = bench_latency(size_bytes);
+    lat_pin_end(&p);
+    return r;
 }
 
 /* ─── Ausgabe-Helfer ─────────────────────────────────────────────── */
@@ -940,7 +1032,7 @@ static void fmt_size_precise(char *out, size_t sz) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  RAMmler v5.1" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  RAMmler v5.2" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  16 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }
@@ -1045,8 +1137,19 @@ static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads,
     else
         printf(GRAY "  +- " RESET "RAM         " CYAN "unknown\n" RESET);
     printf(GRAY "  +- " RESET "Kernel      " CYAN "%s %s\n" RESET, u.sysname, u.release);
-    printf(GRAY "  +- " RESET "Cache       " CYAN "L1 %s  |  L2 %s  |  L3 %s\n" RESET,
-           l1s, l2s, l3s);
+    /* Heterogene 3D-V-Cache-CPUs haben je CCD unterschiedlich grosse L3 -
+     * nur den Groesstwert zu zeigen erweckt den Eindruck, ALLE Kerne
+     * saehen 96 MiB. Beide Werte auszuweisen macht sofort klar, warum die
+     * Latenzkurve gepinnt werden muss. */
+    if (c->l3_min < c->l3) {
+        char l3mins[16]; fmt_size(l3mins, c->l3_min);
+        printf(GRAY "  +- " RESET "Cache       " CYAN
+               "L1 %s  |  L2 %s  |  L3 %s + %s\n" RESET,
+               l1s, l2s, l3s, l3mins);
+    } else {
+        printf(GRAY "  +- " RESET "Cache       " CYAN "L1 %s  |  L2 %s  |  L3 %s\n" RESET,
+               l1s, l2s, l3s);
+    }
     printf(GRAY "  +- " RESET "Threads     " CYAN "%d%s\n" RESET,
            threads, threads_manual ? " (manual)" : " (auto-detected)");
     printf(GRAY "  `- " RESET "Max Alloc   " CYAN "%zu MiB\n\n" RESET, max_mb);
@@ -1189,12 +1292,25 @@ static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT],
         out_lats[i] = -1.0;
         if (LAT_SIZES[i] > max_alloc_bytes) continue;
         progress("Latency", "Curve", lat_labels[i]);
-        out_lats[i] = bench_latency(LAT_SIZES[i]);
+        out_lats[i] = bench_latency_pinned(LAT_SIZES[i], cache);
         measured++;
         if (out_lats[i] > max_lat) max_lat = out_lats[i];
     }
     sep(0, 80);
-    printf(BOLD WHITE "  Latency Curve  " GRAY "(Pointer Chasing)\n" RESET);
+    /* Bei heterogenem L3 ist der Zusatz keine Kosmetik: ohne ihn waere aus
+     * dem Screenshot nicht ersichtlich, auf welcher der beiden
+     * Cache-Domains die Kurve entstanden ist - und genau das war die
+     * Fehlerquelle, die das Pinning behebt. */
+    if (cache->l3_min < cache->l3) {
+        /* fmt_size() padded auf feste Spaltenbreite - im Fliesstext
+         * ergaebe das doppelte Leerzeichen, daher hier abschneiden. */
+        char big[16]; fmt_size(big, cache->l3);
+        const char *bigp = big; while (*bigp == ' ') bigp++;
+        printf(BOLD WHITE "  Latency Curve  " GRAY
+               "(Pointer Chasing, pinned to %s L3 domain)\n" RESET, bigp);
+    } else {
+        printf(BOLD WHITE "  Latency Curve  " GRAY "(Pointer Chasing)\n" RESET);
+    }
     sep(0, 80);
     for (int i = 0; i < N_LAT; i++) {
         if (out_lats[i] < 0) continue;
@@ -1463,8 +1579,10 @@ int main(int argc, char *argv[]) {
     }
 
     /* Dedizierter DRAM-Fairness-Messpunkt bei L3 x 8 (siehe oben).
-     * Diese Groesse ist i.d.R. KEINE Zweierpotenz, daher die Modulo-
-     * basierten rnd_*_bench_mod()-Varianten statt der Bitmasken-Version. */
+     * Diese Groesse ist i.d.R. KEINE Zweierpotenz - seit v5.2 kein
+     * Sonderfall mehr: die Random-Kernel adressieren einheitlich per
+     * Fastrange und arbeiten mit jeder beliebigen Groesse korrekt, die
+     * frueheren rnd_*_bench_mod()-Varianten sind dadurch entfallen. */
     BWRow dram_row;
     dram_row.valid = 1;
     dram_row.seq_read = dram_row.seq_write = dram_row.seq_copy = -1.0;
@@ -1479,12 +1597,12 @@ int main(int argc, char *argv[]) {
             progress("DRAM Point","Copy",   szlbl); dram_row.seq_copy  = run_copy_mt (seq_copy_bench,       buf_b, buf_a, dram_target, t);
         }
         if (run_rnd) {
-            progress("DRAM Point","RRead",  szlbl); dram_row.rnd_read  = run_read_mt (rnd_read_bench_mod,   buf_a, dram_target, t);
-            progress("DRAM Point","RWrite", szlbl); dram_row.rnd_write = run_write_mt(rnd_write_bench_mod,  buf_a, dram_target, t);
-            progress("DRAM Point","RCopy",  szlbl); dram_row.rnd_copy  = run_copy_mt (rnd_copy_bench_mod,   buf_b, buf_a, dram_target, t);
+            progress("DRAM Point","RRead",  szlbl); dram_row.rnd_read  = run_read_mt (rnd_read_bench,   buf_a, dram_target, t);
+            progress("DRAM Point","RWrite", szlbl); dram_row.rnd_write = run_write_mt(rnd_write_bench,  buf_a, dram_target, t);
+            progress("DRAM Point","RCopy",  szlbl); dram_row.rnd_copy  = run_copy_mt (rnd_copy_bench,   buf_b, buf_a, dram_target, t);
         }
         if (run_lat) {
-            progress("DRAM Point","Latency",szlbl); dram_lat           = bench_latency(dram_target);
+            progress("DRAM Point","Latency",szlbl); dram_lat           = bench_latency_pinned(dram_target, &cache);
         }
     }
 

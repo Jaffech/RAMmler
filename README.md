@@ -1,6 +1,9 @@
-# RAMmler
+<p align="center">
+  <img src="assets/RAMmler_logo.png" alt="RAMmler Logo" width="500">
+</p>
 
-![RAMmler Logo](RAMmler_logo.png)
+
+# RAMmler
 
 RAM bandwidth and latency benchmark for Linux and Windows, in the style of
 AIDA64: sequential and random bandwidth (read/write/copy) across a size

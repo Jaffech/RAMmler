@@ -3,6 +3,48 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+v5.2  -  Measurement bugs fixed: random addressing with non-power-of-two
+         chunks, latency measurement on heterogeneous 3D V-Cache CPUs,
+         reps calibration
+--------------------------------------------------------------------------------
+  - Random addressing uses Fastrange instead of the bitmask (size-1)&~63.
+    The mask is only correct for powers of two; since v4.6 the kernels
+    receive the chunk size/threads, which mostly is not one - only the
+    2^popcount(mask) offsets formed from the set bits were reachable.
+    Coverage before: 9950X3D/32T at 96 MiB 67 %, a 6C/12T CPU at 1 MiB
+    2.3 %, at 2 GiB 0.07 % - their "DRAM" random figures were in fact L2
+    measurements. Now 100 %, highest offset exactly chunk-64. The
+    rnd_*_bench_mod() variants are gone, all kernels share one path
+    including the DRAM point.
+  - Prefetch lookahead unified: PREFETCH_D was defined but unused, the
+    value sat hardcoded and differing per kernel in the code (read two
+    rounds, write and copy one).
+  - Latency measurement is pinned to the largest L3 domain. Previously the
+    scheduler moved the single-threaded thread freely, on heterogeneous
+    3D V-Cache CPUs (9950X3D: CCD0 96 MiB, CCD1 32 MiB) mostly onto the
+    frequency CCD: the curve broke away at the SMALL L3 boundary while
+    header and summary reported the large one, and a CCD switch mid-curve
+    produced non-monotonic results (48 MiB slower than 64 MiB).
+  - detect_cache_sizes() therefore records the core mapping of the largest
+    L3 domain (Linux: CPU number from the sysfs scan, Windows:
+    ProcessorMask) as well as the smallest L3 value. Pinning uses
+    sched_setaffinity() and SetThreadAffinityMask() respectively and
+    covers building the pointer chain; the previous affinity is restored
+    afterwards. Only the latency curve is pinned, bandwidth still runs
+    across all cores.
+  - With a heterogeneous L3 the cache line reports both domains ("L3
+    96 MiB + 32 MiB") and the latency curve heading names the domain
+    measured; homogeneous CPUs are unchanged.
+  - reps is calibrated adaptively instead of estimated from a cold warmup
+    pass that ran 5-20x too slow: the real measurement window was 1-5 us
+    rather than the 20 us targeted (at 1536 B, reps 22 instead of 447),
+    which made the L1 row of all things return figures that were too low.
+    reps now starts at 1 and doubles until the measured window reaches
+    MIN_MEASURE_NS (capped at MAX_REPS) - independent of the platform
+    timer resolution, with the cache warmup handled at the same time.
+    Affects all three sequential kernels.
+
+--------------------------------------------------------------------------------
 v5.1  -  Menu item [8] Advanced Settings: moved command-line flags and the
          performance tip out of the test output into their own view
 --------------------------------------------------------------------------------
