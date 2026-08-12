@@ -3,6 +3,46 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+v5.3  -  Nachbesserungen zu v5.2: Kosten der Random-Adressierung halbiert,
+         Windows-Pinning auf einen Kern, Start-Barrier fuer die Messthreads
+--------------------------------------------------------------------------------
+  - Random-Adressierung braucht nur noch eine Multiplikation pro Zugriff.
+    v5.2 berechnete Load- und Prefetch-Adresse getrennt; bei
+    cache-residenten Groessen sind die Kernel ALU- statt cache-limitiert
+    und beide mulq teilen sich einen Port, wodurch die Random-Bandbreite
+    um Faktor 5-6 einbrach (9950X3D bei 16 KiB: 541 -> 88 GB/s) waehrend
+    die DRAM-Werte unveraendert blieben. Beleg: 12 gegen 16 Threads auf
+    acht Kernen liefern identische Aggregatwerte. Jetzt wird die Adresse
+    der naechsten Runde einmal berechnet, geprefetcht und in der
+    Folgerunde als Load-Adresse wiederverwendet - Prefetch-Abstand
+    unveraendert eine Runde, Lookahead fuer Read/Write/Copy damit
+    zwangslaeufig gleich, PREFETCH_D entfaellt.
+  - Verworfen (dokumentiert, damit es nicht erneut versucht wird):
+    Zweierpotenz-Fenster je Thread zur Rueckkehr zur billigen Bitmaske.
+    Luckenlose Abdeckung erfordert ceil_pow2(chunk) und damit
+    Ueberlappung (25 % bei 32T/96 MiB, 33 % bei krummen Threadzahlen),
+    fuer rnd_write/rnd_copy also MESI-Ping-Pong auf geteilten
+    Cache-Lines - genau das Rauschen, wegen dem die Chunks disjunkt sind.
+  - Latenz-Pinning unter Windows auf einen einzelnen Kern (niedrigstes
+    gesetztes Bit der Maske). v5.2 uebergab die vollstaendige
+    ProcessorMask der groessten L3-Domain, also 16 logische CPUs eines
+    CCD, innerhalb derer der Scheduler weiter verschieben durfte, waehrend
+    Linux auf genau einen Kern pinnte.
+  - Start-Barrier vor der Messung aller Bandbreiten-Threads. Bisher begann
+    jeder Thread zu messen, sobald er erzeugt war; bei 32 Threads vergeht
+    knapp 1 ms bis zum letzten, waehrend ein Thread bei kleinen
+    Testgroessen nur ~220 us misst. Die frueh erzeugten waren fertig,
+    bevor die spaeten starteten - die Summe war keine Aggregat-Bandbreite,
+    sondern eine Summe von Einzelkern-Spitzenwerten. Sichtbar wurde das
+    erst durch den reps-Fix aus v5.2 (SeqWrite bei 1 MiB unter Linux von
+    8397 auf 3434 GB/s, unter Windows kaum).
+  - Eigener Spin-Barrier statt pthread_barrier_t (POSIX-optional, unter
+    MinGW nicht vorauszusetzen; weniger Aufweck-Jitter am Startpunkt),
+    nach 200000 Runden Umschaltung auf sched_yield() bzw.
+    SwitchToThread(). Geprueft mit 32 Threads auf einem Kern; TSan, ASan
+    und UBSan ohne Befund bei Threadzahlen 7 und 12.
+
+--------------------------------------------------------------------------------
 v5.2  -  Messfehler behoben: Random-Adressierung bei krummen Chunk-Groessen,
          Latenzmessung auf heterogenen 3D-V-Cache-CPUs, reps-Kalibrierung
 --------------------------------------------------------------------------------

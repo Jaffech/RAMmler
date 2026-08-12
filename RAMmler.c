@@ -1,5 +1,5 @@
 /*
- * RAMmler v5.2 - RAM Bandwidth & Latency Benchmark
+ * RAMmler v5.3 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy ueber alle Testgroessen
  * Kompilierung Linux:   gcc -O3 -march=native -o RAMmler RAMmler.c -lm
  * Kompilierung Windows: x86_64-w64-mingw32-gcc -O3 -march=native -static \
@@ -653,7 +653,6 @@ static double seq_copy_bench(char *dst, const char *src, size_t size) {
  * ────────────────────────────────────────────────────────────────── */
 
 #define N_STREAMS   32      /* parallele unabhängige Streams      */
-#define PREFETCH_D  2       /* Runden voraus prefetchen           */
 #define INNER       32      /* Iterationen pro Zeitmessung-Check  */
 
 static inline uint64_t xs64(uint64_t s) {
@@ -704,22 +703,46 @@ static inline size_t rnd_nblocks(size_t size) {
     return nb ? nb : 1;
 }
 
-/* Prefetch-Lookahead einheitlich PREFETCH_D Runden voraus. Bis v5.1 war
- * der Wert hartkodiert und je Kernel verschieden (Read zwei Runden, Write
- * und Copy nur eine), PREFETCH_D selbst war definiert aber ungenutzt -
- * Read und Write waren dadurch nicht miteinander vergleichbar. */
-static inline uint64_t xs64_ahead(uint64_t s) {
-    for (int i = 0; i < PREFETCH_D; i++) s = xs64(s);
-    return s;
-}
+/* ─── Eine Multiplikation pro Zugriff ────────────────────────────────
+ *
+ * v5.2 berechnete zwei Fastrange-Adressen pro Zugriff: eine fuer den
+ * Load, eine fuer den Prefetch PREFETCH_D Runden voraus. Bei
+ * cache-residenten Groessen sind diese Kernel ALU- und nicht
+ * cache-limitiert, und beide mulq laufen auf demselben
+ * Multiplikator-Port - die Random-Bandbreite brach dadurch auf realer
+ * Hardware um Faktor 5-6 ein (9950X3D bei 16 KiB: 541 -> 88 GB/s),
+ * waehrend die DRAM-Werte unveraendert blieben. Belegt durch den
+ * Vergleich 12 gegen 16 Threads auf acht Kernen: identische
+ * Aggregatwerte, die Messung ist also kern- und nicht cache-limitiert.
+ *
+ * Loesung: die Adresse der naechsten Runde wird einmal berechnet, sofort
+ * geprefetcht und in der Folgerunde als Load-Adresse wiederverwendet.
+ * Eine Multiplikation pro Zugriff statt zwei, bei unveraendertem
+ * Prefetch-Abstand von einer Runde - also N_STREAMS Zugriffe voraus, was
+ * reichlich Distanz ist. Nebeneffekt: der Lookahead ist jetzt fuer
+ * Read, Write und Copy zwangslaeufig identisch (bis v5.1 war er
+ * hartkodiert verschieden), PREFETCH_D wird nicht mehr gebraucht.
+ *
+ * Verworfene Alternative: Zweierpotenz-Fenster je Thread, um zur billigen
+ * Bitmaske zurueckzukehren. Damit die Fenster den Puffer luckenlos
+ * abdecken, muessten sie ceil_pow2(chunk) gross sein und sich
+ * ueberlappen - bei 32 Threads und 96 MiB zu 25 %, bei krummen
+ * Threadzahlen zu 33 %. Fuer rnd_write/rnd_copy hiesse das, dass ein
+ * Viertel bis ein Drittel aller Schreibzugriffe auf Cache-Lines gehen,
+ * die sich zwei Threads teilen: permanentes MESI-Ping-Pong, also genau
+ * das Coherence-Rauschen, wegen dem die Chunks ueberhaupt disjunkt sind.
+ * ThreadSanitizer meldet das prompt als Data Race. Die disjunkte
+ * Aufteilung bleibt deshalb unangetastet. */
 
 static double rnd_read_bench(const char *buf, size_t size) {
     size_t nblocks = rnd_nblocks(size);
     uint64_t st[N_STREAMS];
     uint64_t acc[N_STREAMS];
+    size_t   nxt[N_STREAMS];
     for (int i = 0; i < N_STREAMS; i++) {
         st[i]  = 0x123456789abcdef0ULL ^ ((uint64_t)i * 0x9e3779b97f4a7c15ULL);
         acc[i] = 0;
+        nxt[i] = rnd_off(st[i], nblocks);
     }
 
     uint64_t iters = 0;
@@ -727,12 +750,14 @@ static double rnd_read_bench(const char *buf, size_t size) {
 
     while (ns_now() < deadline) {
         for (int k = 0; k < INNER; k++) {
-            /* Phase 1: alle Adressen berechnen + prefetchen */
+            /* Phase 1: Adresse der Vorrunde uebernehmen, naechste
+             * berechnen und prefetchen -> eine Multiplikation */
             size_t off[N_STREAMS];
             for (int s = 0; s < N_STREAMS; s++) {
-                st[s] = xs64(st[s]);
-                off[s] = rnd_off(st[s], nblocks);
-                __builtin_prefetch(buf + rnd_off(xs64_ahead(st[s]), nblocks), 0, 0);
+                off[s] = nxt[s];
+                st[s]  = xs64(st[s]);
+                nxt[s] = rnd_off(st[s], nblocks);
+                __builtin_prefetch(buf + nxt[s], 0, 0);
             }
             /* Phase 2: Loads — jeder Stream hat eigenen acc → keine Dep */
             for (int s = 0; s < N_STREAMS; s++)
@@ -750,8 +775,11 @@ static double rnd_read_bench(const char *buf, size_t size) {
 static double rnd_write_bench(char *buf, size_t size) {
     size_t nblocks = rnd_nblocks(size);
     uint64_t st[N_STREAMS];
-    for (int i = 0; i < N_STREAMS; i++)
-        st[i] = 0xfedcba9876543210ULL ^ ((uint64_t)i * 0x9e3779b97f4a7c15ULL);
+    size_t   nxt[N_STREAMS];
+    for (int i = 0; i < N_STREAMS; i++) {
+        st[i]  = 0xfedcba9876543210ULL ^ ((uint64_t)i * 0x9e3779b97f4a7c15ULL);
+        nxt[i] = rnd_off(st[i], nblocks);
+    }
 
     uint64_t iters = 0;
     uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC * 1e9);
@@ -760,9 +788,10 @@ static double rnd_write_bench(char *buf, size_t size) {
         for (int k = 0; k < INNER; k++) {
             size_t off[N_STREAMS];
             for (int s = 0; s < N_STREAMS; s++) {
-                st[s] = xs64(st[s]);
-                off[s] = rnd_off(st[s], nblocks);
-                __builtin_prefetch(buf + rnd_off(xs64_ahead(st[s]), nblocks), 1, 0);
+                off[s] = nxt[s];
+                st[s]  = xs64(st[s]);
+                nxt[s] = rnd_off(st[s], nblocks);
+                __builtin_prefetch(buf + nxt[s], 1, 0);
             }
             for (int s = 0; s < N_STREAMS; s++)
                 *(volatile uint64_t *)(buf + off[s]) = st[s];
@@ -777,9 +806,11 @@ static double rnd_copy_bench(char *dst, const char *src, size_t size) {
     size_t nblocks = rnd_nblocks(size);
     uint64_t st[N_STREAMS];
     uint64_t acc[N_STREAMS];
+    size_t   nxt[N_STREAMS];
     for (int i = 0; i < N_STREAMS; i++) {
         st[i]  = 0x0f1e2d3c4b5a6978ULL ^ ((uint64_t)i * 0x9e3779b97f4a7c15ULL);
         acc[i] = 0;
+        nxt[i] = rnd_off(st[i], nblocks);
     }
 
     uint64_t iters = 0;
@@ -789,9 +820,10 @@ static double rnd_copy_bench(char *dst, const char *src, size_t size) {
         for (int k = 0; k < INNER; k++) {
             size_t off[N_STREAMS];
             for (int s = 0; s < N_STREAMS; s++) {
-                st[s] = xs64(st[s]);
-                off[s] = rnd_off(st[s], nblocks);
-                __builtin_prefetch(src + rnd_off(xs64_ahead(st[s]), nblocks), 0, 0);
+                off[s] = nxt[s];
+                st[s]  = xs64(st[s]);
+                nxt[s] = rnd_off(st[s], nblocks);
+                __builtin_prefetch(src + nxt[s], 0, 0);
             }
             for (int s = 0; s < N_STREAMS; s++) {
                 uint64_t v = *(const volatile uint64_t *)(src + off[s]);
@@ -833,13 +865,69 @@ static double rnd_copy_bench(char *dst, const char *src, size_t size) {
  * (MESI-Ping-Pong) zwischen den Threads, das die Messung sonst
  * verfaelschen wuerde. */
 
+/* ─── Start-Barrier ──────────────────────────────────────────────────
+ *
+ * Bis v5.2 begann jeder Thread zu messen, sobald er erzeugt war.
+ * pthread_create() kostet aber rund 30 us pro Thread; bei 32 Threads
+ * vergeht knapp 1 ms, bis der letzte laeuft - waehrend ein Thread bei
+ * kleinen Testgroessen nur ~220 us misst (Kalibrierung plus neun
+ * Messfenster). Die frueh erzeugten Threads waren also fertig, bevor die
+ * spaeten ueberhaupt starteten: jeder mass praktisch ohne Konkurrenz,
+ * und die Summe der Einzelwerte war keine Aggregat-Bandbreite, sondern
+ * eine Summe von Einzelkern-Spitzenwerten. Die Aussage des
+ * Methoden-Kommentars oben ("jeder Thread misst bereits unter Volllast
+ * der anderen") galt damit fuer die kleinen Groessen schlicht nicht.
+ *
+ * Sichtbar wurde das erst durch den reps-Fix aus v5.2: weil die Threads
+ * seitdem laenger laufen, ueberlappen sie mehr, und die Werte bei
+ * kleinen Groessen fielen unter Linux deutlich (SeqWrite bei 1 MiB von
+ * 8397 auf 3434 GB/s). Unter Windows, wo Thread-Erzeugung teurer ist,
+ * blieb der alte Zustand weitgehend bestehen - was die Plattformen
+ * weiter auseinandertrieb statt sie anzunaehern.
+ *
+ * Eigener Spin-Barrier statt pthread_barrier_t: letzteres ist im
+ * POSIX-Standard optional (_POSIX_BARRIERS) und laesst sich unter
+ * MinGW nicht ohne Weiteres voraussetzen. Ein Spin hat ausserdem am
+ * Startpunkt weniger Aufweck-Jitter als eine Futex-basierte Variante -
+ * genau dort, wo es auf gleichzeitigen Beginn ankommt. Die wartenden
+ * Threads halten ihre Kerne dabei aktiv, was das Hochtakten vor der
+ * Messung mit erledigt. */
+typedef struct { volatile int arrived; int target; } StartBarrier;
+
+static void barrier_wait(StartBarrier *b) {
+    if (!b || b->target <= 1) return;
+    __atomic_add_fetch(&b->arrived, 1, __ATOMIC_SEQ_CST);
+    /* Reiner Spin waere bei -t weit oberhalb der Kernzahl darauf
+     * angewiesen, dass der Scheduler jeden Thread praeemptiv drankommen
+     * laesst. Das tut er zwar (getestet: 32 Threads auf einem Kern
+     * laufen sauber durch), aber nach einem grosszuegigen Spin-Budget
+     * kostet Yield nichts mehr und macht den Fall unabhaengig vom
+     * Scheduler-Verhalten. Im Normalfall - Threadzahl gleich Kernzahl -
+     * sind alle Threads laengst da, bevor das Budget aufgebraucht ist,
+     * die Startausrichtung bleibt also jitterfrei. */
+    unsigned long spins = 0;
+    while (__atomic_load_n(&b->arrived, __ATOMIC_SEQ_CST) < b->target) {
+        __builtin_ia32_pause();
+        if (++spins >= 200000UL) {
+            spins = 0;
+#ifdef _WIN32
+            SwitchToThread();
+#else
+            sched_yield();
+#endif
+        }
+    }
+}
+
 typedef double (*ReadFn)(const char *, size_t);
 typedef double (*WriteFn)(char *, size_t);
 typedef double (*CopyFn)(char *, const char *, size_t);
 
-typedef struct { ReadFn fn; const char *buf; size_t size; double result; } ReadJob;
+typedef struct { ReadFn fn; const char *buf; size_t size; double result;
+                 StartBarrier *bar; } ReadJob;
 static void *read_job_thread(void *arg) {
     ReadJob *j = (ReadJob *)arg;
+    barrier_wait(j->bar);
     j->result = j->fn(j->buf, j->size);
     return NULL;
 }
@@ -849,9 +937,11 @@ static double run_read_mt(ReadFn fn, const char *buf, size_t size, int threads) 
     if (chunk == 0) return fn(buf, size);  /* zu klein zum Aufteilen */
     pthread_t tid[threads];
     ReadJob jobs[threads];
+    StartBarrier bar = { 0, threads };
     for (int i = 0; i < threads; i++) {
         size_t off = (size_t)i * chunk;
         jobs[i].fn = fn; jobs[i].buf = buf + off; jobs[i].result = 0;
+        jobs[i].bar = &bar;
         jobs[i].size = (i == threads - 1) ? (size - off) : chunk;
         pthread_create(&tid[i], NULL, read_job_thread, &jobs[i]);
     }
@@ -860,9 +950,11 @@ static double run_read_mt(ReadFn fn, const char *buf, size_t size, int threads) 
     return total;
 }
 
-typedef struct { WriteFn fn; char *buf; size_t size; double result; } WriteJob;
+typedef struct { WriteFn fn; char *buf; size_t size; double result;
+                 StartBarrier *bar; } WriteJob;
 static void *write_job_thread(void *arg) {
     WriteJob *j = (WriteJob *)arg;
+    barrier_wait(j->bar);
     j->result = j->fn(j->buf, j->size);
     return NULL;
 }
@@ -872,9 +964,11 @@ static double run_write_mt(WriteFn fn, char *buf, size_t size, int threads) {
     if (chunk == 0) return fn(buf, size);
     pthread_t tid[threads];
     WriteJob jobs[threads];
+    StartBarrier bar = { 0, threads };
     for (int i = 0; i < threads; i++) {
         size_t off = (size_t)i * chunk;
         jobs[i].fn = fn; jobs[i].buf = buf + off; jobs[i].result = 0;
+        jobs[i].bar = &bar;
         jobs[i].size = (i == threads - 1) ? (size - off) : chunk;
         pthread_create(&tid[i], NULL, write_job_thread, &jobs[i]);
     }
@@ -883,9 +977,11 @@ static double run_write_mt(WriteFn fn, char *buf, size_t size, int threads) {
     return total;
 }
 
-typedef struct { CopyFn fn; char *dst; const char *src; size_t size; double result; } CopyJob;
+typedef struct { CopyFn fn; char *dst; const char *src; size_t size;
+                 double result; StartBarrier *bar; } CopyJob;
 static void *copy_job_thread(void *arg) {
     CopyJob *j = (CopyJob *)arg;
+    barrier_wait(j->bar);
     j->result = j->fn(j->dst, j->src, j->size);
     return NULL;
 }
@@ -895,9 +991,11 @@ static double run_copy_mt(CopyFn fn, char *dst, const char *src, size_t size, in
     if (chunk == 0) return fn(dst, src, size);
     pthread_t tid[threads];
     CopyJob jobs[threads];
+    StartBarrier bar = { 0, threads };
     for (int i = 0; i < threads; i++) {
         size_t off = (size_t)i * chunk;
         jobs[i].fn = fn; jobs[i].dst = dst + off; jobs[i].src = src + off; jobs[i].result = 0;
+        jobs[i].bar = &bar;
         jobs[i].size = (i == threads - 1) ? (size - off) : chunk;
         pthread_create(&tid[i], NULL, copy_job_thread, &jobs[i]);
     }
@@ -935,8 +1033,15 @@ typedef struct { DWORD_PTR prev; int active; } LatPin;
 static LatPin lat_pin_begin(const CacheInfo *c) {
     LatPin p = { 0, 0 };
     if (!c || c->l3_mask == 0) return p;
-    DWORD_PTR prev = SetThreadAffinityMask(GetCurrentThread(),
-                                           (DWORD_PTR)c->l3_mask);
+    /* Nur EIN Kern, nicht die ganze Domain-Maske: mit der vollen Maske
+     * (16 logische CPUs eines CCD) darf der Scheduler den Thread weiter
+     * innerhalb der Domain verschieben, waehrend Linux ueber
+     * CPU_SET(l3_cpu) auf genau einen Kern pinnt. Beide Plattformen
+     * muessen dasselbe tun, sonst sind die Latenzkurven nicht
+     * vergleichbar. Niedrigstes gesetztes Bit = erster Kern der
+     * groessten L3-Domain. */
+    DWORD_PTR one = (DWORD_PTR)c->l3_mask & (~(DWORD_PTR)c->l3_mask + 1);
+    DWORD_PTR prev = SetThreadAffinityMask(GetCurrentThread(), one);
     if (prev != 0) { p.prev = prev; p.active = 1; }
     return p;
 }
@@ -1032,7 +1137,7 @@ static void fmt_size_precise(char *out, size_t sz) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  RAMmler v5.2" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  RAMmler v5.3" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  16 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }

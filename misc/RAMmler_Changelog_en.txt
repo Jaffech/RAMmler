@@ -3,6 +3,44 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+v5.3  -  Follow-up to v5.2: random addressing cost halved, Windows pinning
+         narrowed to a single core, start barrier for the measuring threads
+--------------------------------------------------------------------------------
+  - Random addressing needs only one multiplication per access. v5.2
+    computed the load and prefetch addresses separately; at cache-resident
+    sizes the kernels are ALU- rather than cache-limited and both mulq
+    share one port, so random bandwidth collapsed by a factor of 5-6
+    (9950X3D at 16 KiB: 541 -> 88 GB/s) while the DRAM figures stayed
+    unchanged. Evidence: 12 against 16 threads on eight cores give
+    identical aggregate figures. The next round's address is now computed
+    once, prefetched, and reused as the load address in the following
+    round - prefetch distance unchanged at one round, lookahead therefore
+    necessarily identical for read/write/copy, PREFETCH_D removed.
+  - Rejected (documented so it is not attempted again): per-thread
+    power-of-two windows to return to the cheap bitmask. Gapless coverage
+    requires ceil_pow2(chunk) and hence overlap (25 % at 32T/96 MiB, 33 %
+    at non-power-of-two thread counts), meaning MESI ping-pong on shared
+    cache lines for rnd_write/rnd_copy - precisely the noise the chunks
+    are partitioned disjointly to avoid.
+  - Latency pinning on Windows narrowed to a single core (lowest set bit
+    of the mask). v5.2 passed the complete ProcessorMask of the largest L3
+    domain, i.e. 16 logical CPUs of one CCD within which the scheduler
+    could still move the thread, whereas Linux pinned to exactly one core.
+  - Start barrier ahead of the measurement in all bandwidth threads.
+    Previously each thread began measuring as soon as it was created; with
+    32 threads almost 1 ms passes before the last one, while at small test
+    sizes a thread only measures for ~220 us. The ones created early were
+    finished before the late ones started - the sum was not an aggregate
+    bandwidth but a sum of single-core peak values. This only became
+    visible through the reps fix in v5.2 (SeqWrite at 1 MiB on Linux from
+    8397 to 3434 GB/s, on Windows barely at all).
+  - Custom spin barrier instead of pthread_barrier_t (optional in POSIX,
+    not to be assumed under MinGW; less wake-up jitter at the starting
+    point), switching to sched_yield() and SwitchToThread() respectively
+    after 200000 rounds. Verified with 32 threads on a single core; TSan,
+    ASan and UBSan report nothing at thread counts 7 and 12.
+
+--------------------------------------------------------------------------------
 v5.2  -  Measurement bugs fixed: random addressing with non-power-of-two
          chunks, latency measurement on heterogeneous 3D V-Cache CPUs,
          reps calibration
