@@ -1,6 +1,8 @@
 # RAMmler
 
-![RAMmler Logo](RAMmler_logo.png)
+<p align="center">
+  <img src="assets/RAMmler_logo.png" alt="RAMmler Logo" width="500">
+</p>
 
 RAM-Bandbreiten- und Latenz-Benchmark für Linux und Windows, im Stil von
 AIDA64: Sequential- und Random-Bandbreite (Read/Write/Copy) über einen
@@ -17,22 +19,37 @@ egal ob z.B. 32 KiB oder 48 KiB L1-Cache, 8 oder 24 Kerne.
 
 ### Linux
 ```bash
-make                  # entspricht: gcc -O3 -march=native -Wall -Wextra -o RAMmler RAMmler.c -lm -lpthread
+make                  # entspricht: gcc -O3 -march=x86-64-v3 -Wall -Wextra -o RAMmler RAMmler.c -lm -lpthread
+make native           # optional: -march=native, siehe Hinweis unten
 ```
 
 ### Windows (Cross-Compile via MinGW)
 ```bash
 make windows          # entspricht: windres assets/RAMmler.rc -O coff -o RAMmler_res.o
-                       #             x86_64-w64-mingw32-gcc -O3 -Wall -Wextra -static \
+                       #             x86_64-w64-mingw32-gcc -O3 -march=x86-64-v3 -Wall -Wextra -static \
                        #               -o RAMmler.exe RAMmler.c RAMmler_res.o -lm -lpthread -ladvapi32
 ```
-`-march=native` wird beim Windows-Build bewusst **nicht** gesetzt: Da hier
-für eine andere Maschine cross-kompiliert wird, würde `-march=native` die
-Fähigkeiten der Build-Maschine einbacken statt die des Ziel-Rechners - bei
-abweichender CPU (z.B. ein Kollege mit anderem Prozessor) droht sonst ein
-Illegal-Instruction-Crash. Wer nativ unter Windows selbst kompiliert (z.B.
-über MSYS2/MinGW-w64 direkt auf der Zielmaschine), kann `-march=native`
-gefahrlos ergänzen.
+Der ISA-Level ist seit v6.0 für **beide** Ziele fest auf `-march=x86-64-v3`
+gesetzt. Das ist keine Kosmetik: die Sequential-Kernel werden vom Compiler
+vektorisiert, der Level bestimmt damit direkt die Zugriffsbreite (SSE2
+128 Bit, AVX2 256 Bit, AVX-512 512 Bit) und die gemessenen
+Cache-Bandbreiten. Bis v5.3 baute Linux mit `-march=native` und Windows
+mangels `-march` mit der x86-64-Baseline - ein Faktor 4 allein durch
+Compilerflags, der jeden Plattformvergleich wertlos machte.
+
+`x86-64-v3` (AVX2/FMA/BMI) läuft ab Haswell und Excavator, also auf
+praktisch jeder Desktop-CPU im Umlauf. Bewusst **nicht** `v4`/AVX-512:
+Intels 12. bis 14. Generation hat AVX-512 deaktiviert, ein Vergleich
+zwischen Zen 5 und Raptor Lake würde damit Befehlsbreite statt Speicher
+messen.
+
+`make native` baut mit `-march=native` für alle, die auf der eigenen
+Maschine das Maximum sehen wollen - die Werte sind dann aber nur mit
+ebenso gebauten Binaries vergleichbar. Der tatsächlich verwendete Level
+steht deshalb im System-Block der Ausgabe (`Build x86-64-v3 (AVX2)`).
+Für den Cross-Compile gilt weiterhin: `-march=native` würde die
+Fähigkeiten der Build-Maschine einbacken statt die des Zielrechners und
+bei abweichender CPU einen Illegal-Instruction-Crash riskieren.
 
 Die `.exe` bekommt dabei automatisch das RAMmler-Logo als Programm-Icon
 (Taskleiste, Explorer, Alt-Tab) - dafür sorgen zwei zusätzliche Dateien im
@@ -145,7 +162,10 @@ hier nicht abgebildete Metrik).
 
 ## Was gemessen wird
 
-- **Sequentielle Bandbreite** (`memcpy`/`memset`-artige Zugriffsmuster):
+- **Sequentielle Bandbreite** (eigene Read/Write/Copy-Kernel, seit v6.0
+  nicht mehr `memset`/`memcpy` - diese maßen die libc-Implementierung
+  statt den Speicher und unterschieden sich zwischen glibc und mingw um
+  Faktor 8):
   Read, Write, Copy über 21 Testgrößen von 16 KiB bis 4 GiB (inkl. 48 KiB
   als häufige L1-Obergrenze und 96 MiB als typische große-L3-Größe).
   Ergebnis ist jeweils der Median mehrerer Einzelläufe (9 bei ≤4 MiB,
@@ -159,13 +179,20 @@ hier nicht abgebildete Metrik).
   Schritt für Schritt durchlaufen, über 28 Größen von 16 KiB bis 4 GiB -
   macht sichtbar, wo L1 endet, wo L2/L3 beginnen und wo der Sprung in den
   DRAM-Bereich passiert. Immer single-threaded.
-- **Zusammenfassung**: pro Cache-Ebene (L1/L2/L3/DRAM) wird die *größte*
-  gemessene Testgröße dieser Ebene gezeigt, nicht der Peak-Wert - die
-  kleinste Größe einer Ebene ist am stärksten vom Cache-Spillover der
-  darunterliegenden Ebene verfälscht. Der DRAM-Wert ist ein dedizierter
-  Messpunkt bei der 8-fachen L3-Größe, damit CPUs mit unterschiedlich
-  großem L3 (z.B. 96 MiB vs. 16 MiB) einen fair vergleichbaren
-  DRAM-Messpunkt bekommen statt einfach die größte verfügbare Testgröße.
+- **Zusammenfassung**: wird seit v6.0 **eigenständig gemessen**, nicht mehr
+  aus der Sweep-Tabelle übernommen. Deren Aufteilungsmodell (Gesamtgröße auf
+  alle Threads verteilt) kann für L1 und L2 grundsätzlich nicht stimmen, weil
+  beide Caches privat pro Kern sind - gemessen wird dort Größe/Threads, nicht
+  Größe. Stattdessen je Ebene die passende Strategie:
+  - **L1, L2**: privater Puffer je Thread in Cache-Größe, Aggregat ist die
+    Summe. Das ist das Modell von AIDA64 und Intel MLC, die Werte sind damit
+    erstmals mit deren Zahlen vergleichbar.
+  - **L3**: geteilter Puffer in L3-Größe, auf die Threads aufgeteilt - L3 ist
+    real pro CCD geteilt.
+  - **DRAM**: geteilter Puffer bei der 8-fachen **aggregierten** L3-Größe
+    (Summe aller CCDs), damit CPUs mit unterschiedlich großem L3 einen fair
+    vergleichbaren Messpunkt bekommen.
+
   Farbgebung überall (Bandbreitentabellen, Latenz-Kurve, Zusammenfassung)
   konsistent nach tatsächlicher Cache-Ebene der Testgröße (L1 grün,
   L2 cyan, L3 gelb, DRAM orange). Der System-Info-Block wird zusätzlich
@@ -194,6 +221,7 @@ RAMmler v5.1  -  RAM Bandwidth & Latency Benchmark
   +- Kernel      Linux 6.9.1-arch1-1
   +- Cache       L1  48 KiB  |  L2   1 MiB  |  L3  96 MiB
   +- Threads     16 (auto-detected)
+  +- Build       x86-64-v3 (AVX2)
   `- Max Alloc   4096 MiB
 
   Actual Testsettings
@@ -225,7 +253,7 @@ RAMmler v5.1  -  RAM Bandwidth & Latency Benchmark
   System
   ... (identisch zum obigen Block, direkt vor der Zusammenfassung)
 
-  Summary  (L1-L3: largest tested size per level, DRAM: 8x L3 size)
+  Summary  (L1/L2: per-thread private buffer, L3/DRAM: shared)
   L1    48 KiB    ...
   L2     1 MiB    ...
   L3    96 MiB    ...
@@ -236,5 +264,21 @@ RAMmler v5.1  -  RAM Bandwidth & Latency Benchmark
 
 - Random-Bandbreitenwerte in virtualisierten Umgebungen (VMs ohne echten
   DRAM-Controller-Durchgriff) sind nicht repräsentativ für reale Hardware.
-- Der Windows-Build wurde per Cross-Compile + Wine-Spotcheck verifiziert,
-  bisher nicht auf realer Windows-Hardware gegengeprüft.
+- Der Windows-Build wird per Cross-Compile erstellt und per Wine-Spotcheck
+  verifiziert; die Gegenprüfung auf realer Windows-Hardware erfolgt durch
+  Testläufe.
+- **Latenzwerte großer Puffer liegen unter Windows systematisch höher als
+  unter Linux** - das ist kein Messfehler, sondern die Seitengröße. Linux
+  nutzt Transparent Huge Pages (2 MiB), Windows läuft ohne das Privileg
+  `SeLockMemoryPrivilege` mit 4-KiB-Seiten. Der L2-TLB moderner CPUs fasst
+  typischerweise 4096 Einträge, deckt mit 4-KiB-Seiten also nur 16 MiB ab -
+  darüber kostet jeder Zugriff zusätzlich einen Page-Walk. Auf einem
+  9950X3D gemessen: bei 96 MiB 27,2 ns unter Windows gegen 14,9 ns unter
+  Linux, bei DRAM 80,9 gegen 62,6 ns. Latenzkurven sind deshalb nur
+  innerhalb desselben Betriebssystems direkt vergleichbar.
+- Die Random-Bandbreite ist bei cache-residenten Größen **ALU- und nicht
+  cache-limitiert**: gemessen wird dort im Wesentlichen die
+  Adressberechnung, nicht der Cache. Erkennbar daran, dass Linux und
+  Windows dort praktisch identische Werte liefern und dass unterschiedliche
+  Threadzahlen auf gleich vielen Kernen dasselbe Aggregat ergeben. Die
+  DRAM-Werte sind davon nicht betroffen.

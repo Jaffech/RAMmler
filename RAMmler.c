@@ -1,8 +1,8 @@
 /*
- * RAMmler v5.3 - RAM Bandwidth & Latency Benchmark
+ * RAMmler v6.0 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy ueber alle Testgroessen
- * Kompilierung Linux:   gcc -O3 -march=native -o RAMmler RAMmler.c -lm
- * Kompilierung Windows: x86_64-w64-mingw32-gcc -O3 -march=native -static \
+ * Kompilierung Linux:   gcc -O3 -march=x86-64-v3 -o RAMmler RAMmler.c -lm -lpthread
+ * Kompilierung Windows: x86_64-w64-mingw32-gcc -O3 -march=x86-64-v3 -static \
  *                         -o RAMmler.exe RAMmler.c -lm -ladvapi32
  */
 
@@ -106,6 +106,7 @@ typedef struct {
 typedef struct {
     size_t l1, l2, l3;
     size_t l3_min;
+    size_t l3_total;   /* Summe ALLER L3-Domains (Mehr-CCD-CPUs) */
 #ifdef _WIN32
     ULONG_PTR l3_mask;   /* ProcessorMask der groessten L3-Domain, 0 = unbekannt */
 #else
@@ -130,7 +131,7 @@ typedef struct {
 static CacheInfo detect_cache_sizes(void) {
     CacheInfo c;
     c.l1 = 48*KB; c.l2 = 1*MB; c.l3 = 32*MB; /* Fallback, falls API nichts liefert */
-    c.l3_min = 0; c.l3_mask = 0;
+    c.l3_min = 0; c.l3_mask = 0; c.l3_total = 0;
 
     DWORD len = 0;
     GetLogicalProcessorInformation(NULL, &len);
@@ -159,6 +160,11 @@ static CacheInfo detect_cache_sizes(void) {
                             c.l3_mask = buf[i].ProcessorMask;
                         }
                         if (!have_l3 || cache->Size < c.l3_min) c.l3_min = cache->Size;
+                        /* GetLogicalProcessorInformation liefert je
+                         * Cache-Instanz genau einen Eintrag, die Summe
+                         * ueber alle L3-Treffer ist also direkt die
+                         * aggregierte L3-Menge. */
+                        c.l3_total += cache->Size;
                         have_l3 = 1;
                     }
                 }
@@ -169,6 +175,7 @@ static CacheInfo detect_cache_sizes(void) {
     if (c.l2 <= c.l1) c.l2 = c.l1 * 8;
     if (c.l3 <= c.l2) c.l3 = c.l2 * 16;
     if (c.l3_min == 0 || c.l3_min > c.l3) c.l3_min = c.l3;
+    if (c.l3_total < c.l3) c.l3_total = c.l3;
     return c;
 }
 #else
@@ -212,13 +219,25 @@ static long read_sysfs_cache_bytes(const char *path) {
  * CPU-Nummer, bei der der groesste Wert gefunden wurde - fuer L3 ist das
  * ein Kern der grossen Cache-Domain (V-Cache-CCD), auf den die
  * Latenzmessung gepinnt werden kann. */
+/* out_total summiert die Groessen ALLER unterschiedlichen Cache-Domains
+ * dieser Ebene. sysfs zeigt dieselbe Domain unter jeder beteiligten CPU
+ * erneut, deshalb wird ueber shared_cpu_list dedupliziert - ohne das
+ * waere die Summe um den Faktor "CPUs je Domain" zu gross. Gebraucht
+ * wird der Wert fuer den DRAM-Punkt: auf Mehr-CCD-CPUs muss der Puffer
+ * die AGGREGIERTE L3-Menge deutlich uebersteigen, nicht nur die groesste
+ * einzelne Domain. */
+#define MAX_CACHE_DOMAINS 64
 static long max_cache_bytes_for_level(int level, int want_data_only,
-                                      long *out_min, int *out_best_cpu) {
-    long best = -1, worst = -1;
+                                      long *out_min, int *out_best_cpu,
+                                      long *out_total) {
+    long best = -1, worst = -1, total = 0;
     int  best_cpu = -1;
+    char seen[MAX_CACHE_DOMAINS][256];
+    int  n_seen = 0;
     DIR *cpudir = opendir("/sys/devices/system/cpu");
     if (out_min)      *out_min = -1;
     if (out_best_cpu) *out_best_cpu = -1;
+    if (out_total)    *out_total = -1;
     if (!cpudir) return -1;
 
     struct dirent *cpuent;
@@ -265,22 +284,46 @@ static long max_cache_bytes_for_level(int level, int want_data_only,
             if (sz <= 0) continue;
             if (sz > best)  { best = sz; best_cpu = (int)cpunum; }
             if (worst < 0 || sz < worst) worst = sz;
+
+            /* Deduplizierung ueber shared_cpu_list: alle CPUs einer
+             * Domain liefern denselben String, jede Domain zaehlt damit
+             * genau einmal in die Summe. */
+            char shared_path[600];
+            snprintf(shared_path, sizeof(shared_path), "%s/%s/shared_cpu_list",
+                     cachedir_path, idxent->d_name);
+            FILE *sf = fopen(shared_path, "r");
+            if (!sf) { total += sz; continue; }   /* ohne Liste: nicht dedupbar */
+            char list[256] = {0};
+            char *lr = fgets(list, sizeof(list), sf);
+            fclose(sf);
+            if (!lr) { total += sz; continue; }
+            int dup = 0;
+            for (int k = 0; k < n_seen; k++)
+                if (strcmp(seen[k], list) == 0) { dup = 1; break; }
+            if (!dup) {
+                if (n_seen < MAX_CACHE_DOMAINS) {
+                    snprintf(seen[n_seen], sizeof(seen[0]), "%s", list);
+                    n_seen++;
+                }
+                total += sz;
+            }
         }
         closedir(cachedir);
     }
     closedir(cpudir);
     if (out_min)      *out_min      = worst;
     if (out_best_cpu) *out_best_cpu = best_cpu;
+    if (out_total)    *out_total     = (total > 0) ? total : -1;
     return best;
 }
 
 static CacheInfo detect_cache_sizes(void) {
     CacheInfo c;
-    long v3_min = -1;
+    long v3_min = -1, v3_total = -1;
     int  l3_cpu = -1;
-    long v1 = max_cache_bytes_for_level(1, 1, NULL, NULL);
-    long v2 = max_cache_bytes_for_level(2, 0, NULL, NULL);
-    long v3 = max_cache_bytes_for_level(3, 0, &v3_min, &l3_cpu);
+    long v1 = max_cache_bytes_for_level(1, 1, NULL, NULL, NULL);
+    long v2 = max_cache_bytes_for_level(2, 0, NULL, NULL, NULL);
+    long v3 = max_cache_bytes_for_level(3, 0, &v3_min, &l3_cpu, &v3_total);
     if (v1 <= 0) v1 = sysconf(_SC_LEVEL1_DCACHE_SIZE);
     if (v2 <= 0) v2 = sysconf(_SC_LEVEL2_CACHE_SIZE);
     if (v3 <= 0) v3 = sysconf(_SC_LEVEL3_CACHE_SIZE);
@@ -292,6 +335,7 @@ static CacheInfo detect_cache_sizes(void) {
     if (c.l2 <= c.l1) c.l2 = c.l1 * 8;
     if (c.l3 <= c.l2) c.l3 = c.l2 * 16;
     c.l3_min = (v3_min > 0 && (size_t)v3_min <= c.l3) ? (size_t)v3_min : c.l3;
+    c.l3_total = (v3_total > 0 && (size_t)v3_total >= c.l3) ? (size_t)v3_total : c.l3;
     return c;
 }
 #endif
@@ -499,8 +543,81 @@ static int cmp_double(const void *a, const void *b) {
  * Kalibrierung waermt den Cache gleich mit auf. Kosten: rund die
  * doppelte Dauer eines Messfensters pro Aufruf, also ~40 us.
  */
+#define MAX_THREADS     256      /* Obergrenze fuer -t und Menuepunkt [7] */
 #define MIN_MEASURE_NS  20000.0
 #define MAX_REPS        100000   /* Sicherheitsnetz gegen Endlosschleifen */
+
+/* ─── Eigene Kernel statt memset()/memcpy() ──────────────────────────
+ *
+ * Bis v5.3 war seq_write_bench() ein memset() und seq_copy_bench() ein
+ * memcpy(); nur Read hatte eine eigene Schleife. Gemessen wurde damit
+ * die libc-Implementierung, nicht der Speicher - mit drei Folgen:
+ *
+ * 1. Plattform-Vergleich unmoeglich. Auf identischer Hardware (9950X3D)
+ *    lieferte die 48-KiB-Zeile unter Linux 458 GB/s Write, unter Windows
+ *    3956 - Faktor 8,6, allein durch glibc gegen mingw. Bei 32-KiB-Chunks
+ *    herrschte dagegen Parität. Ursache sind die Dispatch- und
+ *    ERMS-Startkosten von glibc-memset, die bei kleinen Puffern
+ *    dominieren (gemessen bei 512 B: memset 35 GB/s, einfache
+ *    Store-Schleife 167 GB/s).
+ * 2. Write lag durchgaengig ueber Read, was physikalisch unmoeglich ist -
+ *    memset schreibt eine Konstante mit Fast-String-Stores ohne
+ *    Read-for-Ownership, waehrend die Read-Schleife skalar blieb.
+ * 3. memset/memcpy schalten oberhalb einer Groessenschwelle auf
+ *    Non-Temporal Stores um. Die Kurve wechselte damit mitten in der
+ *    Tabelle die Semantik: unterhalb durch den Cache, oberhalb daran
+ *    vorbei.
+ *
+ * Alle drei Kernel arbeiten jetzt einheitlich mit temporalen Stores auf
+ * 64-Bit-Elementen und werden unter -march=x86-64-v3 zu 256-Bit-
+ * ymm-Zugriffen vektorisiert (verifiziert am erzeugten Code). Temporal
+ * statt non-temporal ist bewusst gewaehlt: NT-Stores umgehen den Cache,
+ * was bei cache-residenten Groessen genau das Gegenteil dessen misst,
+ * was die Zeile behauptet. Der Preis ist, dass DRAM-Write wegen
+ * Read-for-Ownership nun unter DRAM-Read liegt - das ist die korrekte
+ * Physik und behebt Punkt 2. */
+
+/* -ftree-loop-distribute-patterns (aktiv ab -O3) darf Store- und
+ * Kopierschleifen in memset()/memcpy() zurueckverwandeln - genau das,
+ * was hier vermieden werden soll. Das Attribut schaltet die
+ * Transformation gezielt fuer diese Funktionen ab, damit der Kernel
+ * unabhaengig von den Aufrufflags erhalten bleibt. */
+#define NO_LOOP_PATTERNS \
+    __attribute__((optimize("no-tree-loop-distribute-patterns")))
+
+#define SEQ_PATTERN 0xA5A5A5A5A5A5A5A5ULL
+
+/* Vier Akkumulatoren ueber je ein Viertel des Puffers statt acht
+ * interleaved ueber denselben Bereich: die interleavte Variante zwang
+ * den Vektorisierer zu vpunpck-Shuffles und fiel auf 128 Bit zurueck,
+ * die Viertel-Variante erzeugt vier unabhaengige 256-Bit-Reduktionen
+ * ohne Shuffle. Gemessen im L1: 218 gegen 130 GB/s. Die vier
+ * Akkumulatoren halten weiterhin mehrere Loads gleichzeitig in Flight,
+ * sodass die Schleife nicht ILP-limitiert misst. */
+static uint64_t seq_read_pass(const uint64_t *p, size_t n) {
+    size_t q = n / 4;
+    uint64_t a0 = 0, a1 = 0, a2 = 0, a3 = 0;
+    for (size_t i = 0; i < q; i++) {
+        a0 ^= p[i];
+        a1 ^= p[q + i];
+        a2 ^= p[2*q + i];
+        a3 ^= p[3*q + i];
+    }
+    uint64_t a = a0 ^ a1 ^ a2 ^ a3;
+    for (size_t i = 4*q; i < n; i++) a ^= p[i];
+    return a;
+}
+
+NO_LOOP_PATTERNS
+static void seq_write_pass(uint64_t *p, size_t n) {
+    for (size_t i = 0; i < n; i++) p[i] = SEQ_PATTERN;
+}
+
+NO_LOOP_PATTERNS
+static void seq_copy_pass(uint64_t *__restrict d,
+                          const uint64_t *__restrict s, size_t n) {
+    for (size_t i = 0; i < n; i++) d[i] = s[i];
+}
 
 static double seq_read_bench(const char *buf, size_t size) {
     int runs = seq_runs_for(size);
@@ -510,27 +627,17 @@ static double seq_read_bench(const char *buf, size_t size) {
     size_t n = size / 8;
 
     /* Kalibrierungsschleife: verdoppelt reps solange, bis das gemessene
-     * Fenster MIN_MEASURE_NS erreicht - sie dient GLEICHZEITIG als Warmup.
-     * Acht UNABHAENGIGE Akkumulatoren statt einer seriellen XOR-Kette
-     * (acc ^= a^b^...) - eine einzelne Kette laesst jede Iteration von der
-     * vorherigen abhaengen und deckelt so den erreichbaren Durchsatz der
-     * Schleife selbst (ILP-limitiert), unabhaengig vom Cache-Level. Das
-     * verschleiert echte L1/L2/L3-Bandbreitenunterschiede - mit acht
-     * unabhaengigen Ketten kann die Out-of-Order-Engine deutlich mehr
-     * Loads gleichzeitig in Flight halten (gleiches Prinzip wie die
-     * N_STREAMS-Technik bei den Random-Benchmarks). */
+     * Fenster MIN_MEASURE_NS erreicht - sie dient GLEICHZEITIG als
+     * Warmup. Die Compiler-Barriere nach jedem Pass verhindert, dass der
+     * Optimierer die Wiederholungen per Redundant-Load-Elimination
+     * zusammenlegt (buf wird im Sichtbereich der Funktion nicht
+     * beschrieben); Vektorisierung INNERHALB eines Passes bleibt davon
+     * unberuehrt. */
     int reps = 1;
     for (;;) {
         uint64_t c0 = ns_now();
         for (int k = 0; k < reps; k++) {
-            uint64_t a0=0,a1=0,a2=0,a3=0,a4=0,a5=0,a6=0,a7=0;
-            size_t i = 0;
-            for (; i + 8 <= n; i += 8) {
-                a0^=p[i]; a1^=p[i+1]; a2^=p[i+2]; a3^=p[i+3];
-                a4^=p[i+4]; a5^=p[i+5]; a6^=p[i+6]; a7^=p[i+7];
-            }
-            for (; i < n; i++) a0 ^= p[i];
-            sink ^= a0^a1^a2^a3^a4^a5^a6^a7;
+            sink ^= seq_read_pass(p, n);
             __asm__ __volatile__("" ::: "memory");
         }
         uint64_t c1 = ns_now();
@@ -540,30 +647,12 @@ static double seq_read_bench(const char *buf, size_t size) {
     }
 
     for (int r = 0; r < runs; r++) {
-        uint64_t a0=0,a1=0,a2=0,a3=0,a4=0,a5=0,a6=0,a7=0;
         uint64_t t0 = ns_now();
         for (int k = 0; k < reps; k++) {
-            size_t i = 0;
-            for (; i + 8 <= n; i += 8) {
-                a0^=p[i]; a1^=p[i+1]; a2^=p[i+2]; a3^=p[i+3];
-                a4^=p[i+4]; a5^=p[i+5]; a6^=p[i+6]; a7^=p[i+7];
-            }
-            for (; i < n; i++) a0 ^= p[i];
-            /* Compiler-Barriere: ohne diese koennte der Optimierer bei
-             * -O3 erkennen, dass p[i] sich zwischen den reps-
-             * Wiederholungen nicht aendert (kein Schreibzugriff auf buf
-             * im Sichtbereich der Funktion), und die wiederholten Reads
-             * per Redundant-Load-Elimination wegoptimieren - dann wuerde
-             * nur noch EIN echter Pass real gemessen, der Rest waere
-             * reine Register-Arithmetik. "memory"-Clobber zwingt den
-             * Compiler, nach jedem Pass so zu tun als koennte sich der
-             * Speicher geaendert haben, und verhindert das Zusammenlegen
-             * ueber reps hinweg - Vektorisierung INNERHALB eines
-             * einzelnen Passes bleibt davon unberuehrt. */
+            sink ^= seq_read_pass(p, n);
             __asm__ __volatile__("" ::: "memory");
         }
         uint64_t t1 = ns_now();
-        sink ^= a0^a1^a2^a3^a4^a5^a6^a7;
         samples[r] = (double)size * reps / ((t1-t0)/1e9) / 1e9;
     }
     (void)sink;
@@ -574,11 +663,16 @@ static double seq_read_bench(const char *buf, size_t size) {
 static double seq_write_bench(char *buf, size_t size) {
     int runs = seq_runs_for(size);
     double *samples = (double *)alloca(runs * sizeof(double));
+    uint64_t *p = (uint64_t *)buf;
+    size_t n = size / 8;
 
     int reps = 1;
     for (;;) {
         uint64_t c0 = ns_now();
-        for (int k = 0; k < reps; k++) memset(buf, 0xAB, size);
+        for (int k = 0; k < reps; k++) {
+            seq_write_pass(p, n);
+            __asm__ __volatile__("" ::: "memory");
+        }
         uint64_t c1 = ns_now();
         if ((double)(c1 - c0) >= MIN_MEASURE_NS) break;
         if (reps >= MAX_REPS) break;
@@ -587,7 +681,10 @@ static double seq_write_bench(char *buf, size_t size) {
 
     for (int r = 0; r < runs; r++) {
         uint64_t t0 = ns_now();
-        for (int k = 0; k < reps; k++) memset(buf, 0xAB, size);
+        for (int k = 0; k < reps; k++) {
+            seq_write_pass(p, n);
+            __asm__ __volatile__("" ::: "memory");
+        }
         uint64_t t1 = ns_now();
         samples[r] = (double)size * reps / ((t1-t0)/1e9) / 1e9;
     }
@@ -598,11 +695,17 @@ static double seq_write_bench(char *buf, size_t size) {
 static double seq_copy_bench(char *dst, const char *src, size_t size) {
     int runs = seq_runs_for(size);
     double *samples = (double *)alloca(runs * sizeof(double));
+    uint64_t *d = (uint64_t *)dst;
+    const uint64_t *s = (const uint64_t *)src;
+    size_t n = size / 8;
 
     int reps = 1;
     for (;;) {
         uint64_t c0 = ns_now();
-        for (int k = 0; k < reps; k++) memcpy(dst, src, size);
+        for (int k = 0; k < reps; k++) {
+            seq_copy_pass(d, s, n);
+            __asm__ __volatile__("" ::: "memory");
+        }
         uint64_t c1 = ns_now();
         if ((double)(c1 - c0) >= MIN_MEASURE_NS) break;
         if (reps >= MAX_REPS) break;
@@ -611,7 +714,10 @@ static double seq_copy_bench(char *dst, const char *src, size_t size) {
 
     for (int r = 0; r < runs; r++) {
         uint64_t t0 = ns_now();
-        for (int k = 0; k < reps; k++) memcpy(dst, src, size);
+        for (int k = 0; k < reps; k++) {
+            seq_copy_pass(d, s, n);
+            __asm__ __volatile__("" ::: "memory");
+        }
         uint64_t t1 = ns_now();
         samples[r] = (double)size * reps / ((t1-t0)/1e9) / 1e9;
     }
@@ -635,7 +741,6 @@ static double seq_copy_bench(char *dst, const char *src, size_t size) {
  * __builtin_prefetch mit Lookahead um die Latenz weiter zu verstecken.
  * ────────────────────────────────────────────────────────────────── */
 
-#include <immintrin.h>
 
 /* ─── Random Benchmarks ──────────────────────────────────────────────
  *
@@ -1004,6 +1109,83 @@ static double run_copy_mt(CopyFn fn, char *dst, const char *src, size_t size, in
     return total;
 }
 
+
+/* ─── Private Puffer je Thread (Zusammenfassung L1/L2) ───────────────
+ *
+ * Das Split-Modell der Sweep-Tabelle (Gesamtgroesse S auf T Threads,
+ * jeder S/T) kann fuer L1 und L2 grundsaetzlich nicht funktionieren:
+ * beide Caches sind PRIVAT pro Kern. Welche Ebene tatsaechlich gemessen
+ * wird, bestimmt dort S/T und nicht S - auf einem 9950X3D mit 32 Threads
+ * liefert die 48-KiB-Zeile 1,5 KiB je Kern (misst Schleifen-Overhead)
+ * und die 1-MiB-Zeile 32 KiB je Kern (misst L1, heisst aber L2).
+ *
+ * Fuer die Zusammenfassung bekommt deshalb jeder Thread einen EIGENEN
+ * Puffer in Groesse der jeweiligen Cache-Ebene, das Aggregat ist die
+ * Summe - dasselbe Modell, das AIDA64 und Intel MLC fuer ihre
+ * L1/L2-Werte verwenden, und damit erstmals mit deren Zahlen
+ * vergleichbar. L3 und DRAM bleiben beim geteilten Split-Modell, weil
+ * L3 tatsaechlich pro CCD geteilt ist und DRAM ohnehin.
+ *
+ * Die Puffer sind Ausschnitte der ohnehin vorhandenen Hauptpuffer
+ * (Thread i erhaelt buf + i*size), es wird nichts zusaetzlich
+ * alloziert. Der Aufrufer muss sicherstellen, dass threads*size in den
+ * Puffer passt - dafuer gibt es private_threads_for(). */
+static int private_threads_for(size_t size, size_t bufbytes, int threads) {
+    if (size == 0) return 0;
+    size_t fits = bufbytes / size;
+    if (fits == 0) return 0;
+    return (fits < (size_t)threads) ? (int)fits : threads;
+}
+
+static double run_read_private(ReadFn fn, const char *buf, size_t size,
+                               int threads) {
+    if (threads <= 1) return fn(buf, size);
+    pthread_t tid[threads];
+    ReadJob jobs[threads];
+    StartBarrier bar = { 0, threads };
+    for (int i = 0; i < threads; i++) {
+        jobs[i].fn = fn; jobs[i].buf = buf + (size_t)i * size;
+        jobs[i].size = size; jobs[i].result = 0; jobs[i].bar = &bar;
+        pthread_create(&tid[i], NULL, read_job_thread, &jobs[i]);
+    }
+    double total = 0;
+    for (int i = 0; i < threads; i++) { pthread_join(tid[i], NULL); total += jobs[i].result; }
+    return total;
+}
+
+static double run_write_private(WriteFn fn, char *buf, size_t size,
+                                int threads) {
+    if (threads <= 1) return fn(buf, size);
+    pthread_t tid[threads];
+    WriteJob jobs[threads];
+    StartBarrier bar = { 0, threads };
+    for (int i = 0; i < threads; i++) {
+        jobs[i].fn = fn; jobs[i].buf = buf + (size_t)i * size;
+        jobs[i].size = size; jobs[i].result = 0; jobs[i].bar = &bar;
+        pthread_create(&tid[i], NULL, write_job_thread, &jobs[i]);
+    }
+    double total = 0;
+    for (int i = 0; i < threads; i++) { pthread_join(tid[i], NULL); total += jobs[i].result; }
+    return total;
+}
+
+static double run_copy_private(CopyFn fn, char *dst, const char *src,
+                               size_t size, int threads) {
+    if (threads <= 1) return fn(dst, src, size);
+    pthread_t tid[threads];
+    CopyJob jobs[threads];
+    StartBarrier bar = { 0, threads };
+    for (int i = 0; i < threads; i++) {
+        jobs[i].fn = fn; jobs[i].dst = dst + (size_t)i * size;
+        jobs[i].src = src + (size_t)i * size;
+        jobs[i].size = size; jobs[i].result = 0; jobs[i].bar = &bar;
+        pthread_create(&tid[i], NULL, copy_job_thread, &jobs[i]);
+    }
+    double total = 0;
+    for (int i = 0; i < threads; i++) { pthread_join(tid[i], NULL); total += jobs[i].result; }
+    return total;
+}
+
 /* ─── Latenz (Pointer Chasing) ─────────────────────────────────────
  *
  * Pinning auf die groesste L3-Domain: bei heterogenen 3D-V-Cache-CPUs
@@ -1137,7 +1319,7 @@ static void fmt_size_precise(char *out, size_t sz) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  RAMmler v5.3" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  RAMmler v6.0" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  16 KiB --> 4 GiB\n" RESET);
     sep(1, 80);
 }
@@ -1227,6 +1409,33 @@ static void get_os_info(OSInfo *o) {
 }
 #endif
 
+/* Der ISA-Level bestimmt die Store-/Load-Breite der Sequential-Kernel
+ * und damit die Cache-Bandbreiten direkt: SSE2 128 Bit, AVX2 256 Bit,
+ * AVX-512 512 Bit. Bis v5.3 baute Linux mit -march=native (auf Zen5 also
+ * AVX-512), Windows mangels -march mit der x86-64-Baseline (SSE2) - ein
+ * Faktor 4 allein durch Compilerflags, der jeden Plattformvergleich
+ * wertlos machte. Seit v6.0 setzt das Makefile fuer beide Ziele
+ * -march=x86-64-v3 (AVX2, verfuegbar ab Haswell und Excavator, also auf
+ * praktisch jeder Desktop-CPU im Umlauf). Bewusst nicht v4/AVX-512:
+ * Intels 12. bis 14. Generation hat es deaktiviert, ein Vergleich
+ * zwischen Zen5 und Raptor Lake wuerde damit Befehlsbreite statt
+ * Speicher messen.
+ *
+ * Der Level wird trotzdem angezeigt, weil ein selbst gebautes Binary
+ * (z.B. "make native") davon abweichen kann - ohne die Angabe waeren
+ * fremde Screenshots nicht interpretierbar. */
+static const char *build_isa_level(void) {
+#if defined(__AVX512F__)
+    return "x86-64-v4 (AVX-512)";
+#elif defined(__AVX2__)
+    return "x86-64-v3 (AVX2)";
+#elif defined(__SSE4_2__)
+    return "x86-64-v2 (SSE4.2)";
+#else
+    return "x86-64 baseline (SSE2)";
+#endif
+}
+
 static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads,
                            int threads_manual) {
     OSInfo u; get_os_info(&u);
@@ -1257,6 +1466,7 @@ static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads,
     }
     printf(GRAY "  +- " RESET "Threads     " CYAN "%d%s\n" RESET,
            threads, threads_manual ? " (manual)" : " (auto-detected)");
+    printf(GRAY "  +- " RESET "Build       " CYAN "%s\n" RESET, build_isa_level());
     printf(GRAY "  `- " RESET "Max Alloc   " CYAN "%zu MiB\n\n" RESET, max_mb);
 }
 
@@ -1293,6 +1503,8 @@ static void print_menu(TestSet set) {
     printf("\n");
     printf(BOLD WHITE "  Tools\n" RESET);
     sep(0, 80);
+    printf(GRAY "  [7] " RESET "%-20s" GRAY " %s\n" RESET,
+           "Thread Count", "Change worker thread count for this run");
     printf(GRAY "  [8] " RESET "%-20s" GRAY " %s\n\n" RESET,
            "Advanced Settings", "Command-line flags & performance tips");
     printf(BOLD WHITE "  Control\n" RESET);
@@ -1474,13 +1686,41 @@ static void win_pause_exit(void) {
  * geschlossenem/umgeleitetem stdin (z.B. `./RAMmler < /dev/null`, Pipes,
  * CI-Laeufe ohne TTY) dauerhaft 0 Bytes liefern - die Schleife wuerde
  * endlos drehen und eine CPU voll auslasten, statt sauber zu beenden. */
-static int menu_loop(size_t max_mb, const CacheInfo *cache, int threads,
-                      int threads_manual, TestSet *set) {
+/* Menuepunkt [7] - die Threadzahl war bisher nur ueber -t erreichbar.
+ * Seit v6.0 bestimmt sie mit, welche Cache-Ebene die Sweep-Tabelle je
+ * Zeile trifft (Chunk = Groesse/Threads) und wie breit die
+ * L1/L2-Zusammenfassung aggregiert - damit wird sie zur zentralen
+ * Stellschraube und gehoert erreichbar, ohne die Kommandozeile zu
+ * kennen. Rueckgabe: neue Threadzahl, oder die alte bei ungueltiger
+ * bzw. leerer Eingabe. */
+static int prompt_thread_count(int current, int hw_threads) {
+    char line[64];
+    printf("\n");
+    sep(0, 80);
+    printf(BOLD WHITE "  Thread Count\n" RESET);
+    sep(0, 80);
+    printf(GRAY "  Detected: " RESET CYAN "%d" RESET GRAY
+           "   Current: " RESET CYAN "%d\n" RESET, hw_threads, current);
+    printf(GRAY "  Enter 1..%d, or leave empty to keep %d.\n" RESET,
+           MAX_THREADS, current);
+    printf(GRAY "  A value of 1 disables multi-threading (single-core"
+           " comparison).\n\n" RESET);
+    printf(BOLD YELLOW "  Threads: " RESET);
+    fflush(stdout);
+    if (!fgets(line, sizeof(line), stdin)) return current;
+    char *end;
+    long v = strtol(line, &end, 10);
+    if (end == line || v < 1 || v > MAX_THREADS) return current;
+    return (int)v;
+}
+
+static int menu_loop(size_t max_mb, const CacheInfo *cache, int *threads,
+                      int *threads_manual, int hw_threads, TestSet *set) {
     char line[64];
     for (;;) {
         clear_screen();
         print_header();
-        print_sysinfo(max_mb, cache, threads, threads_manual);
+        print_sysinfo(max_mb, cache, *threads, *threads_manual);
         print_testsettings(*set);
         print_menu(*set);
 
@@ -1491,6 +1731,16 @@ static int menu_loop(size_t max_mb, const CacheInfo *cache, int threads,
             case '2': *set = SET_SEQ; break;
             case '3': *set = SET_RND; break;
             case '4': *set = SET_LAT; break;
+            case '7': {
+                int nt = prompt_thread_count(*threads, hw_threads);
+                /* Nur als "manual" markieren, wenn sich der Wert
+                 * tatsaechlich von der Erkennung unterscheidet - sonst
+                 * behauptet der System-Block eine manuelle Wahl, wo der
+                 * Nutzer nur bestaetigt hat. */
+                *threads = nt;
+                *threads_manual = (nt != hw_threads);
+                break;
+            }
             case '8': print_advanced_settings(); break;
             case '0': return 1;
             case '9': return 0;
@@ -1537,14 +1787,22 @@ int main(int argc, char *argv[]) {
             max_mb = (size_t)atoi(argv[i]);
     }
     if (fast) BENCH_SEC = 0.5;
-    srand((unsigned)time(NULL));
+    /* Fester Seed statt time(NULL): die Zeigerkette der Latenzmessung
+     * wird damit bei jedem Lauf identisch permutiert, zwei Laeufe auf
+     * derselben Maschine sind also direkt vergleichbar. Mit Uhrzeit-Seed
+     * unterschieden sich Laeufe um das Rauschen unterschiedlicher
+     * Permutationen, was Regressionsvergleiche unnoetig erschwerte. Fuer
+     * eine Zufallspermutation ist die Reproduzierbarkeit ein Vorteil,
+     * kein Verlust - gebraucht wird nur, DASS die Kette unvorhersehbar
+     * fuer den Prefetcher ist, nicht dass sie jedesmal anders ist. */
+    srand(0x5A5A5A5Au);
 
     /* Kernanzahl: -t/--threads override, sonst automatische Erkennung.
      * Obergrenze 256 als Sicherheitsnetz gegen die VLA-basierten Thread-
      * Arrays in run_*_mt() bei versehentlicher Fehleingabe. */
     int threads = (threads_override > 0) ? threads_override : detect_core_count();
     if (threads < 1)   threads = 1;
-    if (threads > 256) threads = 256;
+    if (threads > MAX_THREADS) threads = MAX_THREADS;
     int threads_manual = (threads_override > 0);
 
     size_t max_size = 0;
@@ -1574,9 +1832,19 @@ int main(int argc, char *argv[]) {
      * eigene Konfiguration sei schlechter als sie ist. 8x liegt immer
      * noch sicher jenseits der L3-Grenze (also echt im DRAM-Bereich),
      * aber naeher an vergleichbaren Referenzwerten. */
-    size_t dram_target = cache.l3 * 8;
+    /* Bezugsgroesse ist die AGGREGIERTE L3-Menge, nicht die groesste
+     * einzelne Domain: auf Mehr-CCD-CPUs verteilt sich ein geteilter
+     * Puffer ueber alle CCDs, es steht also die Summe aller L3-Caches
+     * als Fangnetz zur Verfuegung. Beim 9950X3D (96 + 32 MiB) ergab der
+     * alte Bezug auf 96 MiB einen Puffer von 768 MiB, von dem je CCD nur
+     * 384 MiB gegen 96 bzw. 32 MiB L3 standen - zu wenig Ueberzeichnung.
+     * Sichtbare Folge: der DRAM-SeqRead lag mit 105,3 GB/s ueber dem
+     * theoretischen Maximum von 102,4 GB/s fuer DDR5-6400 Dual-Channel,
+     * war also nachweislich noch teilweise cache-resident. Mit 8 x
+     * 128 MiB = 1 GiB stimmt das Verhaeltnis. */
+    size_t dram_target = cache.l3_total * 8;
     if (dram_target > max_size) dram_target = max_size;
-    int dram_valid = (dram_target > cache.l3);
+    int dram_valid = (dram_target > cache.l3_total);
 
     /* Menue vs. Skriptbetrieb: -y ueberspringt das interaktive Menue und
      * startet direkt mit dem per -s gewaehlten (oder per Default:
@@ -1594,7 +1862,9 @@ int main(int argc, char *argv[]) {
         print_testsettings(set);
         printf("\n");
     } else {
-        if (!menu_loop(max_mb, &cache, threads, threads_manual, &set)) {
+        int hw_threads = detect_core_count();
+        if (hw_threads < 1) hw_threads = 1;
+        if (!menu_loop(max_mb, &cache, &threads, &threads_manual, hw_threads, &set)) {
 #ifdef _WIN32
             win_pause_exit();
 #endif
@@ -1644,8 +1914,11 @@ int main(int argc, char *argv[]) {
         if (LAT_SIZES[i] <= max_size) n_lat_valid++;
 
     int per_size   = (run_seq ? 3 : 0) + (run_rnd ? 3 : 0);
-    int dram_steps = (run_seq ? 3 : 0) + (run_rnd ? 3 : 0) + (run_lat ? 1 : 0);
-    g_total = n_valid * per_size + (run_lat ? n_lat_valid : 0) + (dram_valid ? dram_steps : 0);
+    /* Die Zusammenfassung wird seit v6.0 eigenstaendig gemessen (vier
+     * Ebenen statt nur des DRAM-Punkts), entsprechend zaehlt der
+     * Fortschritt vier Bloecke. */
+    int sum_steps  = (run_seq ? 3 : 0) + (run_rnd ? 3 : 0) + (run_lat ? 1 : 0);
+    g_total = n_valid * per_size + (run_lat ? n_lat_valid : 0) + sum_steps * 4;
     g_done  = 0;
 
     BWRow rows[N_SIZES];
@@ -1683,38 +1956,129 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    /* Dedizierter DRAM-Fairness-Messpunkt bei L3 x 8 (siehe oben).
-     * Diese Groesse ist i.d.R. KEINE Zweierpotenz - seit v5.2 kein
-     * Sonderfall mehr: die Random-Kernel adressieren einheitlich per
-     * Fastrange und arbeiten mit jeder beliebigen Groesse korrekt, die
-     * frueheren rnd_*_bench_mod()-Varianten sind dadurch entfallen. */
-    BWRow dram_row;
-    dram_row.valid = 1;
-    dram_row.seq_read = dram_row.seq_write = dram_row.seq_copy = -1.0;
-    dram_row.rnd_read = dram_row.rnd_write = dram_row.rnd_copy = -1.0;
-    double dram_lat = -1.0;
-    if (dram_valid) {
-        int t = (threads > 1) ? threads : 1;
-        char szlbl[16]; fmt_size_precise(szlbl, dram_target);
-        if (run_seq) {
-            progress("DRAM Point","Read",   szlbl); dram_row.seq_read  = run_read_mt (seq_read_bench,      buf_a, dram_target, t);
-            progress("DRAM Point","Write",  szlbl); dram_row.seq_write = run_write_mt(seq_write_bench,     buf_a, dram_target, t);
-            progress("DRAM Point","Copy",   szlbl); dram_row.seq_copy  = run_copy_mt (seq_copy_bench,       buf_b, buf_a, dram_target, t);
-        }
-        if (run_rnd) {
-            progress("DRAM Point","RRead",  szlbl); dram_row.rnd_read  = run_read_mt (rnd_read_bench,   buf_a, dram_target, t);
-            progress("DRAM Point","RWrite", szlbl); dram_row.rnd_write = run_write_mt(rnd_write_bench,  buf_a, dram_target, t);
-            progress("DRAM Point","RCopy",  szlbl); dram_row.rnd_copy  = run_copy_mt (rnd_copy_bench,   buf_b, buf_a, dram_target, t);
-        }
-        if (run_lat) {
-            progress("DRAM Point","Latency",szlbl); dram_lat           = bench_latency_pinned(dram_target, &cache);
+    /* ─── Zusammenfassung: ebenen-spezifische Messung ────────────────
+     *
+     * Die Sweep-Tabelle oben teilt eine Gesamtgroesse S auf T Threads
+     * auf, jeder bekommt S/T. Fuer DRAM ist das richtig, fuer L1 und L2
+     * grundsaetzlich nicht: beide Caches sind privat pro Kern, also
+     * bestimmt S/T und nicht S, welche Ebene gemessen wird. Auf einem
+     * 9950X3D mit 32 Threads misst die 48-KiB-Zeile 1,5 KiB je Kern
+     * (Schleifen-Overhead) und die 1-MiB-Zeile 32 KiB je Kern (L1,
+     * beschriftet als L2). Bis v5.3 uebernahm die Zusammenfassung genau
+     * diese Zeilen und erbte damit den Fehler - sichtbar daran, dass die
+     * L1-Zeile unter der L2-Zeile lag.
+     *
+     * Deshalb misst die Zusammenfassung seit v6.0 eigenstaendig, je
+     * Ebene mit der passenden Strategie:
+     *   L1, L2  privater Puffer je Thread in Cache-Groesse, Aggregat =
+     *           Summe (Modell von AIDA64 und Intel MLC, dadurch erstmals
+     *           mit deren Werten vergleichbar)
+     *   L3      geteilter Puffer in L3-Groesse, auf Threads aufgeteilt -
+     *           L3 ist real pro CCD geteilt
+     *   DRAM    geteilter Puffer bei 8x aggregierter L3-Groesse
+     *
+     * Kosten sind vier Messbloecke statt einem; dafuer stehen in der
+     * Zusammenfassung erstmals Werte, deren Zeilenbeschriftung mit der
+     * tatsaechlich gemessenen Ebene uebereinstimmt. */
+    typedef struct {
+        BWRow  bw;
+        double lat;
+        size_t size;      /* je Thread (L1/L2) bzw. gesamt (L3/DRAM) */
+        int    threads;   /* tatsaechlich verwendete Threads */
+        int    priv;      /* 1 = privater Puffer je Thread */
+        int    valid;
+    } SumRow;
+
+    SumRow sum[4];
+    for (int l = 0; l < 4; l++) {
+        sum[l].bw.valid = 0;
+        sum[l].bw.seq_read = sum[l].bw.seq_write = sum[l].bw.seq_copy = -1.0;
+        sum[l].bw.rnd_read = sum[l].bw.rnd_write = sum[l].bw.rnd_copy = -1.0;
+        sum[l].lat = -1.0; sum[l].size = 0; sum[l].threads = 0;
+        sum[l].priv = (l < 2); sum[l].valid = 0;
+    }
+    sum[0].size = cache.l1;
+    sum[1].size = cache.l2;
+    sum[2].size = cache.l3;
+    sum[3].size = dram_target;
+
+    {
+        int base_t = (threads > 1) ? threads : 1;
+        const char *lvlname[4] = { "Summary L1", "Summary L2",
+                                   "Summary L3", "Summary DRAM" };
+        for (int l = 0; l < 4; l++) {
+            size_t sz = sum[l].size;
+            if (sz == 0) continue;
+            if (l == 3 && !dram_valid) continue;
+
+            /* Privat: threads*size muss in den Puffer passen, sonst wird
+             * die Threadzahl reduziert. Geteilt: die Groesse selbst muss
+             * hineinpassen. Bei sehr kleinem -m kann eine Ebene damit
+             * ganz entfallen, statt ueber den Puffer hinauszuschreiben. */
+            int t = base_t;
+            int bw_ok = 1;
+            if (run_seq || run_rnd) {
+                if (sum[l].priv) {
+                    t = private_threads_for(sz, max_size, base_t);
+                    if (t <= 0) bw_ok = 0;
+                } else if (sz > max_size) {
+                    bw_ok = 0;
+                }
+            }
+            /* Passt die Ebene nicht in den Puffer, entfaellt nur die
+             * Bandbreite - die Latenz alloziert ihren Speicher selbst
+             * und bleibt messbar. Im Latency-Only-Modus sind die
+             * Hauptpuffer ohnehin NULL, dort greifen die Grenzen gar
+             * nicht erst. */
+            if (!bw_ok && !run_lat) continue;
+            sum[l].threads  = bw_ok ? t : 0;
+            sum[l].valid    = 1;
+            sum[l].bw.valid = bw_ok;
+
+            char szlbl[16]; fmt_size_precise(szlbl, sz);
+            if (run_seq && bw_ok) {
+                progress(lvlname[l], "Read",  szlbl);
+                sum[l].bw.seq_read  = sum[l].priv
+                    ? run_read_private (seq_read_bench,  buf_a, sz, t)
+                    : run_read_mt      (seq_read_bench,  buf_a, sz, t);
+                progress(lvlname[l], "Write", szlbl);
+                sum[l].bw.seq_write = sum[l].priv
+                    ? run_write_private(seq_write_bench, buf_a, sz, t)
+                    : run_write_mt     (seq_write_bench, buf_a, sz, t);
+                progress(lvlname[l], "Copy",  szlbl);
+                sum[l].bw.seq_copy  = sum[l].priv
+                    ? run_copy_private (seq_copy_bench,  buf_b, buf_a, sz, t)
+                    : run_copy_mt      (seq_copy_bench,  buf_b, buf_a, sz, t);
+            }
+            if (run_rnd && bw_ok) {
+                progress(lvlname[l], "RRead",  szlbl);
+                sum[l].bw.rnd_read  = sum[l].priv
+                    ? run_read_private (rnd_read_bench,  buf_a, sz, t)
+                    : run_read_mt      (rnd_read_bench,  buf_a, sz, t);
+                progress(lvlname[l], "RWrite", szlbl);
+                sum[l].bw.rnd_write = sum[l].priv
+                    ? run_write_private(rnd_write_bench, buf_a, sz, t)
+                    : run_write_mt     (rnd_write_bench, buf_a, sz, t);
+                progress(lvlname[l], "RCopy",  szlbl);
+                sum[l].bw.rnd_copy  = sum[l].priv
+                    ? run_copy_private (rnd_copy_bench,  buf_b, buf_a, sz, t)
+                    : run_copy_mt      (rnd_copy_bench,  buf_b, buf_a, sz, t);
+            }
+            if (run_lat) {
+                /* Latenz ist per Definition single-threaded und wird auf
+                 * die groesste L3-Domain gepinnt - fuer L1/L2 ist die
+                 * Groesse identisch zum privaten Puffer eines Threads,
+                 * die Zeile bleibt also in sich konsistent. */
+                progress(lvlname[l], "Latency", szlbl);
+                sum[l].lat = bench_latency_pinned(sz, &cache);
+            }
         }
     }
 
     printf("\033[2K\r");
 
     if (run_seq) print_bw_section("Sequential Bandwidth  (full-stream)", rows, 1, &cache);
-    if (run_rnd) print_bw_section("Random Bandwidth  (64-byte cache-line accesses)", rows, 0, &cache);
+    if (run_rnd) print_bw_section("Random Bandwidth  (8 B counted per touched 64 B line)", rows, 0, &cache);
     double lats[N_LAT];
     if (run_lat) {
         print_latency(max_size, lats, &cache);
@@ -1732,70 +2096,27 @@ int main(int argc, char *argv[]) {
      * zeigt. */
     sep(1, 80);
     print_sysinfo(max_mb, &cache, threads, threads_manual);
-    printf(BOLD WHITE "  Summary  " GRAY "(L1-L3: largest tested size per level, DRAM: 8x L3 size)\n" RESET);
+    printf(BOLD WHITE "  Summary  " GRAY
+           "(L1/L2: per-thread private buffer, L3/DRAM: shared)\n" RESET);
     sep(0, 80);
 
-    /* L1-L3: Statt eines "Peak" (= immer die kleinste Groesse einer Ebene,
-     * die noch am meisten vom Cache-Spillover der darunterliegenden Ebene
-     * profitiert) nehmen wir je Ebene die GROESSTE gemessene Test-Size.
-     * DRAM wird NICHT aus TEST_SIZES uebernommen, sondern separat als
-     * dedizierter Messpunkt bei 8x L3-Groesse ermittelt (siehe oben) -
-     * das macht DRAM-Werte zwischen unterschiedlichen CPUs/L3-Groessen
-     * fair vergleichbar statt architekturabhaengig unterschiedlich weit
-     * in den DRAM-Bereich hinein zu messen.
-     * have_bw/have_lat getrennt ermittelt (statt eines gemeinsamen
-     * have[]) - im Latency-Only-Modus gibt es keine Bandbreitenzeilen,
-     * die Ebene soll aber trotzdem erscheinen, wenn Latenzdaten
-     * vorliegen; umgekehrt im Sequential/Random-Only-Modus ohne
-     * Latenzdaten. */
-    int lvl_idx[4]  = { -1, -1, -1, -1 };
-    int have_bw[4]  = { 0, 0, 0, 0 };
-    if (run_seq || run_rnd) {
-        for (int i = 0; i < N_SIZES; i++) {
-            if (!rows[i].valid) continue;
-            int lvl = cache_level_of(TEST_SIZES[i], &cache);
-            if (lvl == 3) continue;   /* DRAM: siehe dram_row/dram_target */
-            have_bw[lvl] = 1;
-            if (lvl_idx[lvl] == -1 || TEST_SIZES[i] > TEST_SIZES[lvl_idx[lvl]])
-                lvl_idx[lvl] = i;
-        }
+    /* Die Ebenen werden seit v6.0 eigenstaendig gemessen (siehe
+     * SumRow-Block oben), nicht mehr aus der Sweep-Tabelle
+     * uebernommen. have_bw/have_lat bleiben getrennt, weil im
+     * Latency-Only-Modus keine Bandbreitenwerte vorliegen, die Ebene
+     * aber trotzdem erscheinen soll - und umgekehrt. */
+    int have_bw[4], have_lat[4], have[4];
+    for (int l = 0; l < 4; l++) {
+        have_bw[l]  = sum[l].valid && sum[l].bw.valid && (run_seq || run_rnd);
+        have_lat[l] = sum[l].valid && (sum[l].lat >= 0);
+        have[l]     = have_bw[l] || have_lat[l];
     }
-    have_bw[3] = dram_valid && (run_seq || run_rnd);
 
-    /* Gleiche Logik fuer die Latenz-Werte (eigene Groessentabelle) */
-    int lat_lvl_idx[4] = { -1, -1, -1, -1 };
-    int have_lat[4]    = { 0, 0, 0, 0 };
-    if (run_lat) {
-        for (int i = 0; i < N_LAT; i++) {
-            if (lats[i] < 0) continue;
-            int lvl = cache_level_of(LAT_SIZES[i], &cache);
-            if (lvl == 3) continue;   /* DRAM: siehe dram_lat */
-            have_lat[lvl] = 1;
-            if (lat_lvl_idx[lvl] == -1 || LAT_SIZES[i] > LAT_SIZES[lat_lvl_idx[lvl]])
-                lat_lvl_idx[lvl] = i;
-        }
-    }
-    have_lat[3] = (dram_lat >= 0);
-
-    int have[4];
-    for (int l = 0; l < 4; l++) have[l] = have_bw[l] || have_lat[l];
-
-    /* Explizit vorbelegt: die Fusszeile unten liest used[3] auch dann,
-     * wenn fuer DRAM gar keine Daten zustande kamen - z.B. wenn
-     * dram_valid zwar gilt, bench_latency(dram_target) aber am malloc
-     * scheitert (im Latency-Only-Modus werden dort 2x dram_target
-     * alloziert, bei grossem L3 schnell > 1 GiB). Ohne Vorbelegung
-     * landet in dem Fall uninitialisierter Stack-Inhalt in der
-     * Ausgabe. */
     char used[4][16];
     for (int l = 0; l < 4; l++) {
         used[l][0] = 'n'; used[l][1] = '/'; used[l][2] = 'a'; used[l][3] = '\0';
+        if (have[l]) fmt_size_precise(used[l], sum[l].size);
     }
-    for (int l = 0; l < 3; l++) {
-        if (have_bw[l])       fmt_size(used[l], TEST_SIZES[lvl_idx[l]]);
-        else if (have_lat[l]) fmt_size(used[l], LAT_SIZES[lat_lvl_idx[l]]);
-    }
-    if (have[3]) fmt_size_precise(used[3], dram_target);
 
     /* Kopf- UND Datenzeilen nutzen dieselbe run_seq/run_rnd/run_lat-
      * Bedingung fuer die Spaltenauswahl, sonst verrutschen die Spalten
@@ -1809,17 +2130,12 @@ int main(int argc, char *argv[]) {
     sep(0, 80);
     for (int l = 0; l < 4; l++) {
         if (!have[l]) continue;
-        /* Bei reiner Latenzmessung existiert fuer diese Ebene kein
-         * BWRow (lvl_idx[l] bleibt -1) - dann NULL statt &rows[-1],
-         * das waere schon als blosse Adressbildung undefiniert. Die
-         * r->-Zugriffe unten haengen an run_seq/run_rnd und laufen in
-         * genau diesem Fall nicht. */
-        const BWRow *r = NULL;
-        if (l < 3) { if (lvl_idx[l] >= 0) r = &rows[lvl_idx[l]]; }
-        else       { r = &dram_row; }
+        /* Im Latency-Only-Modus existiert fuer diese Ebene kein BWRow -
+         * dann NULL, die r->-Zugriffe unten haengen an
+         * run_seq/run_rnd und laufen in genau diesem Fall nicht. */
+        const BWRow *r = have_bw[l] ? &sum[l].bw : NULL;
         const char *col = lvl_color[l];
-        double lat = (l < 3) ? ((lat_lvl_idx[l] >= 0) ? lats[lat_lvl_idx[l]] : -1.0)
-                              : dram_lat;
+        double lat = sum[l].lat;
         printf("  %s%-6s" RESET GRAY "%-9s" RESET, col, lvl_name[l], used[l]);
         if (run_seq) {
             if (r) {
@@ -1847,10 +2163,13 @@ int main(int argc, char *argv[]) {
         }
     }
     if (run_seq || run_rnd)
-        printf(GRAY "  (Bandwidth in GB/s  |  DRAM point = 8x L3 size = %s)\n" RESET,
+        printf(GRAY "  (Bandwidth in GB/s  |  L1/L2 aggregated over %d thread%s"
+               "  |  DRAM point = 8x total L3 = %s)\n" RESET,
+               sum[0].threads > 0 ? sum[0].threads : sum[1].threads,
+               (sum[0].threads > 0 ? sum[0].threads : sum[1].threads) == 1 ? "" : "s",
                have[3] ? used[3] : "n/a");
     else
-        printf(GRAY "  (Latency in ns  |  DRAM point = 8x L3 size = %s)\n" RESET,
+        printf(GRAY "  (Latency in ns  |  DRAM point = 8x total L3 = %s)\n" RESET,
                have[3] ? used[3] : "n/a");
 
     printf(GRAY DIM

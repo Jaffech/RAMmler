@@ -19,7 +19,8 @@ that's e.g. 32 KiB or 48 KiB L1 cache, 8 or 24 cores.
 
 ### Linux
 ```bash
-make                  # equivalent to: gcc -O3 -march=native -Wall -Wextra -o RAMmler RAMmler.c -lm -lpthread
+make                  # equivalent to: gcc -O3 -march=x86-64-v3 -Wall -Wextra -o RAMmler RAMmler.c -lm -lpthread
+make native           # optional: -march=native, see note below
 ```
 
 ### Windows (cross-compiled via MinGW)
@@ -28,13 +29,27 @@ make windows          # equivalent to: windres assets/RAMmler.rc -O coff -o RAMm
                        #                x86_64-w64-mingw32-gcc -O3 -Wall -Wextra -static \
                        #                  -o RAMmler.exe RAMmler.c RAMmler_res.o -lm -lpthread -ladvapi32
 ```
-`-march=native` is deliberately **not** set for the Windows build: since
-this cross-compiles for a different machine, `-march=native` would bake
-in the capabilities of the build machine instead of the target machine -
-on a different CPU (e.g. a tester with a different processor) this
-risks an illegal-instruction crash. Anyone compiling natively on Windows
-themselves (e.g. via MSYS2/MinGW-w64 directly on the target machine) can
-safely add `-march=native`.
+Since v6.0 the ISA level is fixed at `-march=x86-64-v3` for **both**
+targets. This is not cosmetic: the sequential kernels are vectorised by the
+compiler, so the level directly determines the access width (SSE2 128 bit,
+AVX2 256 bit, AVX-512 512 bit) and therefore the measured cache
+bandwidths. Up to v5.3 Linux built with `-march=native` while Windows,
+lacking `-march`, used the x86-64 baseline - a factor of 4 from compiler
+flags alone, which made any cross-platform comparison worthless.
+
+`x86-64-v3` (AVX2/FMA/BMI) runs from Haswell and Excavator onwards, i.e. on
+practically every desktop CPU in circulation. Deliberately **not**
+`v4`/AVX-512: Intel's 12th to 14th generation has AVX-512 disabled, so a
+Zen 5 against Raptor Lake comparison would measure instruction width rather
+than memory.
+
+`make native` builds with `-march=native` for anyone who wants to see the
+maximum on their own machine - but those figures are then only comparable
+with identically built binaries. The level actually used is therefore shown
+in the system block of the output (`Build x86-64-v3 (AVX2)`). For the
+cross-compile the old caveat still applies: `-march=native` would bake in
+the build machine's capabilities rather than the target's and risk an
+illegal-instruction crash on a different CPU.
 
 The `.exe` automatically gets the RAMmler logo as its program icon
 (taskbar, Explorer, Alt-Tab) - two extra files in the `assets` subfolder
@@ -146,7 +161,9 @@ metric, not covered here).
 
 ## What Is Measured
 
-- **Sequential bandwidth** (`memcpy`/`memset`-style access patterns):
+- **Sequential bandwidth** (own read/write/copy kernels; since v6.0 no
+  longer `memset`/`memcpy`, which measured the libc implementation rather
+  than the memory and differed by a factor of 8 between glibc and mingw):
   read, write, copy across 21 test sizes from 16 KiB to 4 GiB (including
   48 KiB as a common L1 upper bound and 96 MiB as a typical large-L3
   size). The result is the median of several individual runs (9 for
@@ -160,18 +177,25 @@ metric, not covered here).
   step by step, across 28 sizes from 16 KiB to 4 GiB - reveals where L1
   ends, where L2/L3 begin, and where the jump into the DRAM range
   happens. Always single-threaded.
-- **Summary**: per cache level (L1/L2/L3/DRAM), the *largest* measured
-  test size of that level is shown, not the peak value - the smallest
-  size of a level is most heavily distorted by cache spillover from the
-  level below. The DRAM value is a dedicated measurement point at 8x the
-  L3 size, so CPUs with different L3 sizes (e.g. 96 MiB vs. 16 MiB) get
-  a fairly comparable DRAM measurement point instead of simply the
-  largest available test size. Coloring everywhere (bandwidth tables,
-  latency curve, summary) consistently follows the actual cache level of
-  the test size (L1 green, L2 cyan, L3 yellow, DRAM orange). The system
-  info block is additionally repeated directly before the summary, so a
-  screenshot of just the lower part still shows the full hardware
-  context.
+- **Summary**: since v6.0 this is **measured independently** rather than
+  taken from the sweep table. That table's partitioning model (total size
+  split across all threads) cannot hold for L1 and L2, because both caches
+  are private per core - what gets measured there is size/threads, not
+  size. Each level now uses the appropriate strategy instead:
+  - **L1, L2**: a private buffer per thread at cache size, aggregate is the
+    sum. This is the model used by AIDA64 and Intel MLC, so the figures are
+    comparable with theirs for the first time.
+  - **L3**: a shared buffer at L3 size split across the threads - L3
+    genuinely is shared per CCD.
+  - **DRAM**: a shared buffer at 8x the **aggregate** L3 size (the sum
+    across all CCDs), so CPUs with different L3 sizes get a fairly
+    comparable measurement point.
+
+  Coloring everywhere (bandwidth tables, latency curve, summary)
+  consistently follows the actual cache level of the test size (L1 green,
+  L2 cyan, L3 yellow, DRAM orange). The system info block is additionally
+  repeated directly before the summary, so a screenshot of just the lower
+  part still shows the full hardware context.
 
 ## System Requirements
 
@@ -195,6 +219,7 @@ RAMmler v5.1  -  RAM Bandwidth & Latency Benchmark
   +- Kernel      Linux 6.9.1-arch1-1
   +- Cache       L1  48 KiB  |  L2   1 MiB  |  L3  96 MiB
   +- Threads     16 (auto-detected)
+  +- Build       x86-64-v3 (AVX2)
   `- Max Alloc   4096 MiB
 
   Actual Testsettings
@@ -226,7 +251,7 @@ RAMmler v5.1  -  RAM Bandwidth & Latency Benchmark
   System
   ... (identical to the block above, directly before the summary)
 
-  Summary  (L1-L3: largest tested size per level, DRAM: 8x L3 size)
+  Summary  (L1/L2: per-thread private buffer, L3/DRAM: shared)
   L1    48 KiB    ...
   L2     1 MiB    ...
   L3    96 MiB    ...
@@ -237,5 +262,21 @@ RAMmler v5.1  -  RAM Bandwidth & Latency Benchmark
 
 - Random bandwidth values in virtualized environments (VMs without real
   DRAM controller pass-through) are not representative of real hardware.
-- The Windows build was verified via cross-compile + Wine spot-check;
-  it has not yet been cross-checked on real Windows hardware.
+- The Windows build is produced via cross-compile and verified with a Wine
+  spot check; verification on real Windows hardware is done through test
+  runs.
+- **Latency figures for large buffers are systematically higher on Windows
+  than on Linux** - this is not a measurement error but the page size.
+  Linux uses transparent huge pages (2 MiB), while Windows runs with 4 KiB
+  pages unless the `SeLockMemoryPrivilege` is held. The L2 TLB of current
+  CPUs typically holds 4096 entries, covering only 16 MiB with 4 KiB pages;
+  beyond that every access additionally costs a page walk. Measured on a
+  9950X3D: 27.2 ns against 14.9 ns at 96 MiB, and 80.9 against 62.6 ns at
+  DRAM. Latency curves are therefore only directly comparable within the
+  same operating system.
+- At cache-resident sizes the random bandwidth is **ALU- rather than
+  cache-limited**: what is measured there is essentially the address
+  computation, not the cache. This shows in Linux and Windows returning
+  practically identical figures there, and in different thread counts on
+  the same number of cores producing the same aggregate. The DRAM figures
+  are unaffected.

@@ -3,85 +3,72 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+v6.0  -  Eigene Sequential-Kernel statt memset/memcpy, ebenen-spezifische
+         Zusammenfassung, fester ISA-Level fuer beide Plattformen
+--------------------------------------------------------------------------------
+  - Sequential Write und Copy als eigene Kernel statt memset()/memcpy():
+    gemessen wurde bisher die libc statt des Speichers (Faktor 8,6
+    zwischen glibc und mingw bei kleinen Puffern durch
+    Dispatch-/ERMS-Startkosten), zudem lag Write faelschlich immer ueber
+    Read. Alle drei Kernel jetzt einheitlich mit temporalen Stores auf
+    64-Bit-Elementen, vektorisiert zu 256 Bit (bewusst nicht
+    non-temporal, sonst Cache-Umgehung bei cache-residenten Groessen).
+  - Read nutzt vier statt acht Akkumulatoren - die alte Form erzwang
+    128-Bit-Shuffles statt 256-Bit-Zugriff (L1: 218 gegen 130 GB/s).
+  - Zusammenfassung wird eigenstaendig gemessen statt aus der
+    Sweep-Tabelle uebernommen, deren Split-Modell (Groesse/Threads) fuer
+    private L1/L2 nicht stimmt. Jetzt je Ebene passende Strategie:
+    L1/L2 privater Puffer je Thread (Aggregat = Summe, Modell von AIDA64
+    und Intel MLC), L3/DRAM weiterhin geteilt.
+  - DRAM-Punkt bezieht sich auf die AGGREGIERTE L3-Menge (8x l3_total)
+    statt auf die groesste Domain - sonst bei Mehr-CCD-CPUs noch
+    teilweise cache-resident.
+  - Makefile setzt -march=x86-64-v3 fest fuer BEIDE Ziele (vorher Linux
+    native, Windows Baseline - Faktor 4 allein durch Flags). Neues Ziel
+    "make native" als Opt-out.
+  - Neuer Menuepunkt [7] Thread Count. Fester PRNG-Seed statt
+    time(NULL) fuer vergleichbare Laeufe.
+
+--------------------------------------------------------------------------------
 v5.3  -  Nachbesserungen zu v5.2: Kosten der Random-Adressierung halbiert,
          Windows-Pinning auf einen Kern, Start-Barrier fuer die Messthreads
 --------------------------------------------------------------------------------
-  - Random-Adressierung braucht nur noch eine Multiplikation pro Zugriff.
-    v5.2 berechnete Load- und Prefetch-Adresse getrennt; bei
-    cache-residenten Groessen sind die Kernel ALU- statt cache-limitiert
-    und beide mulq teilen sich einen Port, wodurch die Random-Bandbreite
-    um Faktor 5-6 einbrach (9950X3D bei 16 KiB: 541 -> 88 GB/s) waehrend
-    die DRAM-Werte unveraendert blieben. Beleg: 12 gegen 16 Threads auf
-    acht Kernen liefern identische Aggregatwerte. Jetzt wird die Adresse
-    der naechsten Runde einmal berechnet, geprefetcht und in der
-    Folgerunde als Load-Adresse wiederverwendet - Prefetch-Abstand
-    unveraendert eine Runde, Lookahead fuer Read/Write/Copy damit
-    zwangslaeufig gleich, PREFETCH_D entfaellt.
-  - Verworfen (dokumentiert, damit es nicht erneut versucht wird):
-    Zweierpotenz-Fenster je Thread zur Rueckkehr zur billigen Bitmaske.
-    Luckenlose Abdeckung erfordert ceil_pow2(chunk) und damit
-    Ueberlappung (25 % bei 32T/96 MiB, 33 % bei krummen Threadzahlen),
-    fuer rnd_write/rnd_copy also MESI-Ping-Pong auf geteilten
-    Cache-Lines - genau das Rauschen, wegen dem die Chunks disjunkt sind.
-  - Latenz-Pinning unter Windows auf einen einzelnen Kern (niedrigstes
-    gesetztes Bit der Maske). v5.2 uebergab die vollstaendige
-    ProcessorMask der groessten L3-Domain, also 16 logische CPUs eines
-    CCD, innerhalb derer der Scheduler weiter verschieben durfte, waehrend
-    Linux auf genau einen Kern pinnte.
-  - Start-Barrier vor der Messung aller Bandbreiten-Threads. Bisher begann
-    jeder Thread zu messen, sobald er erzeugt war; bei 32 Threads vergeht
-    knapp 1 ms bis zum letzten, waehrend ein Thread bei kleinen
-    Testgroessen nur ~220 us misst. Die frueh erzeugten waren fertig,
-    bevor die spaeten starteten - die Summe war keine Aggregat-Bandbreite,
-    sondern eine Summe von Einzelkern-Spitzenwerten. Sichtbar wurde das
-    erst durch den reps-Fix aus v5.2 (SeqWrite bei 1 MiB unter Linux von
-    8397 auf 3434 GB/s, unter Windows kaum).
-  - Eigener Spin-Barrier statt pthread_barrier_t (POSIX-optional, unter
-    MinGW nicht vorauszusetzen; weniger Aufweck-Jitter am Startpunkt),
-    nach 200000 Runden Umschaltung auf sched_yield() bzw.
-    SwitchToThread(). Geprueft mit 32 Threads auf einem Kern; TSan, ASan
-    und UBSan ohne Befund bei Threadzahlen 7 und 12.
+  - Random-Adressierung braucht nur noch eine Multiplikation pro Zugriff
+    statt getrennter Load-/Prefetch-Adresse - beide mulq teilten sich
+    einen ALU-Port und kosteten Faktor 5-6 Bandbreite bei
+    cache-residenten Groessen (9950X3D bei 16 KiB: 541 -> 88 GB/s).
+  - Verworfen (dokumentiert gegen Wiederholung): Zweierpotenz-Fenster je
+    Thread fuer die billige Bitmaske - erzwingt Ueberlappung und damit
+    MESI-Ping-Pong bei Write/Copy.
+  - Latenz-Pinning unter Windows auf einen einzelnen Kern statt der
+    vollen ProcessorMask der L3-Domain (Linux war bereits so).
+  - Start-Barrier vor der Messung aller Bandbreiten-Threads - ohne sie
+    waren frueh erzeugte Threads fertig, bevor spaete ueberhaupt
+    starteten, die Summe war keine echte Aggregat-Bandbreite. Eigener
+    Spin-Barrier statt pthread_barrier_t (MinGW-kompatibel), Umschaltung
+    auf sched_yield()/SwitchToThread() nach 200000 Runden.
 
 --------------------------------------------------------------------------------
 v5.2  -  Messfehler behoben: Random-Adressierung bei krummen Chunk-Groessen,
          Latenzmessung auf heterogenen 3D-V-Cache-CPUs, reps-Kalibrierung
 --------------------------------------------------------------------------------
-  - Random-Adressierung nutzt Fastrange statt der Bitmaske (size-1)&~63.
-    Die Maske ist nur bei Zweierpotenzen korrekt; seit v4.6 bekommen die
-    Kernel aber den Chunk size/threads, der das meist nicht ist -
-    erreichbar waren dann nur die 2^popcount(maske) Offsets aus den
-    gesetzten Bits. Abdeckung vorher: 9950X3D/32T bei 96 MiB 67 %,
-    6C/12T bei 1 MiB 2,3 %, bei 2 GiB 0,07 % - deren "DRAM"-Random-Werte
-    waren in Wahrheit L2-Messungen. Jetzt 100 %, hoechster Offset exakt
-    chunk-64. Die rnd_*_bench_mod()-Varianten entfallen, alle Kernel
-    nutzen denselben Pfad inklusive DRAM-Punkt.
-  - Prefetch-Lookahead vereinheitlicht: PREFETCH_D war definiert aber
-    ungenutzt, der Wert steckte hartkodiert und je Kernel verschieden im
-    Code (Read zwei Runden, Write und Copy eine).
-  - Latenzmessung wird auf die groesste L3-Domain gepinnt. Bisher verschob
-    der Scheduler den single-threaded Thread frei, bei heterogenen
-    3D-V-Cache-CPUs (9950X3D: CCD0 96 MiB, CCD1 32 MiB) meist auf das
-    Frequenz-CCD: die Kurve knickte an der KLEINEN L3-Grenze ein, waehrend
-    Header und Zusammenfassung die grosse meldeten, und ein CCD-Wechsel
-    mitten in der Kurve erzeugte nicht-monotone Verlaeufe (48 MiB
-    langsamer als 64 MiB).
-  - detect_cache_sizes() haelt dafuer die Kern-Zuordnung der groessten
-    L3-Domain fest (Linux: CPU-Nummer aus dem sysfs-Scan, Windows:
-    ProcessorMask) sowie den kleinsten L3-Wert. Gepinnt wird per
-    sched_setaffinity() bzw. SetThreadAffinityMask() inklusive Aufbau der
-    Zeigerkette, danach Wiederherstellung der alten Affinitaet. Nur die
-    Latenzkurve wird gepinnt, die Bandbreite laeuft ueber alle Kerne.
-  - Bei heterogenem L3 weist die Cache-Zeile beide Domains aus ("L3
-    96 MiB + 32 MiB") und die Ueberschrift der Latenzkurve nennt die
-    gemessene Domain; homogene CPUs bleiben unveraendert.
-  - reps wird adaptiv kalibriert statt aus einem kalten Warmup-Pass
-    geschaetzt, der um Faktor 5-20 zu langsam war: das reale Messfenster
-    lag bei 1-5 us statt der angepeilten 20 us (bei 1536 B reps 22 statt
-    447), wodurch ausgerechnet die L1-Zeile zu niedrige Werte lieferte.
-    Jetzt beginnt reps bei 1 und verdoppelt sich, bis das gemessene
-    Fenster MIN_MEASURE_NS erreicht (Deckel MAX_REPS) - unabhaengig von
-    der Timer-Aufloesung der Plattform, mit Cache-Warmup gleich
-    miterledigt. Betrifft alle drei Sequential-Kernel.
+  - Random-Adressierung nutzt Fastrange statt Bitmaske (size-1)&~63 - die
+    Maske ist nur bei Zweierpotenzen korrekt, seit v4.6 bekommen die
+    Kernel aber size/threads. Abdeckung vorher teils unter 1 % (6C/12T
+    bei 2 GiB: 0,07 %), "DRAM"-Random-Werte waren in Wahrheit
+    L2-Messungen. rnd_*_bench_mod()-Varianten entfallen.
+  - Prefetch-Lookahead vereinheitlicht (PREFETCH_D, vorher je Kernel
+    unterschiedlich hartkodiert).
+  - Latenzmessung wird auf die groesste L3-Domain gepinnt (inkl. Aufbau
+    der Zeigerkette) - ohne Pinning verschob der Scheduler bei
+    heterogenen 3D-V-Cache-CPUs den Thread auf das kleinere CCD, die
+    Kurve knickte an der falschen Grenze ein und wurde streckenweise
+    nicht-monoton. detect_cache_sizes() haelt dafuer die Kern-Zuordnung
+    der groessten Domain fest; bei heterogenem L3 weist die Anzeige
+    beide Groessen aus.
+  - reps wird adaptiv kalibriert (verdoppelt sich bis MIN_MEASURE_NS)
+    statt aus einem kalten Warmup-Pass geschaetzt, der um Faktor 5-20 zu
+    langsam war und v.a. die L1-Zeile verfaelschte.
 
 --------------------------------------------------------------------------------
 v5.1  -  Menuepunkt [8] Advanced Settings: Kommandozeilen-Flags und
