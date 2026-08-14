@@ -1,3 +1,5 @@
+# ─── Verhaltensrelevante Compilerflags ────────────────────────────────
+#
 # ISA-Level bewusst fest und fuer BEIDE Ziele identisch: die
 # Sequential-Kernel werden vom Compiler vektorisiert, der Level
 # bestimmt damit direkt die Zugriffsbreite (SSE2 128 Bit, AVX2 256 Bit,
@@ -12,40 +14,72 @@
 # zwischen Zen5 und Raptor Lake wuerde damit Befehlsbreite statt
 # Speicher messen.
 #
+# -fno-tree-loop-distribute-patterns hat seit 0.7.0 denselben Rang wie
+# der ISA-Level: -O3 darf Store- und Kopierschleifen zu memset()/memcpy()
+# zurueckfalten, womit wieder die libc statt des Speichers gemessen wuerde
+# (der Fehler, den v6.0 behoben hat). Bis v6.1 stand der Schutz als
+# __attribute__((optimize(...))) an den beiden Kernelfunktionen - GCC
+# inlinet Funktionen mit abweichenden Optimierungsoptionen aber
+# grundsaetzlich nicht, was bei kleinen Chunks einen echten Call pro Pass
+# kostete (gemessen bei 512 B: 83 gegen 167 GB/s) und sich zwischen
+# GCC-Versionen unterschiedlich verhielt. Als Kommandozeilenflag gilt der
+# Schutz einheitlich fuer die gesamte Uebersetzungseinheit, und beide
+# Kernel bleiben inline-faehig.
+#
+# WICHTIG: beide Flags gehoeren in JEDES Build-Ziel. Fehlt eines in
+# "native" oder "windows", misst dieses Ziel etwas anderes als die
+# anderen, ohne dass man es der Ausgabe ansieht.
+#
 # "make native" baut mit -march=native fuer alle, die auf der eigenen
 # Maschine das Maximum sehen wollen - die Werte sind dann aber nur mit
 # ebenso gebauten Binaries vergleichbar. Der ISA-Level steht deshalb im
 # System-Block der Ausgabe.
 ISA     := -march=x86-64-v3
+KERNEL  := -fno-tree-loop-distribute-patterns
 
 CC      := gcc
 TARGET  := RAMmler
 SRC     := RAMmler.c
-CFLAGS  := -O3 $(ISA) -Wall -Wextra
+CFLAGS  := -O3 $(ISA) $(KERNEL) -Wall -Wextra
 LDLIBS  := -lm -lpthread
 
 WIN_CC      := x86_64-w64-mingw32-gcc
 WIN_WINDRES := x86_64-w64-mingw32-windres
 WIN_TARGET  := RAMmler.exe
-WIN_CFLAGS  := -O3 $(ISA) -Wall -Wextra -static
+WIN_CFLAGS  := -O3 $(ISA) $(KERNEL) -Wall -Wextra -static
+# advapi32 fuer OpenProcessToken/AdjustTokenPrivileges (Large Pages)
 WIN_LDLIBS  := -lm -lpthread -ladvapi32
 ASSETS_DIR  := assets
 WIN_RC      := $(ASSETS_DIR)/RAMmler.rc
 WIN_ICO     := $(ASSETS_DIR)/RAMmler.ico
 WIN_RES     := RAMmler_res.o
 
-.PHONY: all clean debug native windows
+.PHONY: all clean debug native windows verify
 
 all: $(TARGET)
 
 $(TARGET): $(SRC)
 	$(CC) $(CFLAGS) -o $(TARGET) $(SRC) $(LDLIBS)
 
-debug: CFLAGS := -O0 -g -Wall -Wextra
+debug: CFLAGS := -O0 -g $(KERNEL) -Wall -Wextra
 debug: $(TARGET)
 
-native: CFLAGS := -O3 -march=native -Wall -Wextra
+native: CFLAGS := -O3 -march=native $(KERNEL) -Wall -Wextra
 native: $(TARGET)
+
+# Prueft, ob der Schutz gegen die memset/memcpy-Rueckfaltung tatsaechlich
+# greift. Gesucht wird gezielt in den Kernel-Aufrufern - die beiden
+# memset() in main() sind die Puffer-Initialisierung und voellig in
+# Ordnung, ein pauschales grep wuerde sie faelschlich melden.
+verify: $(TARGET)
+	@echo "--- Rueckfaltung zu memset/memcpy in den Kerneln ---"
+	@objdump -d $(TARGET) | awk '/^0{8}.*<.*>:$$/{fn=$$2} \
+	  /call.*<mem(set|cpy)(@plt)?>/ && fn ~ /bench|pass/ {print "  TREFFER in "fn; found=1} \
+	  END{ if (!found) print "  OK - keine Rueckfaltung"; else exit 1 }'
+	@echo "--- Non-Temporal-Stores der DRAM-NT-Zeile ---"
+	@objdump -d $(TARGET) | grep -q vmovntdq \
+	  && echo "  OK - vmovntdq vorhanden" \
+	  || { echo "  FEHLT - NT-Kernel nicht vektorisiert"; exit 1; }
 
 $(WIN_RES): $(WIN_RC) $(WIN_ICO)
 	$(WIN_WINDRES) $(WIN_RC) -O coff -o $(WIN_RES)

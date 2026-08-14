@@ -7,77 +7,92 @@
 
 RAM bandwidth and latency benchmark for Linux and Windows, in the style of
 AIDA64: sequential and random bandwidth (read/write/copy) across a size
-range from 16 KiB to 4 GiB, a latency curve via pointer chasing, and a
+range from 16 KiB to 2 GiB, a latency curve via pointer chasing, and a
 summary broken down by cache level (L1/L2/L3/DRAM). All bandwidth tests
-run multi-threaded across all logical cores by default.
+run multi-threaded by default, pinned to physical cores.
 
-Cache sizes are auto-detected at runtime (not hardcoded) - so the tool
-delivers meaningful measurement points on different hardware, whether
-that's e.g. 32 KiB or 48 KiB L1 cache, 8 or 24 cores.
+Cache sizes and CPU topology are auto-detected at runtime (not
+hardcoded) - so the tool delivers meaningful measurement points on
+different hardware, whether that's e.g. 32 KiB or 48 KiB L1 cache, 8 or
+24 cores, or a heterogeneous multi-CCD design.
+
+> **Status: 0.7.0, pre-1.0.** The project follows semantic versioning
+> with a leading zero - it is not yet functionally complete, and a minor
+> version bump can still change measurement semantics (see `CHANGELOG`
+> for what changed and why). Figures are **not** comparable across a
+> minor version boundary unless the changelog entry says otherwise.
 
 ## Build
 
 ### Linux
 ```bash
-make                  # equivalent to: gcc -O3 -march=x86-64-v3 -Wall -Wextra -o RAMmler RAMmler.c -lm -lpthread
+make                  # gcc -O3 -march=x86-64-v3 -fno-tree-loop-distribute-patterns \
+                       #     -Wall -Wextra -o RAMmler RAMmler.c -lm -lpthread
 make native           # optional: -march=native, see note below
+make verify            # objdump check: no memset/memcpy fold-back, NT stores present
 ```
 
 ### Windows (cross-compiled via MinGW)
 ```bash
-make windows          # equivalent to: windres assets/RAMmler.rc -O coff -o RAMmler_res.o
-                       #                x86_64-w64-mingw32-gcc -O3 -Wall -Wextra -static \
-                       #                  -o RAMmler.exe RAMmler.c RAMmler_res.o -lm -lpthread -ladvapi32
+make windows          # windres assets/RAMmler.rc -O coff -o RAMmler_res.o
+                       # x86_64-w64-mingw32-gcc -O3 -march=x86-64-v3 \
+                       #     -fno-tree-loop-distribute-patterns -Wall -Wextra -static \
+                       #     -o RAMmler.exe RAMmler.c RAMmler_res.o -lm -lpthread -ladvapi32
 ```
-Since v6.0 the ISA level is fixed at `-march=x86-64-v3` for **both**
-targets. This is not cosmetic: the sequential kernels are vectorised by the
-compiler, so the level directly determines the access width (SSE2 128 bit,
-AVX2 256 bit, AVX-512 512 bit) and therefore the measured cache
-bandwidths. Up to v5.3 Linux built with `-march=native` while Windows,
-lacking `-march`, used the x86-64 baseline - a factor of 4 from compiler
-flags alone, which made any cross-platform comparison worthless.
 
-`x86-64-v3` (AVX2/FMA/BMI) runs from Haswell and Excavator onwards, i.e. on
-practically every desktop CPU in circulation. Deliberately **not**
-`v4`/AVX-512: Intel's 12th to 14th generation has AVX-512 disabled, so a
-Zen 5 against Raptor Lake comparison would measure instruction width rather
-than memory.
+Two flags are behaviour-relevant and must be present in **every** build
+target, or that target measures something different without it showing
+in the output:
 
-`make native` builds with `-march=native` for anyone who wants to see the
-maximum on their own machine - but those figures are then only comparable
-with identically built binaries. The level actually used is therefore shown
-in the system block of the output (`Build x86-64-v3 (AVX2)`). For the
-cross-compile the old caveat still applies: `-march=native` would bake in
-the build machine's capabilities rather than the target's and risk an
-illegal-instruction crash on a different CPU.
+- **`-march=x86-64-v3`** - fixed since v6.0 for both platforms. The
+  sequential kernels are vectorised by the compiler, so the level
+  directly determines the access width (SSE2 128 bit, AVX2 256 bit,
+  AVX-512 512 bit) and therefore the measured cache bandwidths. Up to
+  v5.3 Linux built with `-march=native` while Windows, lacking `-march`,
+  used the x86-64 baseline - a factor of 4 from compiler flags alone.
+  `x86-64-v3` (AVX2/FMA/BMI) runs from Haswell and Excavator onwards.
+  Deliberately **not** `v4`/AVX-512: Intel's 12th to 14th generation has
+  it disabled, so a Zen 5 against Raptor Lake comparison would measure
+  instruction width rather than memory.
+- **`-fno-tree-loop-distribute-patterns`** - since 0.7.0. Without it,
+  `-O3` may fold the write/copy kernels back into `memset()`/`memcpy()`
+  calls, silently reintroducing the exact problem v6.0 fixed (measuring
+  the libc instead of memory). `make verify` checks via `objdump` that
+  no such call remains in the kernel functions and that the DRAM-NT row
+  actually emits `vmovntdq`.
+
+`make native` builds with `-march=native` for anyone who wants to see
+the maximum on their own machine - those figures are then only
+comparable with identically built binaries. The level actually used is
+shown in the system block of the output (`Build x86-64-v3 (AVX2)`). For
+the cross-compile the usual caveat applies: `-march=native` would bake
+in the build machine's capabilities rather than the target's and risk
+an illegal-instruction crash on a different CPU.
 
 The `.exe` automatically gets the RAMmler logo as its program icon
 (taskbar, Explorer, Alt-Tab) - two extra files in the `assets` subfolder
 take care of that: `RAMmler.ico` (multi-resolution icon, 16/32/48/256 px)
 and `RAMmler.rc` (Windows resource file, just points to the `.ico`;
 `windres` resolves that reference relative to the `.rc` file itself, so
-the subfolder name is freely choosable). `windres` (part of every MinGW
-install, no extra package needed) compiles the `.rc` into a `.o` that
-gets linked into the executable - the Linux build stays completely
-unaffected, since `windres`/`RAMmler.rc` only show up in the `windows`
-target. Building the `.exe` by hand without the Makefile automation:
+the subfolder name is freely choosable). Building the `.exe` by hand
+without the Makefile automation:
 ```bash
 x86_64-w64-mingw32-windres assets/RAMmler.rc -O coff -o RAMmler_res.o
-x86_64-w64-mingw32-gcc -O3 -Wall -Wextra -static \
-    -o RAMmler.exe RAMmler.c RAMmler_res.o -lm -lpthread -ladvapi32
+x86_64-w64-mingw32-gcc -O3 -march=x86-64-v3 -fno-tree-loop-distribute-patterns \
+    -Wall -Wextra -static -o RAMmler.exe RAMmler.c RAMmler_res.o -lm -lpthread -ladvapi32
 ```
 
 Further targets:
 ```bash
 make debug            # -O0 -g debug build
-make clean             # cleanup (RAMmler, RAMmler.exe, RAMmler_res.o)
+make clean            # cleanup (RAMmler, RAMmler.exe, RAMmler_res.o)
 ```
 
 ## Usage
 
 ```bash
-./RAMmler                  # interactive menu, max. 4096 MiB buffer, all cores
-./RAMmler 2048              # max. 2 GiB buffer (e.g. when free RAM is limited)
+./RAMmler                  # interactive menu, max. 2048 MiB buffer, all cores
+./RAMmler 1024              # max. 1 GiB buffer (e.g. when free RAM is limited)
 ./RAMmler -fast             # faster run, 0.5s instead of 1.5s per test
 ./RAMmler -fast 1024        # both combined
 ./RAMmler -y                # skip the menu, start immediately (for scripts)
@@ -85,6 +100,8 @@ make clean             # cleanup (RAMmler, RAMmler.exe, RAMmler_res.o)
 ./RAMmler -y -s rnd         # fully automated random-only run, no interaction
 ./RAMmler -t 1              # single-threaded (comparison/reference)
 ./RAMmler -t 8              # fixed thread count instead of auto-detection
+./RAMmler --nolog           # do not write CSV log files
+./RAMmler --nopin           # do not pin worker threads to cores
 ```
 
 On Windows, use `RAMmler.exe` instead of `./RAMmler` accordingly - can
@@ -109,6 +126,7 @@ pick the test scope:
 
   Tools
   --------------------------------------------------------------------------
+  [7] Thread Count         Change worker thread count for this run
   [8] Advanced Settings    Command-line flags & performance tips
 
   Control
@@ -120,76 +138,132 @@ pick the test scope:
 ```
 
 `[1]`-`[4]` switch the test set (the current selection is highlighted in
-green and mirrored in the `Actual Testsettings` block above), `[8]` shows
-a dedicated view with all command-line flags and the performance tip
-(Enter returns to the menu), `[0]` starts the selected run, `[9]` exits
-without testing. For automated/scripted runs, `-y`/`--yes` skips the menu
-entirely and starts directly with the test set pre-selected via `-s`/
-`--set` (or `all` by default). On Windows, the console window additionally
-stays open after the program ends ("Press any key to exit...") -
-otherwise it would close immediately again on a double-click start,
-before the result could be read.
+green and mirrored in the `Actual Testsettings` block above), `[7]` lets
+you change the thread count interactively, `[8]` shows a dedicated view
+with all command-line flags and the performance tip (Enter returns to
+the menu), `[0]` starts the selected run, `[9]` exits without testing.
+For automated/scripted runs, `-y`/`--yes` skips the menu entirely and
+starts directly with the test set pre-selected via `-s`/`--set` (or
+`all` by default). On Windows, the console window additionally stays
+open after the program ends ("Press any key to exit...") - otherwise it
+would close immediately again on a double-click start, before the result
+could be read.
 
-`[6]` (list available tests) and `[7]` (edit settings) are currently
-unassigned - the numbers are reserved for future extensions.
+`[6]` (list available tests) is currently unassigned - the number is
+reserved for a future extension.
 
 In **Latency Only** mode, no bandwidth buffer is allocated (the mode
 doesn't need one) - this makes it usable even on systems with limited
-free RAM, where the regular double buffer (default: 2x 4 GiB) would
+free RAM, where the regular double buffer (default: 2x 2 GiB) would
 otherwise fail.
 
 For more meaningful values (less jitter from scheduler/turbo boost):
 ```bash
 sudo taskset -c 0 ./RAMmler -t 1  # pin to a fixed core (Linux, root)
 ```
+This is normally unnecessary - every worker is pinned to a specific core
+by default since 0.7.0 (see below); the flag above is only relevant for
+`-t 1` on a system where you additionally want to fix *which* core is
+used, or with `--nopin`.
 
-## Multi-Threading
+## CSV Logging
 
-Bandwidth tests (sequential + random) run multi-threaded across all
-auto-detected logical cores by default - the buffer is split into N
-disjoint chunks per test, each thread measures its own piece, and the
-results are summed (same method as Intel MLC/AIDA64 for multi-thread
-bandwidth). This applies to all cache levels including L1/L2 - even
-though L1/L2 are per-core-private resources, "N cores simultaneously
-deliver L1/L2-resident throughput" is a distinct, valid measure (just a
-different one than "throughput of a single core").
+After every completed run, results are written as CSV: the summary to
+`summary_logs/`, the full measurement series (sweep table, latency
+curve, summary) to `complete_logs/`. File name
+`RAMmler_DDMMYY_HHMM.csv`; two runs within the same minute get `_2`,
+`_3`, ... appended instead of overwriting the earlier file.
 
-`-t 1` forces the old single-core behavior, e.g. for comparison. The
-latency curve always stays single-threaded, since it deliberately
+Separator `;` with a decimal comma - the combination Excel and
+LibreOffice read as numbers without an import dialog under a German
+locale. Both files carry the same header block (CPU, cache sizes,
+physical core count, page mode, pinning status, ISA level, test set,
+time per test) so the summary alone stays interpretable without the
+full file. Values that were not measured appear as an empty cell rather
+than `n/a` or `0`, keeping the column structure identical across all
+test sets. `--nolog` disables writing the files entirely.
+
+## Multi-Threading and Core Pinning
+
+Bandwidth tests (sequential + random) run multi-threaded by default -
+the buffer is split into disjoint chunks, each thread measures its own
+piece, and the results are summed. Since 0.7.0, **every worker thread is
+pinned to a specific logical core** for the duration of its measurement
+(previously only the latency thread was pinned). Two reasons:
+
+- The private L1/L2 measurements in the summary (see below) require one
+  thread per *physical* core - without pinning, the scheduler could
+  place two threads on the same core pair's SMT siblings and leave other
+  cores idle, silently overbooking the cache those threads are supposed
+  to measure.
+- Fixed placement removes scheduler-dependent jitter from run to run and
+  makes Linux and Windows results directly comparable, since both now
+  place threads the same way instead of leaving it to their respective
+  schedulers.
+
+`-t 1` forces single-core behavior for comparison. `--nopin` disables
+core pinning entirely, for environments where setting thread affinity
+isn't permitted (e.g. certain containerized setups) or isn't desired.
+The latency curve always stays single-threaded, since it deliberately
 measures unloaded access latency ("loaded latency" would be a different
 metric, not covered here).
 
 ## What Is Measured
 
-- **Sequential bandwidth** (own read/write/copy kernels; since v6.0 no
-  longer `memset`/`memcpy`, which measured the libc implementation rather
-  than the memory and differed by a factor of 8 between glibc and mingw):
-  read, write, copy across 21 test sizes from 16 KiB to 4 GiB (including
-  48 KiB as a common L1 upper bound and 96 MiB as a typical large-L3
-  size). The result is the median of several individual runs (9 for
-  ≤4 MiB, 5 for ≤256 MiB, 3 above that), to filter out cache warm-up
-  effects and turbo-boost-ramp outliers.
-- **Random bandwidth** (64-byte-granular accesses, cache-line size):
-  32 independent xorshift64 streams with separate accumulators run in
-  parallel, to measure genuine memory bandwidth rather than pure access
-  latency (a single serial access chain would only show latency).
+- **Sequential bandwidth** (own read/write/copy kernels, not
+  `memset`/`memcpy` - see the build section above): read, write, copy
+  across 20 test sizes from 16 KiB to 2 GiB (including 48 KiB as a
+  common L1 upper bound and 96 MiB as a typical large-L3 size). Copy is
+  counted as `2 x size` (bytes read plus bytes written), matching STREAM
+  and AIDA64 - not the raw transferred size. The result is the median of
+  several individual runs (9 for ≤4 MiB, 5 for ≤256 MiB, 3 above that),
+  to filter out cache warm-up effects and turbo-boost-ramp outliers.
+- **Random bandwidth** (pointer chase, 16 independent chains per
+  thread): each chain's next address *is* the value just loaded, so
+  there is no address computation and no PRNG in the measured loop -
+  what limits the throughput is the memory system itself, not the
+  arithmetic building the addresses. Chains are constructed with
+  Sattolo's algorithm (guaranteeing a single cycle over all touched
+  64-byte blocks, so every block is visited exactly once per lap) and
+  stored inline in the first 8 bytes of each block - no extra memory is
+  needed. Prefetching the next address is impossible by construction,
+  which is the point: it measures genuine, unhidden memory-level
+  parallelism instead of address-generation throughput.
 - **Latency curve** (pointer chasing): a randomly linked list is walked
-  step by step, across 28 sizes from 16 KiB to 4 GiB - reveals where L1
+  step by step, across 27 sizes from 16 KiB to 2 GiB - reveals where L1
   ends, where L2/L3 begin, and where the jump into the DRAM range
-  happens. Always single-threaded.
-- **Summary**: since v6.0 this is **measured independently** rather than
-  taken from the sweep table. That table's partitioning model (total size
-  split across all threads) cannot hold for L1 and L2, because both caches
-  are private per core - what gets measured there is size/threads, not
-  size. Each level now uses the appropriate strategy instead:
-  - **L1, L2**: a private buffer per thread at cache size, aggregate is the
-    sum. This is the model used by AIDA64 and Intel MLC, so the figures are
-    comparable with theirs for the first time.
-  - **L3**: a shared buffer at L3 size split across the threads - L3
-    genuinely is shared per CCD.
-  - **DRAM**: a shared buffer at 8x the **aggregate** L3 size (the sum
-    across all CCDs), so CPUs with different L3 sizes get a fairly
+  happens. Always single-threaded, pinned to a core of the largest L3
+  domain.
+- **Summary**: measured independently per cache level rather than taken
+  from the sweep table, because the sweep table's partitioning model
+  (total size split across all threads) cannot hold for L1 and L2 -
+  both caches are private per core, so what gets measured there is
+  size/threads, not size. Each level uses the strategy that matches its
+  actual sharing behaviour:
+  - **L1, L2**: a private buffer per *physical core* (not per logical
+    thread - two SMT siblings sharing one L1/L2 would silently overbook
+    it), aggregate is the sum. This is the model used by AIDA64 and
+    Intel MLC.
+  - **L3**: split proportionally across L3 domains on multi-CCD CPUs,
+    each domain's share sized to its own cache, then split across that
+    domain's cores.
+  - **DRAM**: a shared buffer at 8x the aggregate L3 size (the sum
+    across all domains), so CPUs with different L3 sizes get a fairly
     comparable measurement point.
+  - **DRAM NT**: the same DRAM point measured with non-temporal stores
+    (`vmovntdq`), write and copy only. The rest of the table
+    deliberately uses temporal stores throughout - non-temporal stores
+    bypass the cache, so an "L1"-labelled row measured with them would
+    actually be measuring DRAM. But temporal stores cost roughly twice
+    the DRAM bus traffic per byte (read-for-ownership plus write-back),
+    so DRAM write structurally sits at about half of what a tool using
+    non-temporal stores (like AIDA64) reports - this row gives that
+    number too, for direct comparison.
+
+  All measurement points below the 100 %-capacity limit: each level is
+  measured at 75 % of its size rather than exactly at the boundary,
+  where a substantial share of accesses would already miss into the
+  level below and skew both bandwidth and latency.
 
   Coloring everywhere (bandwidth tables, latency curve, summary)
   consistently follows the actual cache level of the test size (L1 green,
@@ -199,19 +273,25 @@ metric, not covered here).
 
 ## System Requirements
 
-- Linux: glibc with `sysconf(_SC_LEVELx_CACHE_SIZE)` support (standard on
-  all common distributions), `/proc/cpuinfo` readable, pthread
-  (`-lpthread`, present on any common distribution).
+- Linux: sysfs readable (`/sys/devices/system/cpu/...`, used for cache
+  and topology detection, with a `sysconf()` fallback), pthread
+  (`-lpthread`, present on any common distribution). Large pages need no
+  special setup - `madvise(MADV_HUGEPAGE)` is requested automatically;
+  whether the kernel grants it depends on the distribution's
+  transparent-hugepage policy (see Known Limitations).
 - Windows: Windows 10 or newer recommended (for ANSI color output in the
   console via `ENABLE_VIRTUAL_TERMINAL_PROCESSING`) - also runs on older
-  versions, then possibly without colors/with raw escape codes.
-- Enough free RAM for the desired buffer (default 4096 MiB, reducible via
-  the size argument).
+  versions, then possibly without colors/with raw escape codes. Large
+  pages require running as administrator with the "Lock pages in
+  memory" policy granted to the user; without it the tool falls back to
+  ordinary 4 KiB pages automatically (see Known Limitations).
+- Enough free RAM for the desired buffer (default 2048 MiB, reducible
+  via the size argument).
 
 ## Sample Output (Short Form)
 
 ```
-RAMmler v5.1  -  RAM Bandwidth & Latency Benchmark
+RAMmler 0.7.0  -  RAM Bandwidth & Latency Benchmark
 
   System
   +- CPU         AMD Ryzen 9 9800X3D
@@ -220,7 +300,8 @@ RAMmler v5.1  -  RAM Bandwidth & Latency Benchmark
   +- Cache       L1  48 KiB  |  L2   1 MiB  |  L3  96 MiB
   +- Threads     16 (auto-detected)
   +- Build       x86-64-v3 (AVX2)
-  `- Max Alloc   4096 MiB
+  +- Pages       2 MiB large pages
+  `- Max Alloc   2048 MiB
 
   Actual Testsettings
   +- Test Set    All Tests
@@ -236,6 +317,7 @@ RAMmler v5.1  -  RAM Bandwidth & Latency Benchmark
 
   Tools
   --------------------------------------------------------------------------
+  [7] Thread Count         Change worker thread count for this run
   [8] Advanced Settings    Command-line flags & performance tips
 
   Control
@@ -245,38 +327,52 @@ RAMmler v5.1  -  RAM Bandwidth & Latency Benchmark
 
   Selection: 0
 
-  Sequential Bandwidth  (full-stream)
+  Sequential Bandwidth  (full-stream, copy = read+write)
   ...
 
   System
   ... (identical to the block above, directly before the summary)
 
-  Summary  (L1/L2: per-thread private buffer, L3/DRAM: shared)
-  L1    48 KiB    ...
-  L2     1 MiB    ...
-  L3    96 MiB    ...
-  DRAM  768 MiB   ...
+  Summary  (L1/L2: private buffer per core, L3/DRAM: shared, 75% of level size)
+  L1        48 KiB   ...
+  L2         1 MiB   ...
+  L3        96 MiB   ...
+  DRAM     768 MiB   ...
+  DRAM NT  768 MiB   ...
+
+  Summary log   summary_logs/RAMmler_120826_1552.csv
+  Complete log  complete_logs/RAMmler_120826_1552.csv
 ```
 
 ## Known Limitations
 
 - Random bandwidth values in virtualized environments (VMs without real
   DRAM controller pass-through) are not representative of real hardware.
-- The Windows build is produced via cross-compile and verified with a Wine
-  spot check; verification on real Windows hardware is done through test
-  runs.
-- **Latency figures for large buffers are systematically higher on Windows
-  than on Linux** - this is not a measurement error but the page size.
-  Linux uses transparent huge pages (2 MiB), while Windows runs with 4 KiB
-  pages unless the `SeLockMemoryPrivilege` is held. The L2 TLB of current
-  CPUs typically holds 4096 entries, covering only 16 MiB with 4 KiB pages;
-  beyond that every access additionally costs a page walk. Measured on a
-  9950X3D: 27.2 ns against 14.9 ns at 96 MiB, and 80.9 against 62.6 ns at
-  DRAM. Latency curves are therefore only directly comparable within the
-  same operating system.
-- At cache-resident sizes the random bandwidth is **ALU- rather than
-  cache-limited**: what is measured there is essentially the address
-  computation, not the cache. This shows in Linux and Windows returning
-  practically identical figures there, and in different thread counts on
-  the same number of cores producing the same aggregate. The DRAM figures
-  are unaffected.
+- The Windows build is produced via cross-compile; verification on real
+  Windows hardware is done through test runs by users on that hardware.
+- **Windows latency figures depend on whether large pages were granted**
+  (see the `Pages` line in the system block). Without the
+  `SeLockMemoryPrivilege` (administrator rights plus the "Lock pages in
+  memory" local policy), the tool falls back to ordinary 4 KiB pages,
+  and the L2 TLB of current CPUs - typically 4096 entries - then covers
+  only about 16 MiB; every access beyond that additionally costs a page
+  walk. With large pages granted, Windows and Linux latency curves
+  should track closely; without them, only compare curves recorded under
+  the same page mode (visible in the CSV header of both runs).
+- `MEM_LARGE_PAGES` can fail even with the privilege granted if physical
+  memory is too fragmented - this becomes more likely the longer the
+  system has been running. The `Pages` line and the CSV `Pages` field
+  always report the mode actually achieved, not the mode requested.
+- CPU topology detection (physical cores, SMT siblings, L3 domains) can
+  be incomplete on unusual configurations (e.g. more than 64 logical
+  CPUs on Windows, where `GetLogicalProcessorInformation()` only sees
+  the first processor group). When detection is incomplete, the tool
+  falls back to treating every logical CPU as its own physical core with
+  a single L3 domain - the `Topology` line in the system block reports
+  this so it isn't mistaken for a measurement result.
+- 16 chains per thread for the random pointer chase is a fixed starting
+  value, not calibrated per platform. Too few chains would measure
+  latency rather than bandwidth; too many would exceed the per-core
+  miss-buffer count and stop improving throughput. If DRAM random
+  figures look lower than expected on a given CPU, this is the first
+  parameter to revisit.

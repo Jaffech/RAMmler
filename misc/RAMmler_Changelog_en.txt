@@ -3,6 +3,48 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.7.0  -  Physical cores instead of SMT threads for L1/L2, random as
+          pointer chase, large pages, STREAM copy counting
+--------------------------------------------------------------------------------
+  Semantic versioning with a leading 0 from this release on - the project
+  is not functionally complete. NO column is comparable with v6.x.
+
+  - Private levels (L1/L2) run one thread per PHYSICAL instead of per
+    logical core - two SMT siblings sharing one L1/L2 used to overbook
+    the level by a factor of 2. New topology detection as the basis;
+    incomplete detection falls back to the behaviour up to v6.1.
+  - ALL workers are pinned to cores, not just the latency thread - also
+    explains the previously open Linux/Windows gap in the L1 row. New
+    --nopin flag.
+  - Levels are measured at 75 % of their size instead of exactly 100 %,
+    otherwise accesses below the boundary skew the result.
+  - L3 distributed proportionally across domains, each at 75 % of its
+    OWN size (9950X3D: 72+24 MiB instead of a common denominator). Lower
+    bound 2x private L2 per thread, else fewer threads per domain or the
+    row is dropped.
+  - Random bandwidth rebuilt as a multi-chain pointer chase (Intel MLC's
+    method, 16 chains per thread) instead of xorshift, which only
+    measured the address generator at cache-resident sizes. One load per
+    access, chain inline in the block via Sattolo - prefetching thereby
+    impossible.
+  - Large pages: Windows via SeLockMemoryPrivilege/MEM_LARGE_PAGES with a
+    fallback, Linux via madvise(MADV_HUGEPAGE). Fixes the Windows latency
+    break at 16 MiB (TLB coverage). Mode reported in system block and CSV
+    header.
+  - Copy counts 2x size as STREAM/AIDA64 do instead of the previous
+    harmonic mean (a factor of 2 too low); random copy accordingly
+    16 instead of 8 bytes.
+  - New row DRAM NT: the same point with non-temporal stores, write/copy
+    only - comparable with AIDA64, without switching the rest of the
+    table (which would mislabel L1/L2).
+  - -fno-tree-loop-distribute-patterns moved into the Makefile instead of
+    a function attribute that blocked GCC's inlining. New "make verify"
+    target checks via objdump.
+  - Internal rework: a work-plan model replaces run_*_mt()/
+    run_*_private(), bench_latency() uses Sattolo as well (halved memory
+    requirement), splitmix64 replaces rand().
+
+--------------------------------------------------------------------------------
 v6.1  -  CSV logging of results, 4 GiB measurement point removed
 --------------------------------------------------------------------------------
   - After every run, CSV export: summary to summary_logs/, full

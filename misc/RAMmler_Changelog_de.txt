@@ -3,6 +3,48 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.7.0  -  Physische Kerne statt SMT-Threads fuer L1/L2, Random als
+          Zeigerjagd, grosse Seiten, Copy-Zaehlung nach STREAM
+--------------------------------------------------------------------------------
+  Ab dieser Version Semantic Versioning mit fuehrender 0 - das Projekt
+  ist funktional noch nicht abgeschlossen. KEINE Spalte ist mit v6.x
+  vergleichbar.
+
+  - Private Ebenen (L1/L2) laufen mit einem Thread je PHYSISCHEM statt
+    je logischem Kern - zwei SMT-Geschwister mit gemeinsamem L1/L2
+    ueberbuchten die Ebene bisher um Faktor 2. Neue Topologie-Erkennung
+    als Grundlage; bei Fehlschlag Ruckfall auf das Verhalten bis v6.1.
+  - ALLE Worker werden auf Kerne gepinnt, nicht mehr nur der
+    Latenz-Thread - erklaert zugleich die bisher offene
+    Linux/Windows-Differenz der L1-Zeile. Neues Flag --nopin.
+  - Gemessen wird bei 75 % der Ebenengroesse statt bei exakt 100 %,
+    sonst verfaelschen Zugriffe unterhalb der Grenze das Ergebnis.
+  - L3 proportional auf die Domains verteilt, jede bei 75 % ihrer
+    EIGENEN Groesse (9950X3D: 72+24 MiB statt gemeinsamem Nenner).
+    Untergrenze 2x privater L2 je Thread, sonst weniger Threads je
+    Domain oder die Zeile entfaellt.
+  - Random-Bandbreite komplett neu als mehrkettige Zeigerjagd
+    (Intel-MLC-Verfahren, 16 Ketten je Thread) statt xorshift, das bei
+    Cache-Groessen nur den Adressgenerator mass. Ein Load pro Zugriff,
+    Kette inline im Block per Sattolo - Prefetching damit unmoeglich.
+  - Grosse Seiten: Windows ueber SeLockMemoryPrivilege/MEM_LARGE_PAGES
+    mit Fallback, Linux ueber madvise(MADV_HUGEPAGE). Behebt den
+    Windows-Latenzknick bei 16 MiB (TLB-Abdeckung). Modus steht in
+    System-Block und CSV-Kopf.
+  - Copy zaehlt 2x size wie STREAM/AIDA64 statt des bisherigen
+    harmonischen Mittels (Faktor 2 zu niedrig); Random Copy entsprechend
+    16 statt 8 Byte.
+  - Neue Zeile DRAM NT: derselbe Punkt mit non-temporalen Stores, nur
+    Write/Copy - vergleichbar mit AIDA64, ohne die uebrige Tabelle
+    umzustellen (das wuerde L1/L2 falsch beschriften).
+  - -fno-tree-loop-distribute-patterns steht im Makefile statt als
+    Funktions-Attribut, das GCCs Inlining blockierte. Neues Ziel
+    "make verify" prueft per objdump.
+  - Interner Umbau: Arbeitsplan-Modell ersetzt run_*_mt()/
+    run_*_private(), bench_latency() nutzt ebenfalls Sattolo (halbierter
+    Speicherbedarf), splitmix64 ersetzt rand().
+
+--------------------------------------------------------------------------------
 v6.1  -  CSV-Protokollierung der Ergebnisse, 4-GiB-Messpunkt entfernt
 --------------------------------------------------------------------------------
   - Nach jedem Lauf CSV-Export: Zusammenfassung nach summary_logs/,
