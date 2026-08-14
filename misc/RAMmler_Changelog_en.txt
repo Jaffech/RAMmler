@@ -3,6 +3,26 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+v6.1  -  CSV logging of results, 4 GiB measurement point removed
+--------------------------------------------------------------------------------
+  - After every run, CSV export: summary to summary_logs/, full
+    measurement series (sweep, latency curve, summary) to
+    complete_logs/. File name RAMmler_DDMMYY_HHMM.csv, _2/_3/... suffix
+    on collision within the same minute.
+  - Separator ';' with decimal comma - readable as numbers straight away
+    in Excel/LibreOffice under a German locale, no import dialog.
+  - Both files share an identical header block (CPU, cache, threads, ISA
+    level, test set, etc.), so the summary stays interpretable on its
+    own. Unmeasured values are empty cells rather than "n/a"/0, keeping
+    the column structure identical across all test sets and letting
+    spreadsheets ignore them in charts/averages.
+  - Write errors (permissions, disk full) don't abort the run, only a
+    notice line. New --nolog flag to disable.
+  - 4 GiB measurement point removed (sits on the same DRAM plateau as
+    1/2 GiB on any target hardware, but costs disproportionate time).
+    Default allocation limit accordingly dropped from 4096 to 2048 MiB.
+
+--------------------------------------------------------------------------------
 v6.0  -  Own sequential kernels instead of memset/memcpy, level-specific
          summary, fixed ISA level for both platforms
 --------------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 /*
- * RAMmler v6.0 - RAM Bandwidth & Latency Benchmark
+ * RAMmler v6.1 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy ueber alle Testgroessen
  * Kompilierung Linux:   gcc -O3 -march=x86-64-v3 -o RAMmler RAMmler.c -lm -lpthread
  * Kompilierung Windows: x86_64-w64-mingw32-gcc -O3 -march=x86-64-v3 -static \
@@ -13,6 +13,8 @@
 #include <stdint.h>
 #include <time.h>
 #include <math.h>
+#include <errno.h>
+#include <sys/stat.h>   /* mkdir()/_mkdir() fuer die CSV-Log-Verzeichnisse */
 #include <immintrin.h>
 #include <pthread.h>
 
@@ -20,6 +22,7 @@
   #define WIN32_LEAN_AND_MEAN
   #include <windows.h>
   #include <malloc.h>   /* alloca() liegt unter MinGW hier statt in alloca.h */
+  #include <direct.h>   /* _mkdir() - MinGW kennt kein mkdir(path, mode) */
 #else
   #include <unistd.h>
   #include <sys/utsname.h>
@@ -34,16 +37,38 @@ static double BENCH_SEC = 1.5;
 #define MB              (1024ULL * 1024ULL)
 #define GB              (1024ULL * 1024ULL * 1024ULL)
 
+/* ─── CSV-Protokollierung (seit v6.1) ────────────────────────────────
+ * Zwei Verzeichnisse relativ zum Arbeitsverzeichnis: die Zusammenfassung
+ * getrennt von der vollstaendigen Messreihe, damit der Kurzvergleich
+ * mehrerer Laeufe/Rechner nicht jedes Mal aus einer 50-zeiligen Datei
+ * herausgesucht werden muss.
+ * Trennzeichen ';' mit Dezimal-KOMMA - das ist die Kombination, die
+ * Excel/LibreOffice bei deutscher Gebietsschema-Einstellung ohne
+ * Import-Dialog direkt als Zahlen einliest. Bei Punkt-Dezimaltrennung
+ * kaemen dieselben Spalten dort als Text an und liessen sich weder
+ * sortieren noch diagrammieren. */
+#define LOG_DIR_SUMMARY   "summary_logs"
+#define LOG_DIR_COMPLETE  "complete_logs"
+
 /* 4/8 KiB bewusst entfernt - keine aktuelle (>2019) Desktop-/Mobile-/
  * Server-CPU hat mehr einen L1-Cache dieser Groesse, typisch sind heute
  * >= 16 KiB (z.B. 32-48 KiB bei Zen4/5, 48 KiB bei aktuellen Intel
  * P-Cores). 48 KiB (haeufige L1-Obergrenze, u.a. 9800X3D) und 96 MiB
- * (9800X3D V-Cache-Groesse) zusaetzlich als eigene Messpunkte ergaenzt. */
+ * (9800X3D V-Cache-Groesse) zusaetzlich als eigene Messpunkte ergaenzt.
+ *
+ * 4 GiB seit v6.1 entfernt: der Punkt liegt bei jeder bekannten
+ * Zielhardware weit jenseits des groessten L3 (aktuell max. 128 MiB
+ * aggregiert) und damit im selben DRAM-Plateau wie 1 und 2 GiB - er
+ * liefert also keinen zusaetzlichen Erkenntniswert, kostet aber
+ * ueberproportional Zeit (Fisher-Yates-Setup der Latenzkette,
+ * Puffer-Initialisierung) und 8 GiB Allokation fuer buf_a+buf_b. Der
+ * DRAM-Punkt der Zusammenfassung haengt ohnehin an 8x l3_total, nicht
+ * an der groessten Testgroesse. */
 static const size_t TEST_SIZES[] = {
     16*KB, 32*KB, 48*KB, 64*KB, 128*KB, 256*KB, 512*KB,
     1*MB, 2*MB, 4*MB, 8*MB, 16*MB, 32*MB, 64*MB, 96*MB,
     128*MB, 256*MB, 512*MB,
-    1*GB, 2*GB, 4*GB
+    1*GB, 2*GB
 };
 #define N_SIZES  (int)(sizeof(TEST_SIZES)/sizeof(TEST_SIZES[0]))
 
@@ -52,7 +77,7 @@ static const size_t LAT_SIZES[] = {
     1*MB, 2*MB, 4*MB, 6*MB, 8*MB, 12*MB, 16*MB,
     24*MB, 32*MB, 48*MB, 64*MB, 96*MB, 128*MB,
     192*MB, 256*MB, 384*MB, 512*MB,
-    768*MB, 1*GB, 2*GB, 4*GB
+    768*MB, 1*GB, 2*GB
 };
 #define N_LAT  (int)(sizeof(LAT_SIZES)/sizeof(LAT_SIZES[0]))
 
@@ -90,6 +115,20 @@ typedef struct {
     double rnd_write;
     double rnd_copy;
 } BWRow;
+
+/* Eine Zeile der Zusammenfassung (L1/L2/L3/DRAM). Seit v6.1 auf
+ * Dateiebene statt lokal in main(), weil der CSV-Export sie als
+ * Parametertyp braucht - inhaltlich unveraendert.
+ * size ist bei priv=1 die Groesse JE THREAD (privater Puffer), bei
+ * priv=0 die Gesamtgroesse des geteilten Puffers. */
+typedef struct {
+    BWRow  bw;
+    double lat;
+    size_t size;
+    int    threads;   /* tatsaechlich verwendete Threads */
+    int    priv;      /* 1 = privater Puffer je Thread */
+    int    valid;
+} SumRow;
 
 /* ─── Cache-Groessen-Erkennung ──────────────────────────────────────
  * Nutzt sysconf() (glibc/Linux-Erweiterung), um L1/L2/L3-Groessen
@@ -1319,8 +1358,8 @@ static void fmt_size_precise(char *out, size_t sz) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  RAMmler v6.0" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
-        GRAY "  Sequential & Random  |  Read / Write / Copy  |  16 KiB --> 4 GiB\n" RESET);
+        "  RAMmler v6.1" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        GRAY "  Sequential & Random  |  Read / Write / Copy  |  16 KiB --> 2 GiB\n" RESET);
     sep(1, 80);
 }
 
@@ -1540,11 +1579,16 @@ static void print_advanced_settings(void) {
     sep(0, 80);
     printf(GRAY
            "  ./RAMmler -fast         -- faster run (0.5s/test)\n"
-           "  ./RAMmler 2048          -- max 2 GiB buffer\n"
+           "  ./RAMmler 1024          -- max 1 GiB buffer\n"
            "  ./RAMmler -y            -- skip menu (for scripts)\n"
            "  ./RAMmler -t 1          -- force single-threaded (compare)\n"
            "  ./RAMmler -s seq        -- run only sequential tests\n"
            "  ./RAMmler -y -s rnd     -- scripted random-only run\n"
+           "  ./RAMmler --nolog       -- do not write CSV log files\n"
+           "\n"
+           "  Results are written to " LOG_DIR_SUMMARY "/ and "
+           LOG_DIR_COMPLETE "/\n"
+           "  as CSV (';' separated, decimal comma).\n"
            "\n"
            "  Tip: root + performance governor for more precise values\n"
            "        sudo taskset -c 0 ./RAMmler\n" RESET);
@@ -1601,7 +1645,7 @@ static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT],
         "  1 MiB","  2 MiB","  4 MiB","  6 MiB","  8 MiB"," 12 MiB"," 16 MiB",
         " 24 MiB"," 32 MiB"," 48 MiB"," 64 MiB"," 96 MiB","128 MiB",
         "192 MiB","256 MiB","384 MiB","512 MiB",
-        "768 MiB","  1 GiB","  2 GiB","  4 GiB"
+        "768 MiB","  1 GiB","  2 GiB"
     };
     double max_lat = 0;
     int measured = 0;
@@ -1646,6 +1690,262 @@ static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT],
            YELLOW " # " RESET "L3   "
            ORANGE " # " RESET "DRAM\n");
     (void)measured;
+}
+
+/* ─── CSV-Export ─────────────────────────────────────────────────────
+ *
+ * Geschrieben wird ERST nach vollstaendigem Testlauf, direkt vor dem
+ * Freigeben der Puffer - alle Werte liegen dann bereits in rows[],
+ * lats[] und sum[] vor, es wird nichts nachgemessen. Ein
+ * Schreibfehler (kein Schreibrecht im Arbeitsverzeichnis, volle Platte)
+ * bricht den Lauf nicht ab: die Ergebnisse stehen zu diesem Zeitpunkt
+ * schon vollstaendig im Terminal, ein Abbruch wuerde nur die
+ * Bildschirmausgabe entwerten. Stattdessen Hinweiszeile.
+ *
+ * Nicht gemessene Werte werden als LEERE Zelle geschrieben, nicht als
+ * "n/a" oder 0: die Spaltenstruktur bleibt damit ueber alle Test-Sets
+ * hinweg identisch (ein Latency-Only-Lauf hat dieselben Spalten wie ein
+ * All-Tests-Lauf), und Tabellenkalkulationen ignorieren leere Zellen in
+ * Diagrammen und Mittelwerten, waehrend 0 die Skalen verzerren wuerde. */
+
+/* ';' im Freitext (CPU-Modell, Kernel-String) wuerde die Spalten
+ * verschieben - daher durch ',' ersetzt. */
+static const char *csv_text(char *buf, size_t n, const char *s) {
+    size_t i = 0;
+    if (n == 0) return buf;
+    for (; s[i] && i + 1 < n; i++) buf[i] = (s[i] == ';') ? ',' : s[i];
+    buf[i] = '\0';
+    return buf;
+}
+
+/* Zahl mit Dezimalkomma; negative Werte gelten als "nicht gemessen" und
+ * ergeben eine leere Zelle. Die Ersetzung ist zulaessig, weil das
+ * Programm die Locale nie umstellt und printf daher immer '.' liefert. */
+static const char *csv_num(char *buf, size_t n, double v, int prec) {
+    if (n == 0) return buf;
+    if (v < 0) { buf[0] = '\0'; return buf; }
+    snprintf(buf, n, "%.*f", prec, v);
+    for (char *p = buf; *p; p++) if (*p == '.') *p = ',';
+    return buf;
+}
+
+/* Groessenlabel ohne die Spaltenpolsterung von fmt_size_precise() und
+ * ebenfalls mit Dezimalkomma (z.B. "1,5 GiB"). Die maschinenlesbare
+ * Groesse steht ohnehin als Byte-Zahl in der Nachbarspalte. */
+static const char *csv_size(char *buf, size_t n, size_t sz) {
+    char tmp[16];
+    fmt_size_precise(tmp, sz);
+    const char *p = tmp;
+    while (*p == ' ') p++;
+    snprintf(buf, n, "%s", p);
+    for (char *q = buf; *q; q++) if (*q == '.') *q = ',';
+    return buf;
+}
+
+/* Rueckgabe: 1 = Verzeichnis existiert danach. EEXIST ist der Normalfall
+ * ab dem zweiten Lauf und kein Fehler. */
+static int ensure_dir(const char *path) {
+#ifdef _WIN32
+    if (_mkdir(path) == 0) return 1;
+#else
+    if (mkdir(path, 0755) == 0) return 1;
+#endif
+    return (errno == EEXIST);
+}
+
+/* Dateiname: RAMmler_TTMMJJ_HHMM.csv (12.08.26 15:52 -> 120826_1552).
+ * Beide Zeitstempel entstehen aus EINEM time()-Aufruf, sonst koennten
+ * Dateiname und Kopfzeile bei einem Minutenwechsel auseinanderlaufen. */
+static void log_stamps(char *fname, size_t nf, char *human, size_t nh) {
+    time_t t = time(NULL);
+    struct tm *tmv = localtime(&t);
+    if (!tmv) {
+        snprintf(fname, nf, "unknown");
+        snprintf(human, nh, "unknown");
+        return;
+    }
+    strftime(fname, nf, "%d%m%y_%H%M", tmv);
+    strftime(human, nh, "%d.%m.%Y %H:%M:%S", tmv);
+}
+
+/* Zwei Laeufe innerhalb derselben Minute wuerden sonst auf denselben
+ * Dateinamen fallen und der zweite den ersten ueberschreiben - genau der
+ * Fall bei kurzen -fast-Vergleichslaeufen. Bei Kollision wird "_2",
+ * "_3", ... angehaengt; das Grundschema bleibt unveraendert. */
+static void log_path(char *out, size_t n, const char *dir, const char *stamp) {
+    snprintf(out, n, "%s/RAMmler_%s.csv", dir, stamp);
+    for (int i = 2; i < 100; i++) {
+        FILE *probe = fopen(out, "r");
+        if (!probe) return;
+        fclose(probe);
+        snprintf(out, n, "%s/RAMmler_%s_%d.csv", dir, stamp, i);
+    }
+}
+
+/* Kopfblock - in BEIDEN Dateien identisch, damit auch die reine
+ * Zusammenfassung ohne die Vollversion interpretierbar bleibt (Screenshot-
+ * Ersatz: CPU, Cache-Groessen, Threadzahl und ISA-Level bestimmen die
+ * Zahlen mindestens so stark wie der RAM selbst). */
+static void csv_write_meta(FILE *f, const CacheInfo *c, int threads,
+                            int threads_manual, TestSet set, size_t max_mb,
+                            const char *stamp_human) {
+    OSInfo u; get_os_info(&u);
+    char cpu_model[128];
+    detect_cpu_model(cpu_model, sizeof(cpu_model));
+    double ram_gib = detect_ram_gib();
+    char t1[192], t2[192], s1[32], s2[32], s3[32], num[32];
+
+    fprintf(f, "RAMmler;v6.1\n");
+    fprintf(f, "Timestamp;%s\n", stamp_human);
+    fprintf(f, "CPU;%s\n", csv_text(t1, sizeof(t1), cpu_model));
+    if (ram_gib > 0) fprintf(f, "RAM;%s GiB\n", csv_num(num, sizeof(num), ram_gib, 0));
+    else             fprintf(f, "RAM;unknown\n");
+    snprintf(t2, sizeof(t2), "%s %s", u.sysname, u.release);
+    fprintf(f, "Kernel;%s\n", csv_text(t1, sizeof(t1), t2));
+    fprintf(f, "Cache L1;%s\n", csv_size(s1, sizeof(s1), c->l1));
+    fprintf(f, "Cache L2;%s\n", csv_size(s2, sizeof(s2), c->l2));
+    /* Bei heterogenen CCDs beide Werte, analog zum System-Block auf dem
+     * Bildschirm - ohne den Zusatz waere aus der Datei nicht ersichtlich,
+     * dass nur ein Teil der Kerne den grossen L3 sieht. */
+    if (c->l3_min < c->l3) {
+        char s4[32];
+        fprintf(f, "Cache L3;%s + %s\n",
+                csv_size(s3, sizeof(s3), c->l3), csv_size(s4, sizeof(s4), c->l3_min));
+    } else {
+        fprintf(f, "Cache L3;%s\n", csv_size(s3, sizeof(s3), c->l3));
+    }
+    fprintf(f, "Cache L3 total;%s\n", csv_size(s1, sizeof(s1), c->l3_total));
+    fprintf(f, "Threads;%d (%s)\n", threads,
+            threads_manual ? "manual" : "auto-detected");
+    fprintf(f, "Build;%s\n", build_isa_level());
+    fprintf(f, "Test Set;%s\n", set_name[set]);
+    fprintf(f, "Time/Test;%s s\n", csv_num(num, sizeof(num), BENCH_SEC, 1));
+    fprintf(f, "Max Alloc;%llu MiB\n", (unsigned long long)max_mb);
+    fprintf(f, "\n");
+}
+
+/* Zusammenfassung - steht in beiden Dateien, in summary_logs als
+ * einziger Datenblock. */
+static void csv_write_summary(FILE *f, const SumRow *sum) {
+    char sz[32], n1[32], n2[32], n3[32], n4[32], n5[32], n6[32], n7[32];
+    fprintf(f, "Summary (bandwidth in GB/s, latency in ns)\n");
+    fprintf(f, "Level;Size;Bytes;Threads;Buffer;"
+               "SeqRead;SeqWrite;SeqCopy;RndRead;RndWrite;RndCopy;Latency\n");
+    for (int l = 0; l < 4; l++) {
+        if (!sum[l].valid) continue;
+        const BWRow *b = &sum[l].bw;
+        int bw = sum[l].bw.valid;
+        fprintf(f, "%s;%s;%llu;", lvl_name[l],
+                csv_size(sz, sizeof(sz), sum[l].size),
+                (unsigned long long)sum[l].size);
+        if (bw) fprintf(f, "%d;", sum[l].threads);
+        else    fprintf(f, ";");
+        fprintf(f, "%s;", sum[l].priv ? "private" : "shared");
+        fprintf(f, "%s;%s;%s;%s;%s;%s;%s\n",
+                csv_num(n1, sizeof(n1), bw ? b->seq_read  : -1.0, 3),
+                csv_num(n2, sizeof(n2), bw ? b->seq_write : -1.0, 3),
+                csv_num(n3, sizeof(n3), bw ? b->seq_copy  : -1.0, 3),
+                csv_num(n4, sizeof(n4), bw ? b->rnd_read  : -1.0, 3),
+                csv_num(n5, sizeof(n5), bw ? b->rnd_write : -1.0, 3),
+                csv_num(n6, sizeof(n6), bw ? b->rnd_copy  : -1.0, 3),
+                csv_num(n7, sizeof(n7), sum[l].lat, 2));
+    }
+    /* Ohne diesen Hinweis waere die Size-Spalte fuer L1/L2
+     * missverstaendlich: dort steht die Groesse JE THREAD, das Aggregat
+     * ist die Summe ueber alle Threads. */
+    fprintf(f, "Note;L1/L2 size is per thread (private buffer), "
+               "aggregate = sum over threads\n");
+}
+
+/* Vollstaendige Sweep-Tabelle. Sequential und Random stehen in EINER
+ * Tabelle nebeneinander statt in zwei Bloecken - beide teilen sich die
+ * Groessenachse, so laesst sich je Zeile direkt vergleichen. */
+static void csv_write_bandwidth(FILE *f, const BWRow *rows, const CacheInfo *c) {
+    char sz[32], n1[32], n2[32], n3[32], n4[32], n5[32], n6[32];
+    fprintf(f, "Bandwidth sweep (GB/s)\n");
+    fprintf(f, "Size;Bytes;Level;"
+               "SeqRead;SeqWrite;SeqCopy;RndRead;RndWrite;RndCopy\n");
+    for (int i = 0; i < N_SIZES; i++) {
+        if (!rows[i].valid) continue;
+        fprintf(f, "%s;%llu;%s;%s;%s;%s;%s;%s;%s\n",
+                csv_size(sz, sizeof(sz), TEST_SIZES[i]),
+                (unsigned long long)TEST_SIZES[i],
+                lvl_name[cache_level_of(TEST_SIZES[i], c)],
+                csv_num(n1, sizeof(n1), rows[i].seq_read,  3),
+                csv_num(n2, sizeof(n2), rows[i].seq_write, 3),
+                csv_num(n3, sizeof(n3), rows[i].seq_copy,  3),
+                csv_num(n4, sizeof(n4), rows[i].rnd_read,  3),
+                csv_num(n5, sizeof(n5), rows[i].rnd_write, 3),
+                csv_num(n6, sizeof(n6), rows[i].rnd_copy,  3));
+    }
+    /* Die Zeilenbeschriftung nennt die GESAMTgroesse; welche Cache-Ebene
+     * ein Thread tatsaechlich trifft, bestimmt Groesse/Threads. Ohne den
+     * Hinweis wuerde die Level-Spalte in der Datei ueberinterpretiert -
+     * genau der Punkt, weswegen die Zusammenfassung seit v6.0
+     * eigenstaendig misst. */
+    fprintf(f, "Note;Level refers to total size; each thread works on "
+               "size/threads (see summary for per-level measurements)\n");
+}
+
+static void csv_write_latency(FILE *f, const double *lats, const CacheInfo *c) {
+    char sz[32], n1[32];
+    fprintf(f, "Latency curve (ns, pointer chasing, single-threaded)\n");
+    fprintf(f, "Size;Bytes;Level;Latency\n");
+    for (int i = 0; i < N_LAT; i++) {
+        if (lats[i] < 0) continue;
+        fprintf(f, "%s;%llu;%s;%s\n",
+                csv_size(sz, sizeof(sz), LAT_SIZES[i]),
+                (unsigned long long)LAT_SIZES[i],
+                lvl_name[cache_level_of(LAT_SIZES[i], c)],
+                csv_num(n1, sizeof(n1), lats[i], 2));
+    }
+}
+
+/* Schreibt beide Dateien. Rueckgabe: 1 = beide geschrieben, 0 = mindestens
+ * eine nicht (Pfade in out_* sind dann nur teilweise gefuellt). */
+static int csv_write_logs(const BWRow *rows, const double *lats,
+                           const SumRow *sum, const CacheInfo *cache,
+                           int threads, int threads_manual, TestSet set,
+                           size_t max_mb, int run_seq, int run_rnd, int run_lat,
+                           char *out_sum, size_t out_sum_n,
+                           char *out_full, size_t out_full_n) {
+    char stamp[32], human[64];
+    log_stamps(stamp, sizeof(stamp), human, sizeof(human));
+    out_sum[0] = out_full[0] = '\0';
+    int ok = 1;
+
+    if (ensure_dir(LOG_DIR_SUMMARY)) {
+        log_path(out_sum, out_sum_n, LOG_DIR_SUMMARY, stamp);
+        FILE *f = fopen(out_sum, "w");
+        if (f) {
+            csv_write_meta(f, cache, threads, threads_manual, set, max_mb, human);
+            csv_write_summary(f, sum);
+            fclose(f);
+        } else { out_sum[0] = '\0'; ok = 0; }
+    } else ok = 0;
+
+    if (ensure_dir(LOG_DIR_COMPLETE)) {
+        log_path(out_full, out_full_n, LOG_DIR_COMPLETE, stamp);
+        FILE *f = fopen(out_full, "w");
+        if (f) {
+            csv_write_meta(f, cache, threads, threads_manual, set, max_mb, human);
+            /* Bloecke, zu denen es keine Messung gab, entfallen ganz -
+             * eine Kopfzeile ohne Datenzeilen darunter waere in einer
+             * Tabellenkalkulation nur irrefuehrend. */
+            if (run_seq || run_rnd) {
+                csv_write_bandwidth(f, rows, cache);
+                fprintf(f, "\n");
+            }
+            if (run_lat) {
+                csv_write_latency(f, lats, cache);
+                fprintf(f, "\n");
+            }
+            csv_write_summary(f, sum);
+            fclose(f);
+        } else { out_full[0] = '\0'; ok = 0; }
+    } else ok = 0;
+
+    return ok;
 }
 
 #ifdef _WIN32
@@ -1755,14 +2055,24 @@ int main(int argc, char *argv[]) {
 #ifdef _WIN32
     enable_ansi_console();
 #endif
-    size_t  max_mb          = 4096;
+    /* Default folgt der groessten Testgroesse (seit v6.1 2 GiB statt
+     * 4 GiB) - ein hoeheres Limit wuerde nur eine groessere Zahl im
+     * System-Block anzeigen, ohne dass eine Testgroesse davon Gebrauch
+     * macht. */
+    size_t  max_mb          = 2048;
     int     fast            = 0;
     int     skip_menu       = 0;
     int     threads_override = 0;
+    /* CSV-Protokoll ist Standardverhalten - --nolog fuer Laeufe, die
+     * nichts im Dateisystem hinterlassen sollen (schreibgeschuetztes
+     * Verzeichnis, wiederholte Skript-Laeufe, Fremdrechner). */
+    int     write_logs      = 1;
     TestSet set             = SET_ALL;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-fast") == 0 || strcmp(argv[i], "--fast") == 0)
             fast = 1;
+        else if (strcmp(argv[i], "--nolog") == 0)
+            write_logs = 0;
         else if (strcmp(argv[i], "-y") == 0 || strcmp(argv[i], "--yes") == 0)
             skip_menu = 1;
         else if ((strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "--threads") == 0)
@@ -1880,7 +2190,7 @@ int main(int argc, char *argv[]) {
     /* Puffer werden nur alloziert, wenn Sequential- oder Random-Tests
      * ueberhaupt laufen - im Latency-Only-Modus alloziert
      * bench_latency() ihren Speicher selbst, die hier sonst reservierten
-     * 2x Puffergroesse (Default: 2x 4 GiB) waeren komplett ungenutzt und
+     * 2x Puffergroesse (Default: 2x 2 GiB) waeren komplett ungenutzt und
      * wuerden den Modus auf RAM-knappen Systemen unnoetig einschraenken.
      * free(NULL) ist unproblematisch, daher kein Sonderfall am Ende
      * noetig. */
@@ -1980,15 +2290,6 @@ int main(int argc, char *argv[]) {
      * Kosten sind vier Messbloecke statt einem; dafuer stehen in der
      * Zusammenfassung erstmals Werte, deren Zeilenbeschriftung mit der
      * tatsaechlich gemessenen Ebene uebereinstimmt. */
-    typedef struct {
-        BWRow  bw;
-        double lat;
-        size_t size;      /* je Thread (L1/L2) bzw. gesamt (L3/DRAM) */
-        int    threads;   /* tatsaechlich verwendete Threads */
-        int    priv;      /* 1 = privater Puffer je Thread */
-        int    valid;
-    } SumRow;
-
     SumRow sum[4];
     for (int l = 0; l < 4; l++) {
         sum[l].bw.valid = 0;
@@ -2171,6 +2472,24 @@ int main(int argc, char *argv[]) {
     else
         printf(GRAY "  (Latency in ns  |  DRAM point = 8x total L3 = %s)\n" RESET,
                have[3] ? used[3] : "n/a");
+
+    /* Protokollierung erst hier: alle Werte liegen vor, die
+     * Bildschirmausgabe ist vollstaendig. Ein Fehlschlag wird gemeldet,
+     * beendet den Lauf aber nicht mit Fehlercode - die Messung selbst war
+     * erfolgreich und steht im Terminal. */
+    if (write_logs) {
+        char p_sum[512], p_full[512];
+        int ok = csv_write_logs(rows, lats, sum, &cache, threads,
+                                threads_manual, set, max_mb,
+                                run_seq, run_rnd, run_lat,
+                                p_sum, sizeof(p_sum), p_full, sizeof(p_full));
+        printf("\n");
+        if (p_sum[0])  printf(GRAY "  Summary log   " RESET CYAN "%s\n" RESET, p_sum);
+        if (p_full[0]) printf(GRAY "  Complete log  " RESET CYAN "%s\n" RESET, p_full);
+        if (!ok)
+            printf(RED "  Could not write all log files" RESET GRAY
+                   " (check write permissions in the current directory)\n" RESET);
+    }
 
     printf(GRAY DIM
            "\n  Tip: for flags & performance tips, see [8] Advanced Settings"

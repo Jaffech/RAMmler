@@ -3,6 +3,27 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+v6.1  -  CSV-Protokollierung der Ergebnisse, 4-GiB-Messpunkt entfernt
+--------------------------------------------------------------------------------
+  - Nach jedem Lauf CSV-Export: Zusammenfassung nach summary_logs/,
+    komplette Messreihe (Sweep, Latenzkurve, Zusammenfassung) nach
+    complete_logs/. Dateiname RAMmler_TTMMJJ_HHMM.csv, bei Kollision
+    innerhalb derselben Minute Suffix _2, _3, ...
+  - Trennzeichen ';' mit Dezimalkomma - direkt als Zahlen lesbar in
+    Excel/LibreOffice unter deutschem Gebietsschema, ohne Import-Dialog.
+  - Beide Dateien mit identischem Kopfblock (CPU, Cache, Threads,
+    ISA-Level, Test-Set etc.), damit die Zusammenfassung auch allein
+    interpretierbar bleibt. Nicht gemessene Werte als leere Zelle statt
+    "n/a"/0, damit die Spaltenstruktur ueber alle Test-Sets gleich
+    bleibt und Tabellenkalkulationen sie in Diagrammen/Mittelwerten
+    ignorieren.
+  - Schreibfehler (Rechte, volle Platte) brechen den Lauf nicht ab, nur
+    Hinweiszeile. Neues Flag --nolog zum Abschalten.
+  - Messpunkt 4 GiB entfernt (liegt bei jeder Zielhardware im selben
+    DRAM-Plateau wie 1/2 GiB, kostet aber unverhaeltnismaessig Zeit).
+    Default-Allokationslimit entsprechend von 4096 auf 2048 MiB.
+
+--------------------------------------------------------------------------------
 v6.0  -  Eigene Sequential-Kernel statt memset/memcpy, ebenen-spezifische
          Zusammenfassung, fester ISA-Level fuer beide Plattformen
 --------------------------------------------------------------------------------
