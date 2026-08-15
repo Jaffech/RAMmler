@@ -1,5 +1,5 @@
 /*
- * RAMmler 0.7.2 - RAM Bandwidth & Latency Benchmark
+ * RAMmler 0.7.3 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy ueber alle Testgroessen
  *
  * Beide Buildflags sind verhaltensrelevant und muessen gesetzt sein,
@@ -1290,24 +1290,99 @@ static void barrier_wait(StartBarrier *b) {
 static StartBarrier *g_bench_bar = NULL;
 static void bench_sync(void) { barrier_wait(g_bench_bar); }
 
-/* Groesste relative Streuung (max-min bezogen auf den Median), die
- * waehrend des Laufs in einem Messpunkt aufgetreten ist. Ein hoher Wert
- * heisst, dass die Fenster desselben Punktes stark auseinanderlagen -
- * also Fremdlast, Taktwechsel oder thermische Effekte im Spiel waren.
- * Wird am Ende ausgewiesen, damit ein verrauschter Lauf nicht als
- * belastbares Ergebnis missverstanden wird. */
+/* ─── Nachlauflast (seit 0.7.3) ──────────────────────────────────────
+ *
+ * Die Threads begannen seit 0.7.2 synchron (bench_sync), hoerten aber
+ * einzeln auf: wer zuletzt fertig wurde, mass seine letzten Fenster bei
+ * fallender Konkurrenz - im Extremfall allein. Der noetige Versatz
+ * entsteht von selbst, denn ein Fenster endet erst nach dem naechsten
+ * VOLLSTAENDIGEN Batch, und batch wird je Thread getrennt kalibriert:
+ * liegt ein Pass knapp unter der Fensterlaenge, kippt die Passzahl je
+ * Fenster zwischen 1 und 2, und der Versatz betraegt ein ganzes Fenster.
+ * Ueber neun Fenster summiert sich das auf fast 100 ms.
+ *
+ * Messbar war es daran, dass die Ausreisser fast ausschliesslich im
+ * LETZTEN Fenster lagen (351 von 369 Faellen bei 16 Threads) und ihr
+ * Faktor mit der Threadzahl skalierte (max. 3,8x bei 4, max. 12,1x bei
+ * 16 Threads). Auf echter Hardware kommt hinzu, dass ein allein
+ * laufender Thread nicht nur mehr Bandbreite bekommt, sondern die Ebene
+ * wechselt: was zu sechzehnt den L3 ueberlaeuft, liegt allein im L2 -
+ * daher Faktoren jenseits der Threadzahl.
+ *
+ * Der Median hat das weggefiltert, das Guetemass nicht; es meldete
+ * dadurch auf jeder Maschine vierstellige Werte.
+ *
+ * Loesung: ein Thread, der seine Fenster durch hat, meldet sich fertig
+ * und laeuft UNGEMESSEN weiter, bis alle fertig sind - die Last bleibt
+ * damit ueber die gesamte Messung konstant. Bewusst KEINE Barriere je
+ * Fenster: die Zahl der Barrieredurchlaeufe muesste dann ueber alle
+ * Threads identisch sein, was bei aus der Per-Thread-Groesse
+ * abgeleiteten Fensterzahlen (seq_runs_for(), Restaufgabe in
+ * plan_split()) nicht garantiert ist - und ein wartender Thread erzeugt
+ * keine Speicherlast, verschoebe die Konkurrenz also erneut. */
+typedef struct { volatile int arrived; volatile int target; } DoneCount;
+static DoneCount *g_bench_done = NULL;
+
+static void bench_done_mark(void) {
+    if (g_bench_done)
+        __atomic_add_fetch(&g_bench_done->arrived, 1, __ATOMIC_SEQ_CST);
+}
+static int bench_done_all(void) {
+    return !g_bench_done ||
+           __atomic_load_n(&g_bench_done->arrived, __ATOMIC_ACQUIRE) >=
+           __atomic_load_n(&g_bench_done->target,  __ATOMIC_RELAXED);
+}
+
+/* Groesste relative Streuung, die waehrend des Laufs in einem Messpunkt
+ * aufgetreten ist. Ein hoher Wert heisst, dass die Fenster desselben
+ * Punktes auseinanderlagen - also Fremdlast, Taktwechsel oder thermische
+ * Effekte im Spiel waren. Wird am Ende ausgewiesen, damit ein
+ * verrauschter Lauf nicht als belastbares Ergebnis missverstanden wird.
+ *
+ * Seit 0.7.3 der QUARTILSABSTAND (q3-q1) statt der Spannweite
+ * (max-min). Die Spannweite wird von einem einzigen Fenster bestimmt,
+ * waehrend der ausgegebene Wert der Median ist und gegen genau das
+ * robust sein soll - das Guetemass widersprach damit der Zahl, die es
+ * bewertet, und war nach oben unbegrenzt (gemessen: 6563 % auf einem
+ * frisch gestarteten, leerlaufenden 9800X3D, 24 % im selben Lauf mit
+ * -t 1). Der Quartilsabstand beschreibt die mittlere Haelfte der
+ * Fenster und bleibt von einzelnen Ausreissern unberuehrt.
+ *
+ * Zusaetzlich wird die FUNDSTELLE festgehalten. Ohne sie ist die Zeile
+ * nicht handlungsfaehig: sie sagt, dass etwas gestreut hat, aber nicht
+ * wo. g_cur_label fuellt progress() vor jedem Messpunkt.
+ *
+ * Die Zuordnung passiert bewusst NICHT im Worker, sondern in run_plan()
+ * nach dem Join (spread_label_if_new): mehrere Threads desselben Punktes
+ * koennen den Rekord gleichzeitig setzen, und zwei parallele snprintf()
+ * auf denselben Puffer sind ein Data Race - auch wenn beide dieselbe
+ * Zeichenkette schreiben wollen. Nach dem Join laeuft nur noch der
+ * Hauptthread, und der weiss ohnehin, welcher Punkt gerade lief. */
 static volatile int g_spread_max_pct = 0;
+static char g_spread_where[64] = "";
+static char g_cur_label[64]    = "";
 
 static void bench_note_spread(const double *sorted, int n) {
-    if (n < 3) return;
+    if (n < 5) return;
     double med = sorted[n/2];
     if (med <= 0) return;
-    int pct = (int)((sorted[n-1] - sorted[0]) / med * 100.0 + 0.5);
+    /* k = n/4 trifft bei allen vorkommenden Fensterzahlen die Quartile:
+     * n=11 -> [2],[8]   n=9 -> [2],[6]   n=7 -> [1],[5]. */
+    int k = n / 4;
+    int pct = (int)((sorted[n-1-k] - sorted[k]) / med * 100.0 + 0.5);
     int cur = __atomic_load_n(&g_spread_max_pct, __ATOMIC_RELAXED);
     while (pct > cur &&
            !__atomic_compare_exchange_n(&g_spread_max_pct, &cur, pct, 0,
                                         __ATOMIC_RELAXED, __ATOMIC_RELAXED))
         ; /* cur wurde bei Fehlschlag aktualisiert */
+}
+
+static int spread_snapshot(void) {
+    return __atomic_load_n(&g_spread_max_pct, __ATOMIC_RELAXED);
+}
+static void spread_label_if_new(int before) {
+    if (__atomic_load_n(&g_spread_max_pct, __ATOMIC_RELAXED) > before)
+        snprintf(g_spread_where, sizeof(g_spread_where), "%s", g_cur_label);
 }
 
 /* ─── Eigene Kernel statt memset()/memcpy() ──────────────────────────
@@ -1500,6 +1575,13 @@ static inline void seq_copy_nt_pass(uint64_t *__restrict d,
         } while (t1 - t0 < SEQ_WINDOW_NS);                                  \
         samples[r] = (double)(BYTES_PER_PASS) * (double)passes              \
                      / ((double)(t1 - t0) / 1e9) / 1e9;                     \
+    }                                                                       \
+    /* Nachlauf: weiterarbeiten, bis der letzte Thread durch ist - sonst  \
+     * misst genau dieser seine letzten Fenster bei fallender Konkurrenz. \
+     * Ungemessen, nur als Last (siehe bench_done_mark). */               \
+    bench_done_mark();                                                      \
+    while (!bench_done_all()) {                                             \
+        PASS; __asm__ __volatile__("" ::: "memory");                        \
     }                                                                       \
     qsort(samples, runs, sizeof(double), cmp_double);                       \
     bench_note_spread(samples, runs)
@@ -1999,18 +2081,28 @@ static void *job_thread(void *arg) {
 static double run_plan(const WorkPlan *p, ReadFn rfn, WriteFn wfn, CopyFn cfn,
                        PrepFn prep, char *buf, char *src) {
     if (p->n <= 0) return -1.0;
+    /* Stand des Streuungsrekords vor diesem Punkt - liegt er danach
+     * hoeher, stammt der Rekord von hier und bekommt dessen Label. */
+    int spread_before = spread_snapshot();
     if (p->n == 1 && p->cpu[0] < 0) {
+        double r;
         if (prep) prep((cfn ? src : buf) + p->off[0], p->len[0]);
-        if (rfn) return rfn(buf + p->off[0], p->len[0]);
-        if (wfn) return wfn(buf + p->off[0], p->len[0]);
-        return cfn(buf + p->off[0], src + p->off[0], p->len[0]);
+        if      (rfn) r = rfn(buf + p->off[0], p->len[0]);
+        else if (wfn) r = wfn(buf + p->off[0], p->len[0]);
+        else          r = cfn(buf + p->off[0], src + p->off[0], p->len[0]);
+        spread_label_if_new(spread_before);
+        return r;
     }
     pthread_t tid[MAX_THREADS];
     Job jobs[MAX_THREADS];
     StartBarrier bar = { 0, 0, p->n };
-    /* Ab hier koennen die Kernel ueber bench_sync() synchronisieren -
-     * es laeuft immer nur ein Plan gleichzeitig. */
-    g_bench_bar = &bar;
+    DoneCount    done = { 0, p->n };
+    /* Ab hier koennen die Kernel ueber bench_sync() synchronisieren und
+     * sich ueber bench_done_mark() abmelden - es laeuft immer nur ein
+     * Plan gleichzeitig. Beide Zeiger stehen VOR pthread_create(), sonst
+     * kann ein schneller Thread sie noch als NULL sehen. */
+    g_bench_bar  = &bar;
+    g_bench_done = &done;
     int started = 0;
     for (int i = 0; i < p->n; i++) {
         jobs[i].rfn = rfn; jobs[i].wfn = wfn; jobs[i].cfn = cfn;
@@ -2027,14 +2119,17 @@ static double run_plan(const WorkPlan *p, ReadFn rfn, WriteFn wfn, CopyFn cfn,
     /* Schlaegt pthread_create mitten in der Reihe fehl, wuerde die
      * Barriere auf nie erzeugte Threads warten - Ziel entsprechend
      * herabsetzen, sonst haengt der Lauf. */
-    if (started < p->n)
-        __atomic_store_n(&bar.target, started, __ATOMIC_SEQ_CST);
+    if (started < p->n) {
+        __atomic_store_n(&bar.target,  started, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&done.target, started, __ATOMIC_SEQ_CST);
+    }
     double total = 0;
     for (int i = 0; i < started; i++) {
         pthread_join(tid[i], NULL);
         if (jobs[i].result > 0) total += jobs[i].result;
     }
-    g_bench_bar = NULL;
+    g_bench_bar = NULL; g_bench_done = NULL;
+    spread_label_if_new(spread_before);
     return (started > 0) ? total : -1.0;
 }
 
@@ -2176,7 +2271,7 @@ static void fmt_size_precise(char *out, size_t sz) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  RAMmler 0.7.2" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  RAMmler 0.7.3" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  16 KiB --> 2 GiB\n" RESET);
     sep(1, 80);
 }
@@ -2476,6 +2571,14 @@ static void print_advanced_settings(void) {
 static int g_total, g_done;
 static void progress(const char *mode, const char *op, const char *szlbl) {
     g_done++;
+    /* Label des laufenden Messpunktes festhalten - bench_note_spread()
+     * haengt es an den Streuungsrekord, damit die Warnung am Ende sagt,
+     * WO sie herkommt statt nur DASS etwas gestreut hat. */
+    /* fmt_size() richtet rechtsbuendig aus (" 16 KiB") - im Fliesstext
+     * waere das eine doppelte Luecke. */
+    const char *sz = szlbl;
+    while (*sz == ' ') sz++;
+    snprintf(g_cur_label, sizeof(g_cur_label), "%s %s @ %s", mode, op, sz);
     printf(GRAY "  [%2d/%2d]  %-12s  %-8s  %-9s...    " RESET "\r",
            g_done, g_total, mode, op, szlbl);
     fflush(stdout);
@@ -2679,7 +2782,7 @@ static void csv_write_meta(FILE *f, const CacheInfo *c, const Topology *topo,
     double ram_gib = detect_ram_gib();
     char t1[192], t2[192], s1[32], s2[32], s3[32], num[32];
 
-    fprintf(f, "RAMmler;0.7.2\n");
+    fprintf(f, "RAMmler;0.7.3\n");
     fprintf(f, "Timestamp;%s\n", stamp_human);
     fprintf(f, "CPU;%s\n", csv_text(t1, sizeof(t1), cpu_model));
     if (ram_gib > 0) fprintf(f, "RAM;%s GiB\n", csv_num(num, sizeof(num), ram_gib, 0));
@@ -2723,9 +2826,15 @@ static void csv_write_meta(FILE *f, const CacheInfo *c, const Topology *topo,
     /* Guetemass des Laufs: groesste relative Streuung innerhalb eines
      * Messpunktes. Gehoert in den Kopf, damit beim spaeteren Vergleich
      * zweier Dateien sofort ersichtlich ist, ob beide gleich belastbar
-     * sind. */
-    fprintf(f, "Worst spread;%d %%\n",
-            __atomic_load_n(&g_spread_max_pct, __ATOMIC_RELAXED));
+     * sind. Der Schluessel nennt seit 0.7.3 das Verfahren (IQR), damit
+     * aeltere Dateien mit Spannweiten-Werten nicht versehentlich damit
+     * verglichen werden; die Fundstelle steht in einer eigenen Spalte. */
+    {
+        char where[80];
+        fprintf(f, "Worst spread (IQR);%d %%;%s\n",
+                __atomic_load_n(&g_spread_max_pct, __ATOMIC_RELAXED),
+                csv_text(where, sizeof(where), g_spread_where));
+    }
     fprintf(f, "\n");
 }
 
@@ -3428,16 +3537,19 @@ int main(int argc, char *argv[]) {
         if (have[4])
             printf(GRAY "  (DRAM NT: non-temporal stores, no "
                    "read-for-ownership - the figure AIDA64 reports)\n" RESET);
-        /* Streuung eines einzelnen Messpunktes ueber seine Fenster. Unter
-         * 10 % ist unauffaellig; darueber lag Fremdlast, ein Taktwechsel
-         * oder thermische Drosselung im Spiel, und der Lauf sollte nicht
-         * als Referenz verwendet werden. */
+        /* Streuung eines einzelnen Messpunktes ueber seine Fenster
+         * (Quartilsabstand, siehe bench_note_spread). Unter 10 % ist
+         * unauffaellig; darueber lag Fremdlast, ein Taktwechsel oder
+         * thermische Drosselung im Spiel, und der Lauf sollte nicht als
+         * Referenz verwendet werden. Die Fundstelle steht dabei, weil
+         * die Warnung sonst nicht handlungsfaehig ist. */
         {
             int sp = __atomic_load_n(&g_spread_max_pct, __ATOMIC_RELAXED);
             if (sp >= 10)
-                printf(YELLOW "  (Run stability: worst spread %d%% within a "
-                       "single measurement point - close background load and "
-                       "re-run before using these figures)\n" RESET, sp);
+                printf(YELLOW "  (Run stability: worst window spread %d%% (IQR) "
+                       "at %s - close background load and re-run before using "
+                       "these figures)\n" RESET,
+                       sp, g_spread_where[0] ? g_spread_where : "an unnamed point");
         }
     } else {
         printf(GRAY "  (Latency in ns  |  DRAM point = 8x total L3 = %s)\n" RESET,

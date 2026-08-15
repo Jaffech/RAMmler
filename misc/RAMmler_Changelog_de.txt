@@ -3,6 +3,27 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.7.3  -  Nachlauflast gegen abfallende Konkurrenz, robusteres Guetemass
+--------------------------------------------------------------------------------
+  - Ein Thread, der seine Messfenster durch hat, laeuft jetzt UNGEMESSEN
+    weiter, bis alle Threads des Messpunktes fertig sind - bis 0.7.2
+    hoerten sie einzeln auf, wer zuletzt fertig wurde mass seine letzten
+    Fenster bei fallender statt konstanter Konkurrenz. Bewusst keine
+    Barriere je Fenster: deren Durchlaufzahl muesste ueber alle Threads
+    identisch sein, was bei aus der Per-Thread-Groesse abgeleiteten
+    Fensterzahlen nicht garantiert ist.
+  - Guetemass auf Quartilsabstand statt Spannweite umgestellt - die
+    Spannweite haengt an einem einzigen Fenster und war nach oben
+    unbegrenzt, waehrend der ausgegebene Median gerade robust gegen
+    solche Ausreisser sein soll.
+  - Warnung und CSV-Kopf nennen jetzt die Fundstelle (Testart, Operation,
+    Groesse) statt nur den Prozentwert - ohne sie war die Zeile nicht
+    nachverfolgbar.
+  - CSV-Schluessel von "Worst spread" auf "Worst spread (IQR)" umbenannt,
+    damit Dateien aus 0.7.2 nicht versehentlich gegen die neuen Werte
+    verglichen werden.
+
+--------------------------------------------------------------------------------
 0.7.2  -  Messfenster der Sequential-Kernel neu aufgebaut
 --------------------------------------------------------------------------------
   - Adaptiver, ungemessener Taktvorlauf vor jedem Bandbreiten-Messpunkt -

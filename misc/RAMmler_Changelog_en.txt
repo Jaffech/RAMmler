@@ -3,6 +3,26 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.7.3  -  Trailing load against decaying contention, robust quality measure
+--------------------------------------------------------------------------------
+  - A thread that has finished its measurement windows now keeps running
+    UNMEASURED until every thread of that point is done - up to 0.7.2
+    threads finished individually, and whoever finished last measured its
+    final windows under decaying rather than constant contention.
+    Deliberately no per-window barrier: the number of barrier passes
+    would have to be identical across all threads, which window counts
+    derived from the per-thread size don't guarantee.
+  - Quality measure switched from range to interquartile range - the
+    range is set by a single window and was unbounded, whereas the
+    reported median is meant to be robust against exactly that kind of
+    outlier.
+  - The warning and CSV header now name the location (test type,
+    operation, size) instead of just the percentage - without it the
+    line wasn't traceable.
+  - CSV key renamed from "Worst spread" to "Worst spread (IQR)" so files
+    from 0.7.2 aren't accidentally compared against the new values.
+
+--------------------------------------------------------------------------------
 0.7.2  -  Sequential kernel measurement windows rebuilt
 --------------------------------------------------------------------------------
   - Adaptive, untimed clock warm-up before every bandwidth measurement

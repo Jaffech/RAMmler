@@ -16,7 +16,7 @@ Cache-Größen und CPU-Topologie werden zur Laufzeit automatisch erkannt
 Hardware sinnvolle Messpunkte, egal ob z.B. 32 KiB oder 48 KiB
 L1-Cache, 8 oder 24 Kerne, oder ein heterogenes Mehr-CCD-Design.
 
-> **Status: 0.7.2, vor 1.0.** Das Projekt folgt Semantic Versioning mit
+> **Status: 0.7.3, vor 1.0.** Das Projekt folgt Semantic Versioning mit
 > führender Null - es ist funktional noch nicht abgeschlossen, und ein
 > Minor-Versionssprung kann weiterhin die Mess-Semantik ändern (siehe
 > Changelog für was sich geändert hat und warum). Werte sind über eine
@@ -288,14 +288,23 @@ Bedingungen selbst:
   waren bis 0.7.1 die mit Abstand größte Streuungsquelle - eine Messung
   von wenigen hundert Mikrosekunden liegt nach jeder Leerlaufphase
   vollständig im Boost-Ramp der Kerne.
+- Ein Thread, der seine Fenster durch hat, läuft seit 0.7.3 ungemessen
+  weiter, bis alle Threads desselben Messpunktes fertig sind. Ohne das
+  hörten Threads bis 0.7.2 einzeln auf, und wer zuletzt fertig wurde,
+  maß seine letzten Fenster bei fallender statt konstanter Konkurrenz -
+  im Extremfall allein, was auf privaten Ebenen sogar die Cache-Stufe
+  wechseln konnte.
 - Die Zeile **Governor** (Linux) weist den Frequenzgouverneur aus. Unter
   `powersave`/`schedutil` bestimmt die Hochtaktlatenz das Ergebnis mit,
   `performance` nimmt diese Variable heraus:
   `sudo cpupower frequency-set -g performance`
 - Die **größte Streuung** innerhalb eines Messpunktes wird mitgeführt und
-  in den CSV-Kopf geschrieben. Ab 10 % erscheint eine Warnung - in diesem
-  Lauf steckten Fremdlast, ein Taktwechsel oder thermische Drosselung,
-  er taugt nicht als Referenz.
+  in den CSV-Kopf geschrieben, seit 0.7.3 als Quartilsabstand (IQR) statt
+  Spannweite - robust gegen genau den einzelnen Ausreißer, gegen den auch
+  der ausgegebene Median schon robust ist. Ab 10 % erscheint eine Warnung
+  mit Fundstelle (Testart, Operation, Größe): in diesem Lauf steckten
+  Fremdlast, ein Taktwechsel oder thermische Drosselung, er taugt nicht
+  als Referenz.
 
 ## Systemanforderungen
 
@@ -319,7 +328,7 @@ Bedingungen selbst:
 ## Ausgabe-Beispiel (Kurzform)
 
 ```
-RAMmler 0.7.2  -  RAM Bandwidth & Latency Benchmark
+RAMmler 0.7.3  -  RAM Bandwidth & Latency Benchmark
 
   System
   +- CPU         AMD Ryzen 9 9800X3D

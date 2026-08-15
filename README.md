@@ -16,7 +16,7 @@ hardcoded) - so the tool delivers meaningful measurement points on
 different hardware, whether that's e.g. 32 KiB or 48 KiB L1 cache, 8 or
 24 cores, or a heterogeneous multi-CCD design.
 
-> **Status: 0.7.2, pre-1.0.** The project follows semantic versioning
+> **Status: 0.7.3, pre-1.0.** The project follows semantic versioning
 > with a leading zero - it is not yet functionally complete, and a minor
 > version bump can still change measurement semantics (see `CHANGELOG`
 > for what changed and why). Figures are **not** comparable across a
@@ -283,14 +283,23 @@ conditions, so the tool measures and reports the conditions themselves:
   reported. Short windows were the single largest source of variance up
   to 0.7.1 - a measurement lasting a few hundred microseconds sits
   entirely inside the cores' boost ramp after any idle period.
+- Since 0.7.3, a thread that has finished its windows keeps running
+  unmeasured until every thread of that same measurement point is done.
+  Without this, threads used to finish individually up to 0.7.2, and
+  whoever finished last measured its final windows under decaying rather
+  than constant contention - in the extreme case alone, which on private
+  levels could even shift which cache level was being measured.
 - The **Governor** line (Linux) reports the frequency governor. Under
   `powersave`/`schedutil` the clock ramp-up latency co-determines the
   result; `performance` removes that variable:
   `sudo cpupower frequency-set -g performance`
 - The **worst spread** within a single measurement point is tracked and
-  written to the CSV header. Anything from 10 % upwards produces a
-  warning - that run had background load, a clock change or thermal
-  throttling in it and should not be used as a reference.
+  written to the CSV header, since 0.7.3 as the interquartile range (IQR)
+  rather than the full range - robust against the same single outlier
+  the reported median is already robust against. Anything from 10 %
+  upwards produces a warning naming where it occurred (test type,
+  operation, size): that run had background load, a clock change or
+  thermal throttling in it and should not be used as a reference.
 
 ## System Requirements
 
@@ -312,7 +321,7 @@ conditions, so the tool measures and reports the conditions themselves:
 ## Sample Output (Short Form)
 
 ```
-RAMmler 0.7.2  -  RAM Bandwidth & Latency Benchmark
+RAMmler 0.7.3  -  RAM Bandwidth & Latency Benchmark
 
   System
   +- CPU         AMD Ryzen 9 9800X3D
