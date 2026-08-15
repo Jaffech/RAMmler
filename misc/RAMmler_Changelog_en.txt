@@ -3,6 +3,26 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.7.4  -  DRAM Only and Summary Only, progress counter corrected
+--------------------------------------------------------------------------------
+  - Two new test sets: [5] DRAM Only measures sequential/random/latency
+    only in the DRAM range (the last L1/L2/L3 point as a reference, then
+    every DRAM size) and shows only the DRAM/DRAM NT row in the summary;
+    [6] Summary Only skips the sweep table and latency curve entirely
+    and measures only the summary block.
+  - Progress counter ([N/N]) corrected: the budget formula assumed four
+    equally expensive levels and missed the DRAM NT row as a fifth,
+    only partially measured level (write+copy instead of
+    read/write/copy) - the counter ran ahead of its own total on every
+    run with a sequential component. The new sum_progress_steps()
+    function mirrors the summary loop's level logic exactly and must be
+    kept in sync with it going forward.
+  - Menu restructured: Thread Count moved from [7] to [8], [7] is now
+    unassigned. [8] Advanced Settings is gone - the command-line flags
+    are already fully documented in the README, a second copy
+    maintained in the code was redundant.
+
+--------------------------------------------------------------------------------
 0.7.3  -  Trailing load against decaying contention, robust quality measure
 --------------------------------------------------------------------------------
   - A thread that has finished its measurement windows now keeps running

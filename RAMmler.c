@@ -1,5 +1,5 @@
 /*
- * RAMmler 0.7.3 - RAM Bandwidth & Latency Benchmark
+ * RAMmler 0.7.4 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy ueber alle Testgroessen
  *
  * Beide Buildflags sind verhaltensrelevant und muessen gesetzt sein,
@@ -706,6 +706,21 @@ static int cache_level_of(size_t sz, const CacheInfo *c) {
     return 3;                    /* DRAM */
 }
 
+/* Erster Index in einem aufsteigend sortierten Groessen-Array (TEST_SIZES
+ * oder LAT_SIZES), ab dem DRAM Only misst - der letzte noch als L1/L2/L3
+ * klassifizierte Punkt als Referenz, danach alle DRAM-Punkte. Ohne diesen
+ * einen Cache-Referenzpunkt liesse sich die Kurve nicht als Uebergang
+ * lesen, sondern nur als DRAM-Plateau. Kein DRAM-Punkt im Array (winzige
+ * Testgroesse oder riesiger Cache): Rueckgabe des letzten Index, dann
+ * misst DRAM Only nur diesen einen Punkt. */
+static int dram_range_start(const size_t *sizes, int n, const CacheInfo *c) {
+    int first_dram = -1;
+    for (int i = 0; i < n; i++)
+        if (cache_level_of(sizes[i], c) == 3) { first_dram = i; break; }
+    if (first_dram < 0) return n - 1;
+    return (first_dram > 0) ? first_dram - 1 : 0;
+}
+
 /* Einheitliche Cache-Ebenen-Farbgebung - von Bandbreiten- UND
  * Latenztabelle sowie der Zusammenfassung gemeinsam genutzt, damit L1/L2/
  * L3/DRAM ueberall dieselbe Farbe haben statt pro Tabelle ein eigenes,
@@ -724,21 +739,27 @@ typedef enum {
     SET_ALL = 0,
     SET_SEQ,
     SET_RND,
-    SET_LAT
+    SET_LAT,
+    SET_DRAM,
+    SET_SUM
 } TestSet;
-#define N_SETS 4
+#define N_SETS 6
 
 static const char *set_name[N_SETS] = {
-    "All Tests", "Sequential Only", "Random Only", "Latency Only"
+    "All Tests", "Sequential Only", "Random Only", "Latency Only",
+    "DRAM Only", "Summary Only"
 };
 static const char *set_desc[N_SETS] = {
     "Sequential + Random bandwidth + latency curve",
     "Sequential read/write/copy bandwidth",
     "Random read/write/copy bandwidth",
-    "Pointer-chasing latency curve"
+    "Pointer-chasing latency curve",
+    "Sequential + Random + latency, DRAM range only",
+    "Summary block only (no sweep table, no latency curve)"
 };
 static const char *set_sections[N_SETS] = {
-    "Sequential + Random + Latency", "Sequential", "Random", "Latency"
+    "Sequential + Random + Latency", "Sequential", "Random", "Latency",
+    "Sequential + Random + Latency (DRAM range)", "Summary"
 };
 
 /* ─── Kernanzahl-Erkennung ────────────────────────────────────────────
@@ -1189,7 +1210,7 @@ static int cmp_double(const void *a, const void *b) {
  *     nicht selbst zum Messobjekt wird: ein L1-Durchlauf dauert unter
  *     einer Mikrosekunde, ein Timer-Aufruf rund 25 ns.
  */
-#define MAX_THREADS     256      /* Obergrenze fuer -t und Menuepunkt [7] */
+#define MAX_THREADS     256      /* Obergrenze fuer -t und Menuepunkt [8] */
 /* Vorlauf laeuft adaptiv: er endet, sobald sich der Durchsatz ueber
  * mehrere Bloecke hinweg nicht mehr verbessert - also wenn die Kerne
  * ihren Zieltakt erreicht haben und der Cache warm ist. Ein FESTER Wert
@@ -2046,6 +2067,73 @@ static int plan_l3(WorkPlan *p, const CacheInfo *c, const Topology *topo,
     return n > 0;
 }
 
+/* ─── Fortschrittszaehler der Zusammenfassung (seit 0.7.4) ───────────
+ *
+ * g_total muss VOR der Messung feststehen, aber ob eine Ebene ueberhaupt
+ * gemessen wird (bw_ok, l3_ok, dram_valid) ergibt sich erst aus denselben
+ * plan_*-Aufrufen, die spaeter auch die Messung selbst antreiben. Bis
+ * 0.7.3 nahm die Budgetrechnung pauschal vier Ebenen zu je
+ * sum_steps-Schritten an - die DRAM-NT-Zeile lief als fuenfte Ebene aber
+ * mit, sobald run_seq gesetzt war (2 zusaetzliche Schritte fuer Write
+ * und Copy), ohne dafuer budgetiert zu sein. Der Zaehler lief dadurch in
+ * jedem Lauf mit Sequential-Anteil auf [N+2/N] statt [N/N].
+ *
+ * Diese Funktion spiegelt die Ueberspring- und bw_ok-Logik der
+ * Messschleife in main() eins zu eins, misst dabei aber nichts - nur die
+ * (billigen, reinen) plan_*-Aufrufe laufen mit. Sie und die Messschleife
+ * muessen bei jeder Aenderung an der Ebenen-Logik gemeinsam angepasst
+ * werden, aehnlich wie rnd_chain_starts()/rnd_chains_build() dieselbe
+ * Aufteilung liefern muessen (siehe dort). */
+static int sum_progress_steps(const CacheInfo *cache, const Topology *topo,
+                              int threads, size_t max_size,
+                              size_t dram_target, int dram_valid,
+                              int run_seq, int run_rnd, int run_lat,
+                              int dram_only) {
+    int base_t = (threads > 1) ? threads : 1;
+    WorkPlan l3plan;
+    int l3_ok = plan_l3(&l3plan, cache, topo, base_t, max_size);
+    size_t sizes[SUM_ROWS] = {
+        level_target(cache->l1), level_target(cache->l2),
+        l3_ok ? l3plan.total : level_target(cache->l3),
+        dram_target, dram_target
+    };
+    int steps = 0;
+    for (int l = 0; l < SUM_ROWS; l++) {
+        /* DRAM Only zeigt nur die DRAM-/DRAM-NT-Zeile - L1/L2/L3
+         * werden gar nicht erst betreten. */
+        if (dram_only && l < 3) continue;
+        if (l >= 3 && !dram_valid) continue;
+        if (l == 2 && !l3_ok && !run_lat) continue;
+        size_t sz = sizes[l];
+        if (sz == 0) continue;
+
+        int bw_ok = 1;
+        if (run_seq || run_rnd) {
+            if (l < 2) {
+                WorkPlan p;
+                plan_private(&p, sz, base_t, topo, max_size);
+                if (p.n <= 0) bw_ok = 0;
+            } else if (l == 2) {
+                bw_ok = l3_ok;
+            } else {
+                if (sz > max_size) bw_ok = 0;
+            }
+        } else {
+            bw_ok = 0;
+        }
+        if (!bw_ok && !run_lat) continue;
+
+        /* Muss exakt den progress()-Aufrufen im Messblock entsprechen:
+         * DRAM NT (l==4) misst nur Write+Copy, alle anderen Ebenen
+         * Read+Write+Copy; Random und Latenz lassen l==4 aus. */
+        if (run_seq && bw_ok && l == 4) steps += 2;
+        else if (run_seq && bw_ok)      steps += 3;
+        if (run_rnd && bw_ok && l != 4) steps += 3;
+        if (run_lat && l != 4)          steps += 1;
+    }
+    return steps;
+}
+
 typedef struct {
     ReadFn  rfn; WriteFn wfn; CopyFn cfn; PrepFn prep;
     char   *buf; char *src;
@@ -2271,7 +2359,7 @@ static void fmt_size_precise(char *out, size_t sz) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  RAMmler 0.7.3" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  RAMmler 0.7.4" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  16 KiB --> 2 GiB\n" RESET);
     sep(1, 80);
 }
@@ -2491,10 +2579,8 @@ static void print_testsettings(TestSet set) {
 
 /* Zeichnet die Test-Set-Auswahl (aktueller Eintrag in BOLD GREEN
  * hervorgehoben, analog zum RAMpage-Vorbild) sowie Tools- und
- * Control-Block. [6]/[7] bleiben bewusst unbelegt/unsichtbar - fuer
- * kuenftige Erweiterungen (Listing verfuegbarer Tests, Einstellungen
- * editieren) reserviert, aber noch nicht implementiert. [8] Advanced
- * Settings ist seit v5.1 belegt (siehe print_advanced_settings()). */
+ * Control-Block. [7] bleibt bewusst unbelegt/unsichtbar - fuer
+ * kuenftige Erweiterungen reserviert, aber noch nicht implementiert. */
 static void print_menu(TestSet set) {
     sep(0, 80);
     printf(BOLD WHITE "  Test Sets\n" RESET);
@@ -2510,10 +2596,8 @@ static void print_menu(TestSet set) {
     printf("\n");
     printf(BOLD WHITE "  Tools\n" RESET);
     sep(0, 80);
-    printf(GRAY "  [7] " RESET "%-20s" GRAY " %s\n" RESET,
-           "Thread Count", "Change worker thread count for this run");
     printf(GRAY "  [8] " RESET "%-20s" GRAY " %s\n\n" RESET,
-           "Advanced Settings", "Command-line flags & performance tips");
+           "Thread Count", "Change worker thread count for this run");
     printf(BOLD WHITE "  Control\n" RESET);
     sep(0, 80);
     printf(GRAY "  [0] " RESET "Start Test\n");
@@ -2530,42 +2614,6 @@ static void print_menu(TestSet set) {
  * geloescht - sonst wuerden Testergebnisse nach Laufende weggewischt,
  * sobald man (was main() bewusst nicht tut) zurueck ins Menue ginge. */
 static void clear_screen(void) { printf("\033[2J\033[3J\033[H"); }
-
-/* Menuepunkt [8] Advanced Settings - zeigt Kommandozeilen-Flags und den
- * Performance-Tipp, die bis v5.0 statisch am Ende JEDES Testlaufs
- * abgedruckt wurden (siehe Changelog v5.1). Da sich dieser Text zwischen
- * Laeufen nie aendert, steht er jetzt nur noch auf Anfrage im Menue -
- * die eigentliche Testausgabe endet direkt mit der Zusammenfassung.
- * Wartet auf Enter und kehrt dann zurueck; fgets()-Rueckgabe wird
- * bewusst ignoriert - bei EOF faengt der naechste fgets()-Aufruf in
- * menu_loop() das ohnehin sauber ab (kein Sonderfall noetig). */
-static void print_advanced_settings(void) {
-    clear_screen();
-    print_header();
-    sep(0, 80);
-    printf(BOLD WHITE "  Advanced Settings & Tips\n" RESET);
-    sep(0, 80);
-    printf(GRAY
-           "  ./RAMmler -fast         -- faster run (0.5s/test)\n"
-           "  ./RAMmler 1024          -- max 1 GiB buffer\n"
-           "  ./RAMmler -y            -- skip menu (for scripts)\n"
-           "  ./RAMmler -t 1          -- force single-threaded (compare)\n"
-           "  ./RAMmler -s seq        -- run only sequential tests\n"
-           "  ./RAMmler -y -s rnd     -- scripted random-only run\n"
-           "  ./RAMmler --nolog       -- do not write CSV log files\n"
-           "  ./RAMmler --nopin       -- do not pin workers to cores\n"
-           "\n"
-           "  Results are written to " LOG_DIR_SUMMARY "/ and "
-           LOG_DIR_COMPLETE "/\n"
-           "  as CSV (';' separated, decimal comma).\n"
-           "\n"
-           "  Tip: root + performance governor for more precise values\n"
-           "        sudo taskset -c 0 ./RAMmler\n" RESET);
-    printf("\n" GRAY "  Press Enter to return to the menu..." RESET);
-    fflush(stdout);
-    char line[64];
-    if (fgets(line, sizeof(line), stdin)) { /* Inhalt irrelevant, nur auf Enter warten */ }
-}
 
 /* ─── Fortschritt ────────────────────────────────────────────────── */
 static int g_total, g_done;
@@ -2615,7 +2663,7 @@ static void print_bw_section(const char *title, BWRow *rows,
 }
 
 static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT],
-                           const CacheInfo *cache) {
+                           const CacheInfo *cache, int min_idx) {
     /* Labels passend zu LAT_SIZES[] */
     const char *lat_labels[] = {
         " 16 KiB"," 32 KiB"," 48 KiB"," 64 KiB","128 KiB","256 KiB","512 KiB",
@@ -2632,13 +2680,16 @@ static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT],
      * verifiziert (siehe bench_latency()): im Latency-Only-Modus ist das
      * die einzige Stelle im Programm, an der ein hinreichend grosser
      * Puffer ueberhaupt existiert, um "grosse Seiten gewaehrt" von
-     * "nicht gewaehrt" zu unterscheiden. */
+     * "nicht gewaehrt" zu unterscheiden. min_idx (DRAM Only) schneidet
+     * nur das UNTERE Ende ab, der groesste Punkt bleibt also unabhaengig
+     * davon derselbe. */
     int last_idx = -1;
     for (int i = 0; i < N_LAT; i++)
         if (LAT_SIZES[i] <= max_alloc_bytes) last_idx = i;
     for (int i = 0; i < N_LAT; i++) {
         out_lats[i] = -1.0;
         if (LAT_SIZES[i] > max_alloc_bytes) continue;
+        if (i < min_idx) continue;
         progress("Latency", "Curve", lat_labels[i]);
         out_lats[i] = bench_latency_pinned(LAT_SIZES[i], cache, i == last_idx);
         measured++;
@@ -2782,7 +2833,7 @@ static void csv_write_meta(FILE *f, const CacheInfo *c, const Topology *topo,
     double ram_gib = detect_ram_gib();
     char t1[192], t2[192], s1[32], s2[32], s3[32], num[32];
 
-    fprintf(f, "RAMmler;0.7.3\n");
+    fprintf(f, "RAMmler;0.7.4\n");
     fprintf(f, "Timestamp;%s\n", stamp_human);
     fprintf(f, "CPU;%s\n", csv_text(t1, sizeof(t1), cpu_model));
     if (ram_gib > 0) fprintf(f, "RAM;%s GiB\n", csv_num(num, sizeof(num), ram_gib, 0));
@@ -2929,6 +2980,7 @@ static int csv_write_logs(const BWRow *rows, const double *lats,
                            const Topology *topo,
                            int threads, int threads_manual, TestSet set,
                            size_t max_mb, int run_seq, int run_rnd, int run_lat,
+                           int run_sweep,
                            char *out_sum, size_t out_sum_n,
                            char *out_full, size_t out_full_n) {
     char stamp[32], human[64];
@@ -2953,12 +3005,16 @@ static int csv_write_logs(const BWRow *rows, const double *lats,
             csv_write_meta(f, cache, topo, threads, threads_manual, set, max_mb, human);
             /* Bloecke, zu denen es keine Messung gab, entfallen ganz -
              * eine Kopfzeile ohne Datenzeilen darunter waere in einer
-             * Tabellenkalkulation nur irrefuehrend. */
-            if (run_seq || run_rnd) {
+             * Tabellenkalkulation nur irrefuehrend. Summary Only laesst
+             * run_seq/run_rnd/run_lat absichtlich gesetzt (die
+             * Zusammenfassung braucht alle drei), overspringt aber die
+             * Sweep-Tabelle und Latenzkurve selbst - run_sweep faengt
+             * genau diesen Fall zusaetzlich ab. */
+            if ((run_seq || run_rnd) && run_sweep) {
                 csv_write_bandwidth(f, rows, cache);
                 fprintf(f, "\n");
             }
-            if (run_lat) {
+            if (run_lat && run_sweep) {
                 csv_write_latency(f, lats, cache);
                 fprintf(f, "\n");
             }
@@ -3008,7 +3064,7 @@ static void win_pause_exit(void) {
  * geschlossenem/umgeleitetem stdin (z.B. `./RAMmler < /dev/null`, Pipes,
  * CI-Laeufe ohne TTY) dauerhaft 0 Bytes liefern - die Schleife wuerde
  * endlos drehen und eine CPU voll auslasten, statt sauber zu beenden. */
-/* Menuepunkt [7] - die Threadzahl war bisher nur ueber -t erreichbar.
+/* Menuepunkt [8] - die Threadzahl war bisher nur ueber -t erreichbar.
  * Seit v6.0 bestimmt sie mit, welche Cache-Ebene die Sweep-Tabelle je
  * Zeile trifft (Chunk = Groesse/Threads) und wie breit die
  * L1/L2-Zusammenfassung aggregiert - damit wird sie zur zentralen
@@ -3050,11 +3106,13 @@ static int menu_loop(size_t max_mb, const CacheInfo *cache, const Topology *topo
         if (!fgets(line, sizeof(line), stdin)) return 0;  /* EOF */
 
         switch (line[0]) {
-            case '1': *set = SET_ALL; break;
-            case '2': *set = SET_SEQ; break;
-            case '3': *set = SET_RND; break;
-            case '4': *set = SET_LAT; break;
-            case '7': {
+            case '1': *set = SET_ALL;  break;
+            case '2': *set = SET_SEQ;  break;
+            case '3': *set = SET_RND;  break;
+            case '4': *set = SET_LAT;  break;
+            case '5': *set = SET_DRAM; break;
+            case '6': *set = SET_SUM;  break;
+            case '8': {
                 int nt = prompt_thread_count(*threads, hw_threads);
                 /* Nur als "manual" markieren, wenn sich der Wert
                  * tatsaechlich von der Erkennung unterscheidet - sonst
@@ -3064,7 +3122,6 @@ static int menu_loop(size_t max_mb, const CacheInfo *cache, const Topology *topo
                 *threads_manual = (nt != hw_threads);
                 break;
             }
-            case '8': print_advanced_settings(); break;
             case '0': return 1;
             case '9': return 0;
             default:  break;  /* ungueltige Eingabe - Menue wird neu gezeichnet */
@@ -3106,12 +3163,14 @@ int main(int argc, char *argv[]) {
         else if ((strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "--set") == 0)
                  && i + 1 < argc) {
             const char *s = argv[++i];
-            if      (strcmp(s, "all") == 0) set = SET_ALL;
-            else if (strcmp(s, "seq") == 0) set = SET_SEQ;
-            else if (strcmp(s, "rnd") == 0) set = SET_RND;
-            else if (strcmp(s, "lat") == 0) set = SET_LAT;
+            if      (strcmp(s, "all")  == 0) set = SET_ALL;
+            else if (strcmp(s, "seq")  == 0) set = SET_SEQ;
+            else if (strcmp(s, "rnd")  == 0) set = SET_RND;
+            else if (strcmp(s, "lat")  == 0) set = SET_LAT;
+            else if (strcmp(s, "dram") == 0) set = SET_DRAM;
+            else if (strcmp(s, "sum")  == 0) set = SET_SUM;
             else {
-                fprintf(stderr, "Unknown test set '%s' (use all/seq/rnd/lat).\n", s);
+                fprintf(stderr, "Unknown test set '%s' (use all/seq/rnd/lat/dram/sum).\n", s);
 #ifdef _WIN32
                 win_pause_exit();
 #endif
@@ -3212,9 +3271,23 @@ int main(int argc, char *argv[]) {
         printf("\n");
     }
 
-    int run_seq = (set == SET_ALL || set == SET_SEQ);
-    int run_rnd = (set == SET_ALL || set == SET_RND);
-    int run_lat = (set == SET_ALL || set == SET_LAT);
+    int run_seq = (set == SET_ALL || set == SET_SEQ || set == SET_DRAM || set == SET_SUM);
+    int run_rnd = (set == SET_ALL || set == SET_RND || set == SET_DRAM || set == SET_SUM);
+    int run_lat = (set == SET_ALL || set == SET_LAT || set == SET_DRAM || set == SET_SUM);
+    /* DRAM Only beschraenkt Sweep-Tabelle UND Latenzkurve auf den
+     * letzten noch als L1/L2/L3 klassifizierten Punkt plus alle
+     * folgenden DRAM-Punkte (dram_range_start()), und die
+     * Zusammenfassung auf die DRAM-/DRAM-NT-Zeile - L1/L2/L3 werden dort
+     * uebersprungen. run_seq/run_rnd/run_lat bleiben alle drei gesetzt,
+     * denn im DRAM-Bereich soll wie bei All Tests jede Metrik laufen,
+     * nur eben nicht ueber den vollen Groessenbereich. */
+    int dram_only = (set == SET_DRAM);
+    /* Summary Only ueberspringt Sweep-Tabelle und Latenzkurve komplett -
+     * gemessen wird ausschliesslich die Zusammenfassung. run_seq/
+     * run_rnd/run_lat bleiben gesetzt, weil die Zusammenfassung alle
+     * drei Metriktypen braucht; run_sweep steuert separat, ob die
+     * TEST_SIZES/LAT_SIZES-Schleifen ueberhaupt laufen. */
+    int run_sweep = (set != SET_SUM);
 
     /* Puffer werden nur alloziert, wenn Sequential- oder Random-Tests
      * ueberhaupt laufen - im Latency-Only-Modus alloziert
@@ -3255,24 +3328,37 @@ int main(int argc, char *argv[]) {
          * ueberhaupt existiert. */
     }
 
+    /* DRAM Only: Sweep-Tabelle und Latenzkurve beginnen erst am letzten
+     * noch als L1/L2/L3 klassifizierten Punkt (Referenz fuer den
+     * Uebergang), danach folgen alle DRAM-Punkte. In jedem anderen
+     * Modus ist der Startindex 0 - keine Einschraenkung. */
+    int dram_start     = dram_only ? dram_range_start(TEST_SIZES, N_SIZES, &cache) : 0;
+    int lat_dram_start = dram_only ? dram_range_start(LAT_SIZES,  N_LAT,   &cache) : 0;
+
     int n_valid = 0;
-    for (int i = 0; i < N_SIZES; i++)
-        if (TEST_SIZES[i] <= max_mb*MB) n_valid++;
+    if (run_sweep)
+        for (int i = 0; i < N_SIZES; i++)
+            if (TEST_SIZES[i] <= max_mb*MB && i >= dram_start) n_valid++;
 
     /* Anzahl der tatsaechlich gemessenen Latenz-Groessen - print_latency()
-     * ueberspringt LAT_SIZES-Eintraege oberhalb max_size stillschweigend
-     * (kein progress()-Aufruf), ein pauschales N_LAT wuerde den Zaehler
-     * daher nie ganz auf [N/N] auflaufen lassen. */
+     * ueberspringt LAT_SIZES-Eintraege oberhalb max_size (und, seit
+     * 0.7.4, unterhalb lat_dram_start) stillschweigend (kein
+     * progress()-Aufruf), ein pauschales N_LAT wuerde den Zaehler daher
+     * nie ganz auf [N/N] auflaufen lassen. */
     int n_lat_valid = 0;
-    for (int i = 0; i < N_LAT; i++)
-        if (LAT_SIZES[i] <= max_size) n_lat_valid++;
+    if (run_sweep)
+        for (int i = 0; i < N_LAT; i++)
+            if (LAT_SIZES[i] <= max_size && i >= lat_dram_start) n_lat_valid++;
 
-    int per_size   = (run_seq ? 3 : 0) + (run_rnd ? 3 : 0);
-    /* Die Zusammenfassung wird seit v6.0 eigenstaendig gemessen (vier
-     * Ebenen statt nur des DRAM-Punkts), entsprechend zaehlt der
-     * Fortschritt vier Bloecke. */
-    int sum_steps  = (run_seq ? 3 : 0) + (run_rnd ? 3 : 0) + (run_lat ? 1 : 0);
-    g_total = n_valid * per_size + (run_lat ? n_lat_valid : 0) + sum_steps * 4;
+    int per_size = (run_seq ? 3 : 0) + (run_rnd ? 3 : 0);
+    /* sum_progress_steps() spiegelt die Ebenen-Logik der Messschleife
+     * exakt wider (siehe dort) - bis 0.7.3 nahm eine pauschale Formel
+     * vier gleich teure Ebenen an und uebersah dabei die DRAM-NT-Zeile
+     * als fuenfte, teilweise gemessene Ebene. */
+    int sum_steps = sum_progress_steps(&cache, &topo, threads, max_size,
+                                       dram_target, dram_valid,
+                                       run_seq, run_rnd, run_lat, dram_only);
+    g_total = n_valid * per_size + (run_lat ? n_lat_valid : 0) + sum_steps;
     g_done  = 0;
 
     BWRow rows[N_SIZES];
@@ -3286,7 +3372,9 @@ int main(int argc, char *argv[]) {
          * koennen (siehe BWRow-Definition weiter oben). */
         rows[i].seq_read = rows[i].seq_write = rows[i].seq_copy = -1.0;
         rows[i].rnd_read = rows[i].rnd_write = rows[i].rnd_copy = -1.0;
+        if (!run_sweep) continue;
         if (sz > max_mb*MB) continue;
+        if (i < dram_start) continue;
         rows[i].valid = 1;
         char szlbl[16]; fmt_size(szlbl, sz);
 
@@ -3369,6 +3457,11 @@ int main(int argc, char *argv[]) {
         if (l3_ok) sum[2].size = l3plan.total;
 
         for (int l = 0; l < SUM_ROWS; l++) {
+            /* DRAM Only zeigt in der Zusammenfassung ausschliesslich die
+             * DRAM-/DRAM-NT-Zeile - muss exakt dieselbe Bedingung sein
+             * wie in sum_progress_steps(), sonst laeuft der
+             * Fortschrittszaehler wieder auseinander. */
+            if (dram_only && l < 3) continue;
             if (l >= 3 && !dram_valid) continue;
             if (l == 2 && !l3_ok && !run_lat) continue;
             /* Ohne gueltigen L3-Plan bleibt fuer die Latenz die
@@ -3443,11 +3536,11 @@ int main(int argc, char *argv[]) {
 
     printf("\033[2K\r");
 
-    if (run_seq) print_bw_section("Sequential Bandwidth  (full-stream, copy = read+write)", rows, 1, &cache);
-    if (run_rnd) print_bw_section("Random Bandwidth  (pointer chase, 16 chains/thread)", rows, 0, &cache);
+    if (run_seq && run_sweep) print_bw_section("Sequential Bandwidth  (full-stream, copy = read+write)", rows, 1, &cache);
+    if (run_rnd && run_sweep) print_bw_section("Random Bandwidth  (pointer chase, 16 chains/thread)", rows, 0, &cache);
     double lats[N_LAT];
-    if (run_lat) {
-        print_latency(max_size, lats, &cache);
+    if (run_lat && run_sweep) {
+        print_latency(max_size, lats, &cache, lat_dram_start);
     } else {
         /* Von der Zusammenfassung unabhaengig vom Test-Set gelesen -
          * explizit auf -1.0 setzen statt uninitialisiert zu lassen,
@@ -3529,11 +3622,19 @@ int main(int argc, char *argv[]) {
         }
     }
     if (run_seq || run_rnd) {
-        int priv_t = sum[0].threads > 0 ? sum[0].threads : sum[1].threads;
-        printf(GRAY "  (Bandwidth in GB/s, copy counted as read+write  |  "
-               "L1/L2 aggregated over %d core%s  |  DRAM = 8x total L3 = %s)\n" RESET,
-               priv_t, priv_t == 1 ? "" : "s",
-               have[3] ? used[3] : "n/a");
+        /* DRAM Only misst L1/L2 gar nicht - "aggregated over 0 cores"
+         * waere irrefuehrend, der Zusatz entfaellt dann komplett. */
+        if (have[0] || have[1]) {
+            int priv_t = sum[0].threads > 0 ? sum[0].threads : sum[1].threads;
+            printf(GRAY "  (Bandwidth in GB/s, copy counted as read+write  |  "
+                   "L1/L2 aggregated over %d core%s  |  DRAM = 8x total L3 = %s)\n" RESET,
+                   priv_t, priv_t == 1 ? "" : "s",
+                   have[3] ? used[3] : "n/a");
+        } else {
+            printf(GRAY "  (Bandwidth in GB/s, copy counted as read+write  |  "
+                   "DRAM = 8x total L3 = %s)\n" RESET,
+                   have[3] ? used[3] : "n/a");
+        }
         if (have[4])
             printf(GRAY "  (DRAM NT: non-temporal stores, no "
                    "read-for-ownership - the figure AIDA64 reports)\n" RESET);
@@ -3565,7 +3666,7 @@ int main(int argc, char *argv[]) {
         char p_sum[512], p_full[512];
         int ok = csv_write_logs(rows, lats, sum, &cache, &topo, threads,
                                 threads_manual, set, max_mb,
-                                run_seq, run_rnd, run_lat,
+                                run_seq, run_rnd, run_lat, run_sweep,
                                 p_sum, sizeof(p_sum), p_full, sizeof(p_full));
         printf("\n");
         if (p_sum[0])  printf(GRAY "  Summary log   " RESET CYAN "%s\n" RESET, p_sum);
@@ -3576,8 +3677,7 @@ int main(int argc, char *argv[]) {
     }
 
     printf(GRAY DIM
-           "\n  Tip: for flags & performance tips, see [8] Advanced Settings"
-           " in the menu\n" RESET);
+           "\n  Tip: for command-line flags & performance tips, see the README\n" RESET);
     sep(1, 80);
 
     mem_free(buf_a, max_size); mem_free(buf_b, max_size);

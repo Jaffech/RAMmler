@@ -3,6 +3,27 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.7.4  -  DRAM Only und Summary Only, Fortschrittszaehler korrigiert
+--------------------------------------------------------------------------------
+  - Zwei neue Testsets: [5] DRAM Only misst Sequential/Random/Latenz nur
+    im DRAM-Bereich (letzter L1/L2/L3-Punkt als Referenz, danach alle
+    DRAM-Groessen) und zeigt in der Zusammenfassung nur die DRAM-/
+    DRAM-NT-Zeile; [6] Summary Only ueberspringt Sweep-Tabelle und
+    Latenzkurve komplett und misst ausschliesslich die Zusammenfassung.
+  - Fortschrittszaehler ([N/N]) korrigiert: die Budgetformel nahm
+    pauschal vier gleich teure Ebenen an und uebersah dabei die
+    DRAM-NT-Zeile als fuenfte, nur teilweise gemessene Ebene
+    (Write+Copy statt Read+Write+Copy) - der Zaehler lief dadurch in
+    jedem Lauf mit Sequential-Anteil zu hoch. Die neue Funktion
+    sum_progress_steps() spiegelt die Ebenen-Logik der Messschleife
+    eins zu eins und muss bei kuenftigen Aenderungen daran mitgepflegt
+    werden.
+  - Menue umgebaut: Thread Count von [7] auf [8] verschoben, [7] jetzt
+    unbelegt. [8] Advanced Settings entfaellt - die Kommandozeilen-Flags
+    stehen bereits vollstaendig im README, eine zweite, im Code
+    gepflegte Kopie war redundant.
+
+--------------------------------------------------------------------------------
 0.7.3  -  Nachlauflast gegen abfallende Konkurrenz, robusteres Guetemass
 --------------------------------------------------------------------------------
   - Ein Thread, der seine Messfenster durch hat, laeuft jetzt UNGEMESSEN

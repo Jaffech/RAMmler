@@ -96,8 +96,10 @@ make clean            # cleanup (RAMmler, RAMmler.exe, RAMmler_res.o)
 ./RAMmler -fast             # faster run, 0.5s instead of 1.5s per test
 ./RAMmler -fast 1024        # both combined
 ./RAMmler -y                # skip the menu, start immediately (for scripts)
-./RAMmler -s rnd            # pre-select a test set (all/seq/rnd/lat), menu still shows
+./RAMmler -s rnd            # pre-select a test set (all/seq/rnd/lat/dram/sum), menu still shows
 ./RAMmler -y -s rnd         # fully automated random-only run, no interaction
+./RAMmler -s dram           # DRAM range only: last L3 point + all DRAM sizes
+./RAMmler -s sum            # summary block only, no sweep table or latency curve
 ./RAMmler -t 1              # single-threaded (comparison/reference)
 ./RAMmler -t 8              # fixed thread count instead of auto-detection
 ./RAMmler --nolog           # do not write CSV log files
@@ -123,11 +125,12 @@ pick the test scope:
   [2] Sequential Only   Sequential read/write/copy bandwidth
   [3] Random Only       Random read/write/copy bandwidth
   [4] Latency Only      Pointer-chasing latency curve
+  [5] DRAM Only         Sequential + Random + latency, DRAM range only
+  [6] Summary Only      Summary block only (no sweep table, no latency curve)
 
   Tools
   --------------------------------------------------------------------------
-  [7] Thread Count         Change worker thread count for this run
-  [8] Advanced Settings    Command-line flags & performance tips
+  [8] Thread Count         Change worker thread count for this run
 
   Control
   --------------------------------------------------------------------------
@@ -137,20 +140,28 @@ pick the test scope:
   Selection:
 ```
 
-`[1]`-`[4]` switch the test set (the current selection is highlighted in
-green and mirrored in the `Actual Testsettings` block above), `[7]` lets
-you change the thread count interactively, `[8]` shows a dedicated view
-with all command-line flags and the performance tip (Enter returns to
-the menu), `[0]` starts the selected run, `[9]` exits without testing.
-For automated/scripted runs, `-y`/`--yes` skips the menu entirely and
+`[1]`-`[6]` switch the test set (the current selection is highlighted in
+green and mirrored in the `Actual Testsettings` block above), `[8]` lets
+you change the thread count interactively, `[0]` starts the selected
+run, `[9]` exits without testing. All command-line flags are documented
+above under Usage - the program itself no longer has a dedicated flags
+screen; that saved a second, code-side copy of the same text. For
+automated/scripted runs, `-y`/`--yes` skips the menu entirely and
 starts directly with the test set pre-selected via `-s`/`--set` (or
 `all` by default). On Windows, the console window additionally stays
 open after the program ends ("Press any key to exit...") - otherwise it
 would close immediately again on a double-click start, before the result
 could be read.
 
-`[6]` (list available tests) is currently unassigned - the number is
-reserved for a future extension.
+`[7]` is currently unassigned - the number is reserved for a future
+extension.
+
+**DRAM Only** restricts both the sweep table and the latency curve to
+the last size still classified as L1/L2/L3 (as a reference point) plus
+every size above it, and the summary shows only the DRAM and DRAM NT
+rows - L1/L2/L3 are skipped there entirely. **Summary Only** skips the
+sweep table and latency curve altogether; only the summary block is
+measured, covering all levels the buffer and test set allow.
 
 In **Latency Only** mode, no bandwidth buffer is allocated (the mode
 doesn't need one) - this makes it usable even on systems with limited
@@ -321,7 +332,7 @@ conditions, so the tool measures and reports the conditions themselves:
 ## Sample Output (Short Form)
 
 ```
-RAMmler 0.7.3  -  RAM Bandwidth & Latency Benchmark
+RAMmler 0.7.4  -  RAM Bandwidth & Latency Benchmark
 
   System
   +- CPU         AMD Ryzen 9 9800X3D
@@ -345,11 +356,12 @@ RAMmler 0.7.3  -  RAM Bandwidth & Latency Benchmark
   [2] Sequential Only   Sequential read/write/copy bandwidth
   [3] Random Only       Random read/write/copy bandwidth
   [4] Latency Only      Pointer-chasing latency curve
+  [5] DRAM Only         Sequential + Random + latency, DRAM range only
+  [6] Summary Only      Summary block only (no sweep table, no latency curve)
 
   Tools
   --------------------------------------------------------------------------
-  [7] Thread Count         Change worker thread count for this run
-  [8] Advanced Settings    Command-line flags & performance tips
+  [8] Thread Count         Change worker thread count for this run
 
   Control
   --------------------------------------------------------------------------
