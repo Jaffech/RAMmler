@@ -16,7 +16,7 @@ hardcoded) - so the tool delivers meaningful measurement points on
 different hardware, whether that's e.g. 32 KiB or 48 KiB L1 cache, 8 or
 24 cores, or a heterogeneous multi-CCD design.
 
-> **Status: 0.7.1, pre-1.0.** The project follows semantic versioning
+> **Status: 0.7.2, pre-1.0.** The project follows semantic versioning
 > with a leading zero - it is not yet functionally complete, and a minor
 > version bump can still change measurement semantics (see `CHANGELOG`
 > for what changed and why). Figures are **not** comparable across a
@@ -271,6 +271,27 @@ metric, not covered here).
   repeated directly before the summary, so a screenshot of just the lower
   part still shows the full hardware context.
 
+## Measurement Stability
+
+Bandwidth figures are only comparable between runs made under comparable
+conditions, so the tool measures and reports the conditions themselves:
+
+- Every measurement point is preceded by an untimed warm-up that runs
+  until throughput stops improving (5-100 ms), bringing the cores to a
+  steady clock, followed by a synchronisation of all worker threads. Each of the following windows then runs for a
+  fixed 10 ms of wall-clock time, and the median across 7-11 windows is
+  reported. Short windows were the single largest source of variance up
+  to 0.7.1 - a measurement lasting a few hundred microseconds sits
+  entirely inside the cores' boost ramp after any idle period.
+- The **Governor** line (Linux) reports the frequency governor. Under
+  `powersave`/`schedutil` the clock ramp-up latency co-determines the
+  result; `performance` removes that variable:
+  `sudo cpupower frequency-set -g performance`
+- The **worst spread** within a single measurement point is tracked and
+  written to the CSV header. Anything from 10 % upwards produces a
+  warning - that run had background load, a clock change or thermal
+  throttling in it and should not be used as a reference.
+
 ## System Requirements
 
 - Linux: sysfs readable (`/sys/devices/system/cpu/...`, used for cache
@@ -291,7 +312,7 @@ metric, not covered here).
 ## Sample Output (Short Form)
 
 ```
-RAMmler 0.7.1  -  RAM Bandwidth & Latency Benchmark
+RAMmler 0.7.2  -  RAM Bandwidth & Latency Benchmark
 
   System
   +- CPU         AMD Ryzen 9 9800X3D
@@ -300,6 +321,7 @@ RAMmler 0.7.1  -  RAM Bandwidth & Latency Benchmark
   +- Cache       L1  48 KiB  |  L2   1 MiB  |  L3  96 MiB
   +- Threads     16 (auto-detected)
   +- Build       x86-64-v3 (AVX2)
+  +- Governor    performance
   +- Pages       2 MiB large pages (100% THP)
   `- Max Alloc   2048 MiB
 

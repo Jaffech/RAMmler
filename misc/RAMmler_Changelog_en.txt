@@ -3,6 +3,32 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.7.2  -  Sequential kernel measurement windows rebuilt
+--------------------------------------------------------------------------------
+  - Adaptive, untimed clock warm-up before every bandwidth measurement
+    point - short measurements used to sit inside the cores' boost ramp,
+    because the summary block runs seq -> rnd -> lat per level, so a
+    level's sequential measurement followed the long, single-threaded
+    latency measurement of the level below. The warm-up ends once
+    throughput stops improving across several blocks.
+  - Measurement windows now use fixed wall-clock time (10 ms) instead of
+    a calibrated repetition factor, with substantially more windows per
+    point (11/9/7 instead of 9/5/3) - timer cost is independent of window
+    length, longer and more windows only improve the median's variance.
+  - Additional synchronisation of all threads after the warm-up, right
+    before the first window - without it the windows were offset against
+    each other, and the sum was not an aggregate bandwidth achieved
+    simultaneously.
+  - New "Governor" line in the system block and CSV header (Linux): under
+    powersave/schedutil the clock ramp-up latency co-determines the
+    result, under performance it does not.
+  - New per-run quality measure: the largest relative spread within a
+    single measurement point, warned about from 10 % upwards and written
+    to the CSV header.
+  - Runtime increases noticeably as a result - reproducibility of the
+    figures takes precedence.
+
+--------------------------------------------------------------------------------
 0.7.1  -  Page mode detection corrected and quantified
 --------------------------------------------------------------------------------
   - The page mode check reported "large pages" ALWAYS in Latency-Only

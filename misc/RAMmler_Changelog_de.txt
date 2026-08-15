@@ -3,6 +3,32 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.7.2  -  Messfenster der Sequential-Kernel neu aufgebaut
+--------------------------------------------------------------------------------
+  - Adaptiver, ungemessener Taktvorlauf vor jedem Bandbreiten-Messpunkt -
+    kurze Messungen lagen bisher im Boost-Ramp der Kerne, weil im
+    Summary-Block je Ebene seq -> rnd -> lat laeuft und die Sequential-
+    Messung damit auf die lange, single-threaded Latenzmessung der
+    darunterliegenden Ebene folgte. Der Vorlauf endet, sobald sich der
+    Durchsatz ueber mehrere Bloecke nicht mehr verbessert.
+  - Messfenster ueber feste Wanduhrzeit (10 ms) statt kalibriertem
+    Wiederholungsfaktor, mit deutlich mehr Fenstern je Punkt
+    (11/9/7 statt 9/5/3) - Timerkosten sind fensterlaengenunabhaengig,
+    laengere und mehr Fenster verbessern nur die Varianz des Medians.
+  - Zusaetzliche Synchronisation aller Threads nach dem Vorlauf, direkt
+    vor dem ersten Messfenster - ohne sie lagen die Fenster gegeneinander
+    verschoben, die Summe war keine gleichzeitig erreichte
+    Aggregatbandbreite.
+  - Neue Zeile "Governor" im System-Block und CSV-Kopf (Linux): unter
+    powersave/schedutil bestimmt die Hochtaktlatenz das Ergebnis mit,
+    unter performance nicht.
+  - Neues Guetemass je Lauf: groesste relative Streuung innerhalb eines
+    Messpunktes, ab 10 % als Warnung ausgegeben und im CSV-Kopf
+    protokolliert.
+  - Laufzeit steigt dadurch spuerbar - die Reproduzierbarkeit der Werte
+    hat Vorrang.
+
+--------------------------------------------------------------------------------
 0.7.1  -  Seitenmodus-Erkennung korrigiert und quantifiziert
 --------------------------------------------------------------------------------
   - Die Seitenmodus-Pruefung meldete im Latency-Only-Modus IMMER "large

@@ -16,7 +16,7 @@ Cache-Größen und CPU-Topologie werden zur Laufzeit automatisch erkannt
 Hardware sinnvolle Messpunkte, egal ob z.B. 32 KiB oder 48 KiB
 L1-Cache, 8 oder 24 Kerne, oder ein heterogenes Mehr-CCD-Design.
 
-> **Status: 0.7.1, vor 1.0.** Das Projekt folgt Semantic Versioning mit
+> **Status: 0.7.2, vor 1.0.** Das Projekt folgt Semantic Versioning mit
 > führender Null - es ist funktional noch nicht abgeschlossen, und ein
 > Minor-Versionssprung kann weiterhin die Mess-Semantik ändern (siehe
 > Changelog für was sich geändert hat und warum). Werte sind über eine
@@ -274,6 +274,29 @@ misst ("Loaded Latency" wäre eine andere, hier nicht abgebildete Metrik).
   direkt vor der Zusammenfassung wiederholt, damit ein Screenshot von nur
   dem unteren Teil trotzdem vollständigen Hardware-Kontext zeigt.
 
+## Messstabilität
+
+Bandbreitenwerte sind nur zwischen Läufen unter vergleichbaren
+Bedingungen vergleichbar - deshalb misst und meldet das Tool diese
+Bedingungen selbst:
+
+- Vor jedem Messpunkt läuft ein ungemessener Vorlauf, der so lange dauert,
+  bis sich der Durchsatz nicht mehr verbessert (5-100 ms) und die Kerne
+  damit auf stabilem Takt sind, gefolgt von einer Synchronisation aller
+  Worker-Threads. Jedes der anschließenden Fenster läuft dann feste 10 ms
+  Wanduhrzeit; ausgegeben wird der Median über 7-11 Fenster. Kurze Fenster
+  waren bis 0.7.1 die mit Abstand größte Streuungsquelle - eine Messung
+  von wenigen hundert Mikrosekunden liegt nach jeder Leerlaufphase
+  vollständig im Boost-Ramp der Kerne.
+- Die Zeile **Governor** (Linux) weist den Frequenzgouverneur aus. Unter
+  `powersave`/`schedutil` bestimmt die Hochtaktlatenz das Ergebnis mit,
+  `performance` nimmt diese Variable heraus:
+  `sudo cpupower frequency-set -g performance`
+- Die **größte Streuung** innerhalb eines Messpunktes wird mitgeführt und
+  in den CSV-Kopf geschrieben. Ab 10 % erscheint eine Warnung - in diesem
+  Lauf steckten Fremdlast, ein Taktwechsel oder thermische Drosselung,
+  er taugt nicht als Referenz.
+
 ## Systemanforderungen
 
 - Linux: sysfs lesbar (`/sys/devices/system/cpu/...`, für Cache- und
@@ -296,7 +319,7 @@ misst ("Loaded Latency" wäre eine andere, hier nicht abgebildete Metrik).
 ## Ausgabe-Beispiel (Kurzform)
 
 ```
-RAMmler 0.7.1  -  RAM Bandwidth & Latency Benchmark
+RAMmler 0.7.2  -  RAM Bandwidth & Latency Benchmark
 
   System
   +- CPU         AMD Ryzen 9 9800X3D
@@ -305,6 +328,7 @@ RAMmler 0.7.1  -  RAM Bandwidth & Latency Benchmark
   +- Cache       L1  48 KiB  |  L2   1 MiB  |  L3  96 MiB
   +- Threads     16 (auto-detected)
   +- Build       x86-64-v3 (AVX2)
+  +- Governor    performance
   +- Pages       2 MiB large pages (100% THP)
   `- Max Alloc   2048 MiB
 

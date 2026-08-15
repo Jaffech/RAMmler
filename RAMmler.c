@@ -1,5 +1,5 @@
 /*
- * RAMmler 0.7.1 - RAM Bandwidth & Latency Benchmark
+ * RAMmler 0.7.2 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy ueber alle Testgroessen
  *
  * Beide Buildflags sind verhaltensrelevant und muessen gesetzt sein,
@@ -1030,6 +1030,28 @@ static void page_mode_verify(size_t expect_bytes) {
 
 /* Der Prozentwert wird mit ausgegeben, sobald er vorliegt - auch im
  * PAGE_LARGE-Fall, damit "98 %" von "100 %" unterscheidbar bleibt. */
+/* Frequenzgouverneur (Linux). Steht im System-Block, weil er die
+ * Streuung der kurzen Bandbreitenmessungen unmittelbar bestimmt: unter
+ * "powersave"/"schedutil" haengt das Ergebnis davon ab, wie schnell die
+ * Kerne nach einer Leerlaufphase hochtakten, unter "performance" nicht.
+ * Zwei Laeufe mit verschiedenem Gouverneur sind nicht vergleichbar -
+ * ohne diese Zeile sieht man das dem Ergebnis nicht an. Unter Windows
+ * gibt es kein direktes Gegenstueck, dort bleibt die Zeile leer. */
+static void detect_governor(char *out, size_t n) {
+    out[0] = '\0';
+#ifndef _WIN32
+    FILE *f = fopen("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", "r");
+    if (!f) return;
+    if (fgets(out, (int)n, f)) {
+        size_t l = strlen(out);
+        while (l > 0 && (out[l-1] == '\n' || out[l-1] == ' ')) out[--l] = '\0';
+    }
+    fclose(f);
+#else
+    (void)n;
+#endif
+}
+
 static const char *page_mode_str(void) {
     static char buf[64];
     const char *base;
@@ -1080,10 +1102,16 @@ static void sep(int style, int w) {
 /* Anzahl Messläufe abhängig von der Puffergröße:
  * Klein  → viele Läufe (Cache-Rauschen hoch, einzelner Lauf < 1 ms)
  * Groß   → wenige Läufe (stabil von Natur aus, ein Lauf dauert lange) */
+/* Zahl der Messfenster je Punkt. Seit 0.7.2 deutlich hoeher (11/9/7
+ * statt 9/5/3): mit 10-ms-Fenstern kostet ein zusaetzliches Fenster
+ * wenig, und der Median wird mit jeder Stichprobe robuster gegen
+ * Ausreisser. Bei den groessten Groessen weniger Fenster, weil dort
+ * schon ein einzelner Durchlauf zweistellige Millisekunden dauert und
+ * die Fensterlaenge ohnehin von der Durchlaufdauer bestimmt wird. */
 static int seq_runs_for(size_t size) {
-    if (size <=   4*MB) return 9;
-    if (size <= 256*MB) return 5;
-    return 3;
+    if (size <=   4*MB) return 11;
+    if (size <= 256*MB) return 9;
+    return 7;
 }
 
 static int cmp_double(const void *a, const void *b) {
@@ -1103,28 +1131,184 @@ static int cmp_double(const void *a, const void *b) {
  * gleiches Grundprinzip wie das deadline-basierte Messen bei den
  * Random-Benchmarks, nur pass-batched statt zeitgesteuert. */
 /*
- * Bis v5.1 wurde reps aus EINEM Warmup-Pass geschaetzt. Dieser Pass lief
- * aber per Definition auf kaltem Cache und war dadurch um Faktor 5-20
- * langsamer als der eingeschwungene Zustand - reps fiel entsprechend zu
- * klein aus und das reale Messfenster lag bei 1-5 us statt der
- * angepeilten 20 us. Der Schutz griff also genau dort nicht, wofuer er
- * gebaut wurde, und der Fehler war bei den KLEINSTEN Groessen am
- * groessten (gemessen: 1536 B -> Warmup 922 ns vs. eingeschwungen
- * 44,8 ns, reps 22 statt 447). Sichtbare Folge: die kleinsten
- * Testgroessen - also ausgerechnet die L1-Zeile - lieferten zu niedrige
- * Werte, teils unter denen groesserer Puffer.
+ * ─── Messfenster der Sequential-Kernel (seit 0.7.2 grundlegend neu) ──
  *
- * Seit v5.2 wird stattdessen adaptiv kalibriert: reps beginnt bei 1 und
- * verdoppelt sich, bis das tatsaechlich gemessene Fenster
- * MIN_MEASURE_NS erreicht. Damit ist keine Schaetzung mehr noetig, das
- * Verfahren ist unabhaengig von der Timer-Aufloesung der Plattform
- * (Linux clock_gettime ~1 ns vs. Windows QPC ~100 ns) und die
- * Kalibrierung waermt den Cache gleich mit auf. Kosten: rund die
- * doppelte Dauer eines Messfensters pro Aufruf, also ~40 us.
+ * Bis 0.7.1 wurde ein Wiederholungsfaktor kalibriert, bis EIN Fenster
+ * 20 us erreichte, und daraus der Median mehrerer solcher Fenster
+ * gebildet. Die komplette Messung eines Punktes dauerte damit rund
+ * 220 us - und war dadurch von zwei Effekten abhaengig, die mit dem
+ * Speicher nichts zu tun haben:
+ *
+ * 1. TAKT-RAMP. Auf dem 9950X3D lieferte dieselbe L2-Zeile 2817 GB/s im
+ *    Sequential-Only-Lauf und 1729 GB/s im All-Tests-Lauf - reproduziert
+ *    ueber je zwei Laeufe, bei 100 % THP und identischer Hardware. Ein
+ *    unmittelbar nach einem 3,5-minuetigen Volllastlauf gestarteter
+ *    Sequential-Only-Lauf lieferte wieder 2770 GB/s, thermische Drosselung
+ *    schied damit aus. Ursache war die Reihenfolge im Summary-Block
+ *    (seq -> rnd -> lat je Ebene): vor der Sequential-Messung einer Ebene
+ *    lief die 1,5 s lange, SINGLE-THREADED Latenzmessung der
+ *    darunterliegenden, waehrend der 15 von 16 Kernen heruntertakteten.
+ *    Die anschliessende 220-us-Messung lag damit vollstaendig im
+ *    Boost-Ramp. Passend dazu war L1 unbetroffen (davor lief der
+ *    All-Core-Sweep), DRAM ebenfalls (speicher- statt taktlimitiert), und
+ *    innerhalb einer Ebene traf es Read am haertesten, weil es als erstes
+ *    gemessen wird.
+ *
+ * 2. THREAD-DRIFT. Die Start-Barriere richtete zwar den Beginn aus, die
+ *    anschliessende Kalibrierung dauerte aber je Thread unterschiedlich
+ *    lang. Bei 20-us-Fenstern genuegte geringe Drift, damit Threads ihre
+ *    Fenster zu verschiedenen Zeiten massen - die Summe war dann keine
+ *    gleichzeitig erreichte Aggregatbandbreite.
+ *
+ * Seit 0.7.2 daher:
+ *   - Ungemessener, adaptiver Vorlauf je Messpunkt, der die Kerne auf
+ *     stabilen Takt bringt UND den Cache aufwaermt. Er endet, sobald
+ *     sich der Durchsatz ueber mehrere Bloecke nicht mehr verbessert.
+ *   - Danach EINE Synchronisation aller Threads (bench_sync), erst dann
+ *     beginnen die Messfenster. Bewusst genau ein Aufruf je Thread und
+ *     Messpunkt: die Zahl der Barrieredurchlaeufe muss fuer alle Threads
+ *     identisch sein, sonst haengt der Lauf.
+ *   - Messfenster ueber feste Wanduhrzeit (SEQ_WINDOW_NS) statt ueber
+ *     einen Wiederholungsfaktor. Gezaehlt werden die tatsaechlich
+ *     absolvierten Durchlaeufe.
+ *
+ *     10 ms sind dabei bewusst gewaehlt und nicht mehr. Timer-Interrupts
+ *     treten mit fester RATE auf, ihr Kostenanteil ist also von der
+ *     Fensterlaenge unabhaengig - was sich aendert, ist die Varianz: bei
+ *     20 us erwischt ein Fenster einen Tick oder nicht, das schwankt
+ *     binaer zwischen 0 und rund 15 %. Bei 10 ms enthaelt jedes Fenster
+ *     ~10 Ticks (HZ=1000), ~530 DRAM-Refresh-Intervalle (tREFI 18,75 us)
+ *     und ~10 Perioden der Power-Regelschleife - alle drei sind damit
+ *     ausgemittelt, die Tick-Streuung liegt bei etwa +-0,1 %. Laengere
+ *     Fenster verbessern das nicht mehr nennenswert, kosten aber
+ *     Laufzeit, die bei festem Budget besser in MEHR Fenster fliesst:
+ *     der Median filtert Ausreisser umso besser, je mehr Stichproben er
+ *     sieht.
+ *   - Die Batchgroesse zwischen zwei Uhrzeitabfragen wird im Vorlauf
+ *     bestimmt (SEQ_BATCH_NS), damit clock_gettime() bei winzigen Puffern
+ *     nicht selbst zum Messobjekt wird: ein L1-Durchlauf dauert unter
+ *     einer Mikrosekunde, ein Timer-Aufruf rund 25 ns.
  */
 #define MAX_THREADS     256      /* Obergrenze fuer -t und Menuepunkt [7] */
-#define MIN_MEASURE_NS  20000.0
-#define MAX_REPS        100000   /* Sicherheitsnetz gegen Endlosschleifen */
+/* Vorlauf laeuft adaptiv: er endet, sobald sich der Durchsatz ueber
+ * mehrere Bloecke hinweg nicht mehr verbessert - also wenn die Kerne
+ * ihren Zieltakt erreicht haben und der Cache warm ist. Ein FESTER Wert
+ * waere entweder zu kurz oder verschwenderisch, weil die Rampendauer
+ * davon abhaengt, wer die Frequenz steuert: unter amd-pstate im
+ * active-Modus regelt die Hardware autonom und ist nach wenigen
+ * Millisekunden oben, unter schedutil im passive-Modus folgt die
+ * Frequenz dem PELT-Auslastungssignal des Schedulers - und das hat eine
+ * Halbwertszeit von 32 ms, erreicht aus dem Leerlauf also erst nach
+ * ~64 ms rund 75 %. MIN deckt den schnellen Fall ab, MAX begrenzt den
+ * langsamen. */
+#define SEQ_WARMUP_MIN_NS   5000000ULL   /* Untergrenze, immer abgewartet */
+#define SEQ_WARMUP_MAX_NS 100000000ULL   /* Obergrenze, falls nie stabil */
+#define SEQ_WARMUP_STABLE          3     /* Bloecke ohne Verbesserung */
+/* Toleranz 1/20 = 5 %. Bewusst nicht enger: der zu erkennende Effekt -
+ * der Boost-Ramp - ist ein Faktor 1,5 bis 2, keine 2 %. Eine zu enge
+ * Schranke wird dagegen von normalem Messjitter nie erfuellt, und der
+ * Vorlauf laeuft dann bei JEDEM Messpunkt in die Obergrenze (in einer
+ * verrauschten VM gemessen: 37 von 56 Vorlaeufen bei 2 % Toleranz). */
+#define SEQ_WARMUP_TOL_DIV        20
+#define SEQ_WINDOW_NS   10000000ULL  /* 10 ms je Messfenster */
+#define SEQ_BATCH_NS      200000ULL   /* Uhrzeitabfrage amortisieren */
+#define SEQ_MAX_BATCH     (1U << 22)  /* Sicherheitsnetz gegen Ueberlauf */
+
+/* ─── Start-Barrier ──────────────────────────────────────────────────
+ *
+ * Bis v5.2 begann jeder Thread zu messen, sobald er erzeugt war.
+ * pthread_create() kostet aber rund 30 us pro Thread; bei 32 Threads
+ * vergeht knapp 1 ms, bis der letzte laeuft - waehrend ein Thread bei
+ * kleinen Testgroessen nur ~220 us misst (Kalibrierung plus neun
+ * Messfenster). Die frueh erzeugten Threads waren also fertig, bevor die
+ * spaeten ueberhaupt starteten: jeder mass praktisch ohne Konkurrenz,
+ * und die Summe der Einzelwerte war keine Aggregat-Bandbreite, sondern
+ * eine Summe von Einzelkern-Spitzenwerten. Die Aussage des
+ * Methoden-Kommentars oben ("jeder Thread misst bereits unter Volllast
+ * der anderen") galt damit fuer die kleinen Groessen schlicht nicht.
+ *
+ * Sichtbar wurde das erst durch den reps-Fix aus v5.2: weil die Threads
+ * seitdem laenger laufen, ueberlappen sie mehr, und die Werte bei
+ * kleinen Groessen fielen unter Linux deutlich (SeqWrite bei 1 MiB von
+ * 8397 auf 3434 GB/s). Unter Windows, wo Thread-Erzeugung teurer ist,
+ * blieb der alte Zustand weitgehend bestehen - was die Plattformen
+ * weiter auseinandertrieb statt sie anzunaehern.
+ *
+ * Eigener Spin-Barrier statt pthread_barrier_t: letzteres ist im
+ * POSIX-Standard optional (_POSIX_BARRIERS) und laesst sich unter
+ * MinGW nicht ohne Weiteres voraussetzen. Ein Spin hat ausserdem am
+ * Startpunkt weniger Aufweck-Jitter als eine Futex-basierte Variante -
+ * genau dort, wo es auf gleichzeitigen Beginn ankommt. Die wartenden
+ * Threads halten ihre Kerne dabei aktiv, was das Hochtakten vor der
+ * Messung mit erledigt. */
+/* Seit 0.7.2 wiederverwendbar (Generationszaehler statt einfachem
+ * Zaehler): gebraucht werden ZWEI Durchlaeufe je Messpunkt - einer beim
+ * Threadstart, einer nach dem Taktvorlauf, bevor die Messfenster
+ * beginnen. Der letzte eintreffende Thread setzt den Zaehler zurueck und
+ * erhoeht die Generation; die wartenden verlassen die Barriere erst,
+ * wenn sie den Generationswechsel sehen. Ein Thread kann die Barriere
+ * damit nicht "ueberrunden", weil er ohne Generationswechsel gar nicht
+ * herauskommt. */
+typedef struct { volatile int arrived; volatile int gen; int target; } StartBarrier;
+
+static void barrier_wait(StartBarrier *b) {
+    if (!b || b->target <= 1) return;
+    int g = __atomic_load_n(&b->gen, __ATOMIC_ACQUIRE);
+    if (__atomic_add_fetch(&b->arrived, 1, __ATOMIC_SEQ_CST) == b->target) {
+        __atomic_store_n(&b->arrived, 0, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&b->gen, 1, __ATOMIC_SEQ_CST);
+        return;
+    }
+    /* Reiner Spin waere bei -t weit oberhalb der Kernzahl darauf
+     * angewiesen, dass der Scheduler jeden Thread praeemptiv drankommen
+     * laesst. Das tut er zwar (getestet: 32 Threads auf einem Kern
+     * laufen sauber durch), aber nach einem grosszuegigen Spin-Budget
+     * kostet Yield nichts mehr und macht den Fall unabhaengig vom
+     * Scheduler-Verhalten. Im Normalfall - Threadzahl gleich Kernzahl -
+     * sind alle Threads laengst da, bevor das Budget aufgebraucht ist,
+     * die Startausrichtung bleibt also jitterfrei. */
+    unsigned long spins = 0;
+    while (__atomic_load_n(&b->gen, __ATOMIC_ACQUIRE) == g) {
+        __builtin_ia32_pause();
+        if (++spins >= 200000UL) {
+            spins = 0;
+#ifdef _WIN32
+            SwitchToThread();
+#else
+            sched_yield();
+#endif
+        }
+    }
+}
+
+/* Barriere des gerade laufenden Arbeitsplans. Als Dateivariable statt
+ * als Parameter durch saemtliche Kernel-Signaturen: die Messungen laufen
+ * strikt nacheinander, es ist also immer hoechstens ein Plan aktiv.
+ * run_plan() setzt den Zeiger vor dem Erzeugen der Threads und loescht
+ * ihn nach dem Join; im einthreadigen Sonderfall bleibt er NULL und
+ * bench_sync() ist wirkungslos. */
+static StartBarrier *g_bench_bar = NULL;
+static void bench_sync(void) { barrier_wait(g_bench_bar); }
+
+/* Groesste relative Streuung (max-min bezogen auf den Median), die
+ * waehrend des Laufs in einem Messpunkt aufgetreten ist. Ein hoher Wert
+ * heisst, dass die Fenster desselben Punktes stark auseinanderlagen -
+ * also Fremdlast, Taktwechsel oder thermische Effekte im Spiel waren.
+ * Wird am Ende ausgewiesen, damit ein verrauschter Lauf nicht als
+ * belastbares Ergebnis missverstanden wird. */
+static volatile int g_spread_max_pct = 0;
+
+static void bench_note_spread(const double *sorted, int n) {
+    if (n < 3) return;
+    double med = sorted[n/2];
+    if (med <= 0) return;
+    int pct = (int)((sorted[n-1] - sorted[0]) / med * 100.0 + 0.5);
+    int cur = __atomic_load_n(&g_spread_max_pct, __ATOMIC_RELAXED);
+    while (pct > cur &&
+           !__atomic_compare_exchange_n(&g_spread_max_pct, &cur, pct, 0,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+        ; /* cur wurde bei Fehlschlag aktualisiert */
+}
 
 /* ─── Eigene Kernel statt memset()/memcpy() ──────────────────────────
  *
@@ -1268,29 +1452,57 @@ static inline void seq_copy_nt_pass(uint64_t *__restrict d,
  * Elimination, bei Write per Dead-Store-Elimination); die
  * Vektorisierung INNERHALB eines Passes bleibt davon unberuehrt. */
 #define SEQ_BENCH_CORE(PASS, BYTES_PER_PASS)                                \
-    int runs = seq_runs_for(size);                                         \
-    double *samples = (double *)alloca(runs * sizeof(double));             \
-    int reps = 1;                                                          \
-    for (;;) {                                                             \
-        uint64_t c0 = ns_now();                                            \
-        for (int k = 0; k < reps; k++) {                                   \
-            PASS; __asm__ __volatile__("" ::: "memory");                   \
-        }                                                                  \
-        uint64_t c1 = ns_now();                                            \
-        if ((double)(c1 - c0) >= MIN_MEASURE_NS) break;                    \
-        if (reps >= MAX_REPS) break;                                       \
-        reps *= 2;                                                         \
-    }                                                                      \
-    for (int r = 0; r < runs; r++) {                                       \
-        uint64_t t0 = ns_now();                                            \
-        for (int k = 0; k < reps; k++) {                                   \
-            PASS; __asm__ __volatile__("" ::: "memory");                   \
-        }                                                                  \
-        uint64_t t1 = ns_now();                                            \
-        samples[r] = (double)(BYTES_PER_PASS) * reps                       \
-                     / ((t1 - t0) / 1e9) / 1e9;                            \
-    }                                                                      \
-    qsort(samples, runs, sizeof(double), cmp_double)
+    int runs = seq_runs_for(size);                                          \
+    double *samples = (double *)alloca(runs * sizeof(double));              \
+    uint64_t batch = 1;                                                     \
+    /* Vorlauf: bringt die Kerne auf stabilen Takt, waermt den Cache und    \
+     * bestimmt nebenbei die Batchgroesse, ab der die Uhrzeitabfrage        \
+     * gegenueber der Nutzarbeit nicht mehr ins Gewicht faellt. Bewusst     \
+     * ungemessen - sein einziger Zweck ist der eingeschwungene Zustand.    \
+     * Abbruch, sobald SEQ_WARMUP_STABLE Bloecke in Folge nicht mehr        \
+     * schneller wurden als der bisher beste; die Bestzeit ist das          \
+     * Kriterium und nicht der Mittelwert, weil ein einzelner gestoerter    \
+     * Block den Vorlauf sonst unnoetig verlaengern wuerde. */              \
+    {                                                                       \
+        uint64_t w0 = ns_now(), best = ~0ULL;                               \
+        int stable = 0;                                                     \
+        for (;;) {                                                          \
+            uint64_t b0 = ns_now();                                         \
+            for (uint64_t k = 0; k < batch; k++) {                          \
+                PASS; __asm__ __volatile__("" ::: "memory");                \
+            }                                                               \
+            uint64_t b1 = ns_now(), dur = b1 - b0;                          \
+            if (b1 - w0 >= SEQ_WARMUP_MAX_NS) break;                        \
+            /* Solange die Batchgroesse noch waechst, sind die Zeiten       \
+             * untereinander nicht vergleichbar - Bestwert verwerfen. */    \
+            if (dur < SEQ_BATCH_NS && batch < SEQ_MAX_BATCH) {              \
+                batch *= 2; best = ~0ULL; stable = 0; continue;             \
+            }                                                               \
+            if (dur < best) { best = dur; stable = 0; }                     \
+            else if (dur <= best + best / SEQ_WARMUP_TOL_DIV) stable++;     \
+            else stable = 0;                                                \
+            if (b1 - w0 >= SEQ_WARMUP_MIN_NS && stable >= SEQ_WARMUP_STABLE)\
+                break;                                                      \
+        }                                                                   \
+    }                                                                       \
+    /* Genau EIN Barrieredurchlauf je Thread und Messpunkt - die Zahl der   \
+     * Durchlaeufe muss ueber alle Threads identisch sein, sonst haengt der \
+     * Lauf. Deshalb keine Barriere zwischen den Fenstern. */               \
+    bench_sync();                                                           \
+    for (int r = 0; r < runs; r++) {                                        \
+        uint64_t passes = 0, t0 = ns_now(), t1;                             \
+        do {                                                                \
+            for (uint64_t k = 0; k < batch; k++) {                          \
+                PASS; __asm__ __volatile__("" ::: "memory");                \
+            }                                                               \
+            passes += batch;                                                \
+            t1 = ns_now();                                                  \
+        } while (t1 - t0 < SEQ_WINDOW_NS);                                  \
+        samples[r] = (double)(BYTES_PER_PASS) * (double)passes              \
+                     / ((double)(t1 - t0) / 1e9) / 1e9;                     \
+    }                                                                       \
+    qsort(samples, runs, sizeof(double), cmp_double);                       \
+    bench_note_spread(samples, runs)
 
 /* SEQ_BENCH_CORE ohne das abschliessende return: seq_read_bench() haengt
  * dazwischen (void)sink; ein, um den volatile-Akkumulator als "gelesen"
@@ -1300,8 +1512,8 @@ static inline void seq_copy_nt_pass(uint64_t *__restrict d,
  * sink: seq_read_pass() hat sonst keinen beobachtbaren Effekt und
  * koennte sonst insgesamt entfallen). Alle anderen Kernel schreiben
  * direkt in den Puffer und brauchen diesen Umweg nicht. */
-#define SEQ_BENCH(PASS, BYTES_PER_PASS)                                    \
-    SEQ_BENCH_CORE(PASS, BYTES_PER_PASS);                                  \
+#define SEQ_BENCH(PASS, BYTES_PER_PASS)                                     \
+    SEQ_BENCH_CORE(PASS, BYTES_PER_PASS);                                   \
     return samples[runs/2];
 
 /* buf ist bewusst nicht const: alle Puffer sind schreibbar, und die
@@ -1569,60 +1781,6 @@ static double rnd_copy_bench(char *dst, char *src, size_t size) {
  * (MESI-Ping-Pong) zwischen den Threads, das die Messung sonst
  * verfaelschen wuerde. */
 
-/* ─── Start-Barrier ──────────────────────────────────────────────────
- *
- * Bis v5.2 begann jeder Thread zu messen, sobald er erzeugt war.
- * pthread_create() kostet aber rund 30 us pro Thread; bei 32 Threads
- * vergeht knapp 1 ms, bis der letzte laeuft - waehrend ein Thread bei
- * kleinen Testgroessen nur ~220 us misst (Kalibrierung plus neun
- * Messfenster). Die frueh erzeugten Threads waren also fertig, bevor die
- * spaeten ueberhaupt starteten: jeder mass praktisch ohne Konkurrenz,
- * und die Summe der Einzelwerte war keine Aggregat-Bandbreite, sondern
- * eine Summe von Einzelkern-Spitzenwerten. Die Aussage des
- * Methoden-Kommentars oben ("jeder Thread misst bereits unter Volllast
- * der anderen") galt damit fuer die kleinen Groessen schlicht nicht.
- *
- * Sichtbar wurde das erst durch den reps-Fix aus v5.2: weil die Threads
- * seitdem laenger laufen, ueberlappen sie mehr, und die Werte bei
- * kleinen Groessen fielen unter Linux deutlich (SeqWrite bei 1 MiB von
- * 8397 auf 3434 GB/s). Unter Windows, wo Thread-Erzeugung teurer ist,
- * blieb der alte Zustand weitgehend bestehen - was die Plattformen
- * weiter auseinandertrieb statt sie anzunaehern.
- *
- * Eigener Spin-Barrier statt pthread_barrier_t: letzteres ist im
- * POSIX-Standard optional (_POSIX_BARRIERS) und laesst sich unter
- * MinGW nicht ohne Weiteres voraussetzen. Ein Spin hat ausserdem am
- * Startpunkt weniger Aufweck-Jitter als eine Futex-basierte Variante -
- * genau dort, wo es auf gleichzeitigen Beginn ankommt. Die wartenden
- * Threads halten ihre Kerne dabei aktiv, was das Hochtakten vor der
- * Messung mit erledigt. */
-typedef struct { volatile int arrived; int target; } StartBarrier;
-
-static void barrier_wait(StartBarrier *b) {
-    if (!b || b->target <= 1) return;
-    __atomic_add_fetch(&b->arrived, 1, __ATOMIC_SEQ_CST);
-    /* Reiner Spin waere bei -t weit oberhalb der Kernzahl darauf
-     * angewiesen, dass der Scheduler jeden Thread praeemptiv drankommen
-     * laesst. Das tut er zwar (getestet: 32 Threads auf einem Kern
-     * laufen sauber durch), aber nach einem grosszuegigen Spin-Budget
-     * kostet Yield nichts mehr und macht den Fall unabhaengig vom
-     * Scheduler-Verhalten. Im Normalfall - Threadzahl gleich Kernzahl -
-     * sind alle Threads laengst da, bevor das Budget aufgebraucht ist,
-     * die Startausrichtung bleibt also jitterfrei. */
-    unsigned long spins = 0;
-    while (__atomic_load_n(&b->arrived, __ATOMIC_SEQ_CST) < b->target) {
-        __builtin_ia32_pause();
-        if (++spins >= 200000UL) {
-            spins = 0;
-#ifdef _WIN32
-            SwitchToThread();
-#else
-            sched_yield();
-#endif
-        }
-    }
-}
-
 /* Seit 0.7.0 werden ALLE Worker gepinnt, nicht mehr nur der
  * Latenz-Thread. Zwei Gruende:
  *
@@ -1849,7 +2007,10 @@ static double run_plan(const WorkPlan *p, ReadFn rfn, WriteFn wfn, CopyFn cfn,
     }
     pthread_t tid[MAX_THREADS];
     Job jobs[MAX_THREADS];
-    StartBarrier bar = { 0, p->n };
+    StartBarrier bar = { 0, 0, p->n };
+    /* Ab hier koennen die Kernel ueber bench_sync() synchronisieren -
+     * es laeuft immer nur ein Plan gleichzeitig. */
+    g_bench_bar = &bar;
     int started = 0;
     for (int i = 0; i < p->n; i++) {
         jobs[i].rfn = rfn; jobs[i].wfn = wfn; jobs[i].cfn = cfn;
@@ -1873,6 +2034,7 @@ static double run_plan(const WorkPlan *p, ReadFn rfn, WriteFn wfn, CopyFn cfn,
         pthread_join(tid[i], NULL);
         if (jobs[i].result > 0) total += jobs[i].result;
     }
+    g_bench_bar = NULL;
     return (started > 0) ? total : -1.0;
 }
 
@@ -2014,7 +2176,7 @@ static void fmt_size_precise(char *out, size_t sz) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  RAMmler 0.7.1" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  RAMmler 0.7.2" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  16 KiB --> 2 GiB\n" RESET);
     sep(1, 80);
 }
@@ -2177,6 +2339,21 @@ static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads,
                "not detected" RESET GRAY
                "  (no core pinning, L1/L2 may overlap)\n" RESET);
     printf(GRAY "  +- " RESET "Build       " CYAN "%s\n" RESET, build_isa_level());
+    {
+        char gov[64];
+        detect_governor(gov, sizeof(gov));
+        /* "performance" ist die Voraussetzung fuer reproduzierbare
+         * Bandbreitenwerte - bei allem anderen entscheidet die
+         * Hochtaktlatenz mit. */
+        if (gov[0]) {
+            if (strcmp(gov, "performance") == 0)
+                printf(GRAY "  +- " RESET "Governor    " CYAN "%s\n" RESET, gov);
+            else
+                printf(GRAY "  +- " RESET "Governor    " CYAN "%s" RESET
+                       GRAY "  (use 'performance' for reproducible figures)\n" RESET,
+                       gov);
+        }
+    }
     /* Die Seitengroesse bestimmt die TLB-Abdeckung und damit die
      * Latenzwerte oberhalb weniger MiB: mit 4 KiB deckt ein
      * 4096-Eintrag-TLB nur 16 MiB ab, jenseits davon misst die Kurve
@@ -2502,7 +2679,7 @@ static void csv_write_meta(FILE *f, const CacheInfo *c, const Topology *topo,
     double ram_gib = detect_ram_gib();
     char t1[192], t2[192], s1[32], s2[32], s3[32], num[32];
 
-    fprintf(f, "RAMmler;0.7.1\n");
+    fprintf(f, "RAMmler;0.7.2\n");
     fprintf(f, "Timestamp;%s\n", stamp_human);
     fprintf(f, "CPU;%s\n", csv_text(t1, sizeof(t1), cpu_model));
     if (ram_gib > 0) fprintf(f, "RAM;%s GiB\n", csv_num(num, sizeof(num), ram_gib, 0));
@@ -2534,10 +2711,21 @@ static void csv_write_meta(FILE *f, const CacheInfo *c, const Topology *topo,
     fprintf(f, "Pages;%s%s%s\n", page_mode_str(),
             g_page_note[0] ? " - " : "", g_page_note);
     fprintf(f, "Core pinning;%s\n", g_nopin ? "off (--nopin)" : "on");
+    {
+        char gov[64];
+        detect_governor(gov, sizeof(gov));
+        if (gov[0]) fprintf(f, "Governor;%s\n", gov);
+    }
     fprintf(f, "Build;%s\n", build_isa_level());
     fprintf(f, "Test Set;%s\n", set_name[set]);
     fprintf(f, "Time/Test;%s s\n", csv_num(num, sizeof(num), BENCH_SEC, 1));
     fprintf(f, "Max Alloc;%llu MiB\n", (unsigned long long)max_mb);
+    /* Guetemass des Laufs: groesste relative Streuung innerhalb eines
+     * Messpunktes. Gehoert in den Kopf, damit beim spaeteren Vergleich
+     * zweier Dateien sofort ersichtlich ist, ob beide gleich belastbar
+     * sind. */
+    fprintf(f, "Worst spread;%d %%\n",
+            __atomic_load_n(&g_spread_max_pct, __ATOMIC_RELAXED));
     fprintf(f, "\n");
 }
 
@@ -3240,6 +3428,17 @@ int main(int argc, char *argv[]) {
         if (have[4])
             printf(GRAY "  (DRAM NT: non-temporal stores, no "
                    "read-for-ownership - the figure AIDA64 reports)\n" RESET);
+        /* Streuung eines einzelnen Messpunktes ueber seine Fenster. Unter
+         * 10 % ist unauffaellig; darueber lag Fremdlast, ein Taktwechsel
+         * oder thermische Drosselung im Spiel, und der Lauf sollte nicht
+         * als Referenz verwendet werden. */
+        {
+            int sp = __atomic_load_n(&g_spread_max_pct, __ATOMIC_RELAXED);
+            if (sp >= 10)
+                printf(YELLOW "  (Run stability: worst spread %d%% within a "
+                       "single measurement point - close background load and "
+                       "re-run before using these figures)\n" RESET, sp);
+        }
     } else {
         printf(GRAY "  (Latency in ns  |  DRAM point = 8x total L3 = %s)\n" RESET,
                have[3] ? used[3] : "n/a");
