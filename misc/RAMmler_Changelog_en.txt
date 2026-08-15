@@ -3,6 +3,32 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.7.1  -  Page mode detection corrected and quantified
+--------------------------------------------------------------------------------
+  - The page mode check reported "large pages" ALWAYS in Latency-Only
+    mode: it was called with a reference size of 0, which satisfied the
+    comparison formula trivially. It now runs at the largest point
+    actually measured on the latency curve - in Latency-Only mode the
+    only place with a sufficiently large buffer, since neither buf_a nor
+    buf_b is allocated there.
+  - The SHARE of large pages is now reported instead of a yes/no
+    ("2 MiB large pages (98% THP)"). THP is a ratio, not a switch: if it
+    covers only part of the buffer, the hardware prefetcher breaks at
+    every remaining 4 KiB boundary, which noticeably affects sequential
+    figures at L2/L3 sizes while leaving random and latency untouched.
+    A line reporting "large pages" at 60 % coverage hides exactly that
+    cause.
+  - Classification threshold raised from 50 to 90 % - "large pages" now
+    means "practically complete", below that a mixed-mode note. The
+    percentage appears in both cases, in the output and the CSV header.
+  - Pre-allocation display renamed from "unknown" to "pending (determined
+    after allocation)": the mode is not unknown there, it simply cannot
+    be determined yet - on Linux the kernel decides only when the buffers
+    are faulted in.
+  - Unused-but-set warning on newer GCC in the read kernel fixed (bench
+    macro split so the volatile accumulator counts as read).
+
+--------------------------------------------------------------------------------
 0.7.0  -  Physical cores instead of SMT threads for L1/L2, random as
           pointer chase, large pages, STREAM copy counting
 --------------------------------------------------------------------------------

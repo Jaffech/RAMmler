@@ -16,7 +16,7 @@ Cache-Größen und CPU-Topologie werden zur Laufzeit automatisch erkannt
 Hardware sinnvolle Messpunkte, egal ob z.B. 32 KiB oder 48 KiB
 L1-Cache, 8 oder 24 Kerne, oder ein heterogenes Mehr-CCD-Design.
 
-> **Status: 0.7.0, vor 1.0.** Das Projekt folgt Semantic Versioning mit
+> **Status: 0.7.1, vor 1.0.** Das Projekt folgt Semantic Versioning mit
 > führender Null - es ist funktional noch nicht abgeschlossen, und ein
 > Minor-Versionssprung kann weiterhin die Mess-Semantik ändern (siehe
 > Changelog für was sich geändert hat und warum). Werte sind über eine
@@ -296,7 +296,7 @@ misst ("Loaded Latency" wäre eine andere, hier nicht abgebildete Metrik).
 ## Ausgabe-Beispiel (Kurzform)
 
 ```
-RAMmler 0.7.0  -  RAM Bandwidth & Latency Benchmark
+RAMmler 0.7.1  -  RAM Bandwidth & Latency Benchmark
 
   System
   +- CPU         AMD Ryzen 9 9800X3D
@@ -305,7 +305,7 @@ RAMmler 0.7.0  -  RAM Bandwidth & Latency Benchmark
   +- Cache       L1  48 KiB  |  L2   1 MiB  |  L3  96 MiB
   +- Threads     16 (auto-detected)
   +- Build       x86-64-v3 (AVX2)
-  +- Pages       2 MiB large pages
+  +- Pages       2 MiB large pages (100% THP)
   `- Max Alloc   2048 MiB
 
   Actual Testsettings
@@ -356,6 +356,14 @@ RAMmler 0.7.0  -  RAM Bandwidth & Latency Benchmark
 - Der Windows-Build wird per Cross-Compile erstellt; die Gegenprüfung auf
   realer Windows-Hardware erfolgt durch Testläufe von Nutzern auf dieser
   Hardware.
+- **Die `Pages`-Zeile weist den tatsächlich gewährten Anteil großer
+  Seiten aus** (z.B. `2 MiB large pages (98% THP)`). THP ist eine Quote
+  und kein Schalter: deckt es nur einen Teil des Puffers ab, bricht der
+  Hardware-Prefetcher an jeder verbliebenen 4-KiB-Grenze ab, was die
+  sequenziellen Werte bei L2/L3-Größen spürbar drückt, während Random
+  und Latenz unberührt bleiben. Alles unter 90 % gilt als `4 KiB pages`
+  mit Hinweis auf Mischbetrieb; Läufe nur mit Läufen vergleichbaren
+  Prozentwerts vergleichen.
 - **Windows-Latenzwerte hängen davon ab, ob große Seiten gewährt wurden**
   (siehe die `Pages`-Zeile im System-Block). Ohne
   `SeLockMemoryPrivilege` (Administratorrechte plus die lokale Richtlinie

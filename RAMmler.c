@@ -1,5 +1,5 @@
 /*
- * RAMmler 0.7.0 - RAM Bandwidth & Latency Benchmark
+ * RAMmler 0.7.1 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy ueber alle Testgroessen
  *
  * Beide Buildflags sind verhaltensrelevant und muessen gesetzt sein,
@@ -869,6 +869,11 @@ static inline uint64_t ns_now(void) {
 typedef enum { PAGE_UNKNOWN = 0, PAGE_SMALL, PAGE_LARGE } PageMode;
 static PageMode g_page_mode = PAGE_UNKNOWN;
 static char     g_page_note[128] = "";
+/* Gemessener Anteil grosser Seiten in Prozent, -1 = nicht ermittelt.
+ * Nur unter Linux gefuellt: Windows bekommt entweder eine komplett aus
+ * grossen Seiten bestehende Region oder gar keine, ein Zwischenwert
+ * existiert dort nicht. */
+static int      g_page_thp_pct = -1;
 
 #ifdef _WIN32
 static int g_large_ready = -1;   /* -1 = noch nicht versucht */
@@ -961,16 +966,29 @@ static void mem_free(void *p, size_t bytes) {
 /* Ermittelt den tatsaechlich erreichten Seitenmodus. Unter Windows steht
  * er nach mem_alloc() bereits fest; unter Linux entscheidet der Kernel
  * erst beim Einpagen, ob eine Region grosse Seiten bekommt - deshalb
- * wird hier nach dem Befuellen gegen smaps_rollup geprueft. Schwelle
- * 50 %: THP deckt selten die komplette Region ab (Raender, Fragmente),
- * eine Mehrheit grosser Seiten ist aber genau die Aussage, die fuer die
- * TLB-Abdeckung zaehlt. */
+ * wird hier nach dem Befuellen gegen smaps_rollup geprueft.
+ *
+ * Seit 0.7.1 wird der ANTEIL grosser Seiten gemessen und ausgewiesen,
+ * nicht nur ein Ja/Nein. Grund: THP ist kein Schalter, sondern eine
+ * Quote. Deckt es nur einen Teil des Puffers ab, bricht der
+ * Hardware-Prefetcher an jeder verbliebenen 4-KiB-Grenze ab - das
+ * trifft die sequenziellen Messungen bei L2/L3-Groessen deutlich,
+ * waehrend Random und Latenz unberuehrt bleiben (die prefetchen
+ * ohnehin nicht). Eine Zeile, die bei 60 % Abdeckung "large pages"
+ * meldet, verdeckt damit genau die Ursache eines
+ * Sequential-Einbruchs.
+ *
+ * Schwelle 90 % statt der bis 0.7.0 verwendeten 50 %: gemeint ist
+ * "praktisch vollstaendig". Alles darunter ist ein Mischbetrieb, dessen
+ * Messwerte nicht mit einem sauber versorgten Lauf vergleichbar sind -
+ * der Prozentwert steht in beiden Faellen daneben. */
 static void page_mode_verify(size_t expect_bytes) {
 #ifdef _WIN32
     (void)expect_bytes;
     if (g_page_mode == PAGE_UNKNOWN) g_page_mode = PAGE_SMALL;
 #else
     if (g_page_mode == PAGE_SMALL) return;
+    if (expect_bytes == 0) return;   /* ohne Bezugsgroesse keine Aussage */
     FILE *f = fopen("/proc/self/smaps_rollup", "r");
     if (!f) { g_page_mode = PAGE_UNKNOWN; return; }
     char line[256];
@@ -984,23 +1002,47 @@ static void page_mode_verify(size_t expect_bytes) {
     }
     fclose(f);
     if (!found) { g_page_mode = PAGE_UNKNOWN; return; }
-    if (huge_kb * 1024ULL * 2 >= (unsigned long long)expect_bytes)
+
+    /* Deckelung auf 100 %: smaps_rollup zaehlt den GESAMTEN Prozess,
+     * also auch THP-belegte Thread-Stacks - der Quotient kann dadurch
+     * knapp ueber die Puffergroesse hinauslaufen. */
+    unsigned long long huge_b = huge_kb * 1024ULL;
+    unsigned long long pct = huge_b * 100ULL / (unsigned long long)expect_bytes;
+    if (pct > 100) pct = 100;
+    g_page_thp_pct = (int)pct;
+
+    if (pct >= 90) {
         g_page_mode = PAGE_LARGE;
-    else {
+    } else {
         g_page_mode = PAGE_SMALL;
-        if (g_page_note[0] == '\0')
-            snprintf(g_page_note, sizeof(g_page_note),
-                     "THP not granted - check /sys/kernel/mm/transparent_hugepage/enabled");
+        if (g_page_note[0] == '\0') {
+            if (pct == 0)
+                snprintf(g_page_note, sizeof(g_page_note),
+                         "THP not granted - check "
+                         "/sys/kernel/mm/transparent_hugepage/enabled");
+            else
+                snprintf(g_page_note, sizeof(g_page_note),
+                         "partial THP - reduced TLB coverage");
+        }
     }
 #endif
 }
 
+/* Der Prozentwert wird mit ausgegeben, sobald er vorliegt - auch im
+ * PAGE_LARGE-Fall, damit "98 %" von "100 %" unterscheidbar bleibt. */
 static const char *page_mode_str(void) {
+    static char buf[64];
+    const char *base;
     switch (g_page_mode) {
-        case PAGE_LARGE: return "2 MiB large pages";
-        case PAGE_SMALL: return "4 KiB pages";
+        case PAGE_LARGE: base = "2 MiB large pages"; break;
+        case PAGE_SMALL: base = "4 KiB pages";       break;
         default:         return "unknown";
     }
+    if (g_page_thp_pct >= 0) {
+        snprintf(buf, sizeof(buf), "%s (%d%% THP)", base, g_page_thp_pct);
+        return buf;
+    }
+    return base;
 }
 
 /* ─── PRNG fuer Permutationen ────────────────────────────────────────
@@ -1873,7 +1915,8 @@ static double run_copy_plan(const WorkPlan *p, CopyFn fn, PrepFn prep,
 
 /* Nur ueber lat_pin_begin()/lat_pin_end() gesetzt - die Zeigerjagd selbst
  * bleibt unveraendert. cache darf NULL sein (dann kein Pinning). */
-static double bench_latency_pinned(size_t size_bytes, const CacheInfo *cache);
+static double bench_latency_pinned(size_t size_bytes, const CacheInfo *cache,
+                                   int verify_pages);
 
 /* Sattolo statt Fisher-Yates plus Umbau-Pass: Sattolos Algorithmus
  * (j aus [0, i-1], also STRIKT kleiner i) erzeugt eine zufaellige
@@ -1887,12 +1930,26 @@ static double bench_latency_pinned(size_t size_bytes, const CacheInfo *cache);
  * mit Modulo war sowohl verzerrt als auch von RAND_MAX der jeweiligen
  * libc abhaengig - also plattformverschieden. Der Seed bleibt fest,
  * Laeufe sind damit weiter reproduzierbar. */
-static double bench_latency(size_t size_bytes) {
+/* verify_pages: nur bei genau EINEM Aufruf pro Programmlauf gesetzt (dem
+ * mit der groessten tatsaechlich gemessenen Latenz-Groesse, siehe
+ * print_latency()) - jede Latenz-Groesse alloziert und gibt ihren
+ * Puffer sofort wieder frei, eine Verifikation gegen kleine Puffer
+ * (z.B. 36 KiB) waere unterhalb der 2-MiB-Granularitaet ohnehin
+ * bedeutungslos. Der g_page_mode==PAGE_UNKNOWN-Check innerhalb
+ * verhindert, dass ein bereits durch buf_a/buf_b ermitteltes Ergebnis
+ * (Sequential/Random liefen mit) ueberschrieben wird. */
+static double bench_latency(size_t size_bytes, int verify_pages) {
     size_t n = size_bytes / sizeof(size_t);
     if (n < 2) return -1.0;
     size_t *chain = (size_t *)mem_alloc(size_bytes);
     if (!chain) return -1.0;
     for (size_t i = 0; i < n; i++) chain[i] = i;
+    /* Das Befuellen oben faultet die Region vollstaendig ein - erst
+     * danach steht fest, ob der Kernel grosse Seiten gewaehrt hat.
+     * Muss VOR dem Freigeben passieren: nach mem_free() ist die Region
+     * aus /proc/self/smaps_rollup wieder verschwunden. */
+    if (verify_pages && g_page_mode == PAGE_UNKNOWN)
+        page_mode_verify(size_bytes);
     uint64_t st = 0x5A5A5A5A5A5A5A5AULL;
     for (size_t i = n - 1; i > 0; i--) {
         size_t j = (size_t)sm64_below(&st, (uint64_t)i);   /* j < i */
@@ -1918,9 +1975,10 @@ static double bench_latency(size_t size_bytes) {
  * den Puffer in dessen Cache-Hierarchie - die anschliessende Messung
  * begaenne dann auf dem Ziel-CCD mit kaltem L3 und wuerde bei
  * cache-residenten Groessen zu hohe Werte liefern. */
-static double bench_latency_pinned(size_t size_bytes, const CacheInfo *cache) {
+static double bench_latency_pinned(size_t size_bytes, const CacheInfo *cache,
+                                   int verify_pages) {
     PinState p = pin_to_cpu(cache ? cache->l3_cpu : -1);
-    double r = bench_latency(size_bytes);
+    double r = bench_latency(size_bytes, verify_pages);
     pin_restore(&p);
     return r;
 }
@@ -1956,7 +2014,7 @@ static void fmt_size_precise(char *out, size_t sz) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  RAMmler 0.7.0" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  RAMmler 0.7.1" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  16 KiB --> 2 GiB\n" RESET);
     sep(1, 80);
 }
@@ -2074,7 +2132,8 @@ static const char *build_isa_level(void) {
 }
 
 static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads,
-                           int threads_manual, const Topology *topo) {
+                           int threads_manual, const Topology *topo,
+                           int pages_pending) {
     OSInfo u; get_os_info(&u);
     char l1s[16], l2s[16], l3s[16];
     fmt_size(l1s, c->l1); fmt_size(l2s, c->l2); fmt_size(l3s, c->l3);
@@ -2123,8 +2182,22 @@ static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads,
      * 4096-Eintrag-TLB nur 16 MiB ab, jenseits davon misst die Kurve
      * Page-Walks statt Cache. Ohne diese Zeile ist ein Screenshot mit
      * 26,7 ns L3-Latenz nicht von einem Hardwareproblem zu
-     * unterscheiden. */
-    if (g_page_note[0])
+     * unterscheiden.
+     * Vor der Allokation (pages_pending=1, Menue-/-y-Anzeige) ist der
+     * Modus grundsaetzlich noch nicht bekannt - unter Linux entscheidet
+     * der Kernel erst beim tatsaechlichen Einpagen der Puffer. "pending"
+     * statt "unknown" macht den Unterschied zu einem echten
+     * Erkennungsfehlschlag klar: hier wurde noch gar nichts geprueft,
+     * das Ergebnis folgt in der Zusammenfassung. Eine Sonden-Allokation
+     * nur fuer diese Zeile waere keine verlaessliche Vorschau - eine
+     * kleine Sonde sagt nichts ueber das Schicksal der eigentlichen,
+     * viel groesseren Puffer, und eine gleich grosse Sonde wuerde genau
+     * den Speicheraufwand verursachen, den der Latency-Only-Modus
+     * eigentlich vermeiden soll. */
+    if (pages_pending && g_page_mode == PAGE_UNKNOWN)
+        printf(GRAY "  +- " RESET "Pages       " CYAN "pending" RESET
+               GRAY "  (determined after allocation)\n" RESET);
+    else if (g_page_note[0])
         printf(GRAY "  +- " RESET "Pages       " CYAN "%s" RESET
                GRAY "  (%s)\n" RESET, page_mode_str(), g_page_note);
     else
@@ -2273,11 +2346,21 @@ static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT],
     };
     double max_lat = 0;
     int measured = 0;
+    /* Groesster tatsaechlich gemessener Punkt der Kurve - LAT_SIZES ist
+     * aufsteigend sortiert, also der letzte Index, der nicht ueber
+     * max_alloc_bytes liegt. Nur an DIESEM Punkt wird der Seitenmodus
+     * verifiziert (siehe bench_latency()): im Latency-Only-Modus ist das
+     * die einzige Stelle im Programm, an der ein hinreichend grosser
+     * Puffer ueberhaupt existiert, um "grosse Seiten gewaehrt" von
+     * "nicht gewaehrt" zu unterscheiden. */
+    int last_idx = -1;
+    for (int i = 0; i < N_LAT; i++)
+        if (LAT_SIZES[i] <= max_alloc_bytes) last_idx = i;
     for (int i = 0; i < N_LAT; i++) {
         out_lats[i] = -1.0;
         if (LAT_SIZES[i] > max_alloc_bytes) continue;
         progress("Latency", "Curve", lat_labels[i]);
-        out_lats[i] = bench_latency_pinned(LAT_SIZES[i], cache);
+        out_lats[i] = bench_latency_pinned(LAT_SIZES[i], cache, i == last_idx);
         measured++;
         if (out_lats[i] > max_lat) max_lat = out_lats[i];
     }
@@ -2419,7 +2502,7 @@ static void csv_write_meta(FILE *f, const CacheInfo *c, const Topology *topo,
     double ram_gib = detect_ram_gib();
     char t1[192], t2[192], s1[32], s2[32], s3[32], num[32];
 
-    fprintf(f, "RAMmler;0.7.0\n");
+    fprintf(f, "RAMmler;0.7.1\n");
     fprintf(f, "Timestamp;%s\n", stamp_human);
     fprintf(f, "CPU;%s\n", csv_text(t1, sizeof(t1), cpu_model));
     if (ram_gib > 0) fprintf(f, "RAM;%s GiB\n", csv_num(num, sizeof(num), ram_gib, 0));
@@ -2663,7 +2746,7 @@ static int menu_loop(size_t max_mb, const CacheInfo *cache, const Topology *topo
     for (;;) {
         clear_screen();
         print_header();
-        print_sysinfo(max_mb, cache, *threads, *threads_manual, topo);
+        print_sysinfo(max_mb, cache, *threads, *threads_manual, topo, 1);
         print_testsettings(*set);
         print_menu(*set);
 
@@ -2817,7 +2900,7 @@ int main(int argc, char *argv[]) {
      * Hardware-Kontext im Output. */
     if (skip_menu) {
         print_header();
-        print_sysinfo(max_mb, &cache, threads, threads_manual, &topo);
+        print_sysinfo(max_mb, &cache, threads, threads_manual, &topo, 1);
         print_testsettings(set);
         printf("\n");
     } else {
@@ -2862,10 +2945,17 @@ int main(int argc, char *argv[]) {
          * beim Einpagen, ob eine Region grosse Seiten bekommt. */
         page_mode_verify(2 * max_size);
     } else {
-        /* Im Latency-Only-Modus alloziert bench_latency() selbst; der
-         * Seitenmodus steht dann erst nach der ersten Messung fest und
-         * wird im System-Block am Ende korrekt ausgewiesen. */
-        page_mode_verify(0);
+        /* Im Latency-Only-Modus alloziert bench_latency() selbst - hier
+         * gibt es also gar keinen Puffer, den page_mode_verify() pruefen
+         * koennte. Ein fruehe Aufruf mit expect_bytes=0 wuerde die
+         * Vergleichsformel in page_mode_verify() trivial erfuellen und
+         * IMMER "large pages" melden, unabhaengig davon, ob der Kernel
+         * tatsaechlich welche gewaehrt hat (0 >= 0 gilt immer). Die
+         * Verifikation passiert deshalb seit 0.7.0 stattdessen innerhalb
+         * von print_latency(), am groessten tatsaechlich gemessenen
+         * Punkt der Kurve - das ist der einzige Moment im
+         * Latency-Only-Modus, an dem ein hinreichend grosser Puffer
+         * ueberhaupt existiert. */
     }
 
     int n_valid = 0;
@@ -3049,7 +3139,7 @@ int main(int argc, char *argv[]) {
                 size_t latsz = sz;
                 if (l == 2) latsz = level_target(cache.l3);
                 progress(lvlname[l], "Latency", szlbl);
-                sum[l].lat = bench_latency_pinned(latsz, &cache);
+                sum[l].lat = bench_latency_pinned(latsz, &cache, 0);
             }
         }
     }
@@ -3074,7 +3164,7 @@ int main(int argc, char *argv[]) {
      * hochscrollen zu muessen) trotzdem vollstaendigen Hardware-Kontext
      * zeigt. */
     sep(1, 80);
-    print_sysinfo(max_mb, &cache, threads, threads_manual, &topo);
+    print_sysinfo(max_mb, &cache, threads, threads_manual, &topo, 0);
     printf(BOLD WHITE "  Summary  " GRAY
            "(L1/L2: private buffer per core, L3/DRAM: shared, "
            "%d%% of level size)\n" RESET,

@@ -3,6 +3,34 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.7.1  -  Seitenmodus-Erkennung korrigiert und quantifiziert
+--------------------------------------------------------------------------------
+  - Die Seitenmodus-Pruefung meldete im Latency-Only-Modus IMMER "large
+    pages": der Aufruf erfolgte mit einer Bezugsgroesse von 0, womit die
+    Vergleichsformel trivial erfuellt war. Geprueft wird jetzt am
+    groessten tatsaechlich gemessenen Punkt der Latenzkurve - im
+    Latency-Only-Modus die einzige Stelle mit einem hinreichend grossen
+    Puffer, da dort weder buf_a noch buf_b alloziert werden.
+  - Statt eines Ja/Nein wird der ANTEIL grosser Seiten ausgewiesen
+    ("2 MiB large pages (98% THP)"). THP ist kein Schalter, sondern eine
+    Quote: deckt es nur einen Teil des Puffers ab, bricht der
+    Hardware-Prefetcher an jeder verbliebenen 4-KiB-Grenze ab, was die
+    sequenziellen Werte bei L2/L3-Groessen deutlich trifft, waehrend
+    Random und Latenz unberuehrt bleiben. Eine Zeile, die bei 60 %
+    Abdeckung "large pages" meldet, verdeckt genau diese Ursache.
+  - Klassifikationsschwelle von 50 auf 90 % angehoben - "large pages"
+    heisst jetzt "praktisch vollstaendig"; darunter Hinweis auf
+    Mischbetrieb. Der Prozentwert steht in beiden Faellen daneben, in
+    Ausgabe und CSV-Kopf.
+  - Anzeige vor der Allokation von "unknown" auf "pending (determined
+    after allocation)" umbenannt: der Modus ist dort nicht unbekannt,
+    sondern schlicht noch nicht ermittelbar - unter Linux entscheidet der
+    Kernel erst beim Einpagen der Puffer.
+  - Ungenutzt-Warnung neuerer GCC-Versionen im Read-Kernel behoben
+    (Aufteilung des Bench-Makros, damit der volatile-Akkumulator als
+    gelesen gilt).
+
+--------------------------------------------------------------------------------
 0.7.0  -  Physische Kerne statt SMT-Threads fuer L1/L2, Random als
           Zeigerjagd, grosse Seiten, Copy-Zaehlung nach STREAM
 --------------------------------------------------------------------------------

@@ -16,7 +16,7 @@ hardcoded) - so the tool delivers meaningful measurement points on
 different hardware, whether that's e.g. 32 KiB or 48 KiB L1 cache, 8 or
 24 cores, or a heterogeneous multi-CCD design.
 
-> **Status: 0.7.0, pre-1.0.** The project follows semantic versioning
+> **Status: 0.7.1, pre-1.0.** The project follows semantic versioning
 > with a leading zero - it is not yet functionally complete, and a minor
 > version bump can still change measurement semantics (see `CHANGELOG`
 > for what changed and why). Figures are **not** comparable across a
@@ -291,7 +291,7 @@ metric, not covered here).
 ## Sample Output (Short Form)
 
 ```
-RAMmler 0.7.0  -  RAM Bandwidth & Latency Benchmark
+RAMmler 0.7.1  -  RAM Bandwidth & Latency Benchmark
 
   System
   +- CPU         AMD Ryzen 9 9800X3D
@@ -300,7 +300,7 @@ RAMmler 0.7.0  -  RAM Bandwidth & Latency Benchmark
   +- Cache       L1  48 KiB  |  L2   1 MiB  |  L3  96 MiB
   +- Threads     16 (auto-detected)
   +- Build       x86-64-v3 (AVX2)
-  +- Pages       2 MiB large pages
+  +- Pages       2 MiB large pages (100% THP)
   `- Max Alloc   2048 MiB
 
   Actual Testsettings
@@ -350,6 +350,14 @@ RAMmler 0.7.0  -  RAM Bandwidth & Latency Benchmark
   DRAM controller pass-through) are not representative of real hardware.
 - The Windows build is produced via cross-compile; verification on real
   Windows hardware is done through test runs by users on that hardware.
+- **The `Pages` line reports the share of large pages actually granted**
+  (e.g. `2 MiB large pages (98% THP)`). THP is a ratio rather than a
+  switch: where it covers only part of the buffer, the hardware
+  prefetcher breaks at every remaining 4 KiB boundary, which noticeably
+  depresses sequential figures at L2/L3 sizes while leaving random and
+  latency untouched. Anything below 90 % is classified as `4 KiB pages`
+  with a mixed-mode note; compare runs only against runs with a
+  comparable percentage.
 - **Windows latency figures depend on whether large pages were granted**
   (see the `Pages` line in the system block). Without the
   `SeLockMemoryPrivilege` (administrator rights plus the "Lock pages in
