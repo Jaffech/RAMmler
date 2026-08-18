@@ -97,10 +97,11 @@ make clean             # Aufräumen (RAMmler, RAMmler.exe, RAMmler_res.o)
 ./RAMmler -fast             # schneller Durchlauf, 0.5s statt 1.5s pro Test
 ./RAMmler -fast 1024        # beides kombiniert
 ./RAMmler -y                # Menue ueberspringen, direkt starten (fuer Skripte)
-./RAMmler -s rnd            # Test-Set vorwaehlen (all/seq/rnd/lat/dram/sum), Menue erscheint trotzdem
+./RAMmler -s rnd            # Test-Set vorwaehlen (all/seq/rnd/lat/dram/sum/sum5), Menue erscheint trotzdem
 ./RAMmler -y -s rnd         # vollautomatischer Random-Only-Lauf ohne Interaktion
 ./RAMmler -s dram           # nur DRAM-Bereich: letzter L3-Punkt + alle DRAM-Groessen
 ./RAMmler -s sum            # nur Zusammenfassung, keine Sweep-Tabelle/Latenzkurve
+./RAMmler -s sum5           # Zusammenfassung, 5x hintereinander
 ./RAMmler -t 1              # single-threaded (Vergleich/Referenz)
 ./RAMmler -t 8              # feste Thread-Anzahl statt Auto-Erkennung
 ./RAMmler --nolog           # keine CSV-Logdateien schreiben
@@ -128,34 +129,42 @@ der Testumfang wählen lässt:
   [4] Latency Only      Pointer-chasing latency curve
   [5] DRAM Only         Sequential + Random + latency, DRAM range only
   [6] Summary Only      Summary block only (no sweep table, no latency curve)
+  [7] Summary x5        Summary block, repeated 5x back-to-back
 
   Tools
   --------------------------------------------------------------------------
-  [8] Thread Count         Change worker thread count for this run
+  [9] Thread Count         Change worker thread count for this run
 
   Control
   --------------------------------------------------------------------------
   [0] Start Test
-  [9] Exit
 
   Selection:
 ```
 
-`[1]`-`[6]` wechseln das Test-Set (aktuelle Auswahl wird grün hervorgehoben
-und im `Actual Testsettings`-Block oben gespiegelt), `[8]` ändert die
-Threadzahl interaktiv, `[0]` startet den gewählten Testlauf, `[9]`
-beendet das Programm ohne zu testen. Alle Kommandozeilen-Flags stehen
-bereits oben unter Verwendung - das Programm selbst hat keine eigene
-Flags-Ansicht mehr, das sparte eine zweite, im Code gepflegte Kopie
-desselben Texts. Für automatisierte/skriptgesteuerte Läufe überspringt
-`-y`/`--yes` das Menü komplett und startet direkt mit dem per `-s`/
-`--set` vorgewählten (oder per Default: `all`) Test-Set. Unter Windows
-bleibt das Konsolenfenster nach Programmende zusätzlich offen ("Press
-any key to exit...") - sonst würde es bei Doppelklick-Start sofort
-wieder verschwinden, bevor das Ergebnis lesbar wäre.
+`[1]`-`[7]` wechseln das Test-Set (aktuelle Auswahl wird grün hervorgehoben
+und im `Actual Testsettings`-Block oben gespiegelt), `[9]` ändert die
+Threadzahl interaktiv, `[0]` startet den gewählten Testlauf. Eine eigene
+Exit-Option gibt es nicht - das Fenster oder Terminal zu schließen
+erledigt dasselbe. Alle Kommandozeilen-Flags stehen bereits oben unter
+Verwendung - das Programm selbst hat keine eigene Flags-Ansicht mehr,
+das sparte eine zweite, im Code gepflegte Kopie desselben Texts. Für
+automatisierte/skriptgesteuerte Läufe überspringt `-y`/`--yes` das Menü
+komplett und startet direkt mit dem per `-s`/`--set` vorgewählten (oder
+per Default: `all`) Test-Set. Unter Windows bleibt das Konsolenfenster
+nach Programmende zusätzlich offen ("Press any key to exit...") - sonst
+würde es bei Doppelklick-Start sofort wieder verschwinden, bevor das
+Ergebnis lesbar wäre.
 
-`[7]` ist aktuell nicht belegt - die Nummer ist für eine künftige
+`[8]` ist aktuell nicht belegt - die Nummer ist für eine künftige
 Erweiterung reserviert.
+
+**Summary x5** wiederholt die Zusammenfassungsmessung 5x hintereinander
+im selben Prozess, jeweils mit eigenem Fortschrittszähler, eigenem
+Summary-Block und eigener CSV-Datei (Kollisionen innerhalb derselben
+Minute bekommen automatisch ein `_2`, `_3`, ...-Suffix) - nützlich, um
+auf einen Blick zu sehen, wie stark ein einzelner Lauf auf einer
+vermeintlich ruhigen Maschine noch schwankt.
 
 **DRAM Only** beschränkt Sweep-Tabelle UND Latenzkurve auf den letzten
 noch als L1/L2/L3 klassifizierten Punkt (als Referenz) plus alle
@@ -310,6 +319,10 @@ Bedingungen selbst:
   `powersave`/`schedutil` bestimmt die Hochtaktlatenz das Ergebnis mit,
   `performance` nimmt diese Variable heraus:
   `sudo cpupower frequency-set -g performance`
+- Unter Windows (seit 0.7.6) hebt sich der Prozess beim Start selbst auf
+  `ABOVE_NORMAL`-Priorität - senkt das Risiko, dass der Scheduler ein
+  Messfenster unterbricht. Keine Admin-Rechte nötig, keine dauerhafte
+  Systemänderung, endet automatisch mit dem Programm.
 - Die **Fensterstreuung** wird als Quartilsabstand (IQR) des Aggregats
   über alle Threads mitgeführt (seit 0.7.5; seit 0.7.3 als IQR statt
   Spannweite). Beides mit Absicht: der ausgegebene Wert ist ein Median
@@ -377,15 +390,15 @@ RAMmler 0.7.4  -  RAM Bandwidth & Latency Benchmark
   [4] Latency Only      Pointer-chasing latency curve
   [5] DRAM Only         Sequential + Random + latency, DRAM range only
   [6] Summary Only      Summary block only (no sweep table, no latency curve)
+  [7] Summary x5        Summary block, repeated 5x back-to-back
 
   Tools
   --------------------------------------------------------------------------
-  [8] Thread Count         Change worker thread count for this run
+  [9] Thread Count         Change worker thread count for this run
 
   Control
   --------------------------------------------------------------------------
   [0] Start Test
-  [9] Exit
 
   Selection: 0
 
@@ -395,7 +408,7 @@ RAMmler 0.7.4  -  RAM Bandwidth & Latency Benchmark
   System
   ... (identisch zum obigen Block, direkt vor der Zusammenfassung)
 
-  Summary  (L1/L2: private buffer per core, L3/DRAM: shared, 75% of level size)
+  Summary  (L1/L2: private buffer per core, L3/DRAM: shared, 75% of cache size)
   L1        48 KiB   ...
   L2         1 MiB   ...
   L3        96 MiB   ...

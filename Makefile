@@ -95,4 +95,4 @@ windows: $(SRC) $(WIN_RES)
 	rm -f $(WIN_RES)
 
 clean:
-	rm -f $(TARGET) RAMmler_*.exe $(WIN_RES)
+	rm -f $(TARGET) $(WIN_TARGET) $(WIN_RES)

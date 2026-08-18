@@ -96,10 +96,11 @@ make clean            # cleanup (RAMmler, RAMmler.exe, RAMmler_res.o)
 ./RAMmler -fast             # faster run, 0.5s instead of 1.5s per test
 ./RAMmler -fast 1024        # both combined
 ./RAMmler -y                # skip the menu, start immediately (for scripts)
-./RAMmler -s rnd            # pre-select a test set (all/seq/rnd/lat/dram/sum), menu still shows
+./RAMmler -s rnd            # pre-select a test set (all/seq/rnd/lat/dram/sum/sum5), menu still shows
 ./RAMmler -y -s rnd         # fully automated random-only run, no interaction
 ./RAMmler -s dram           # DRAM range only: last L3 point + all DRAM sizes
 ./RAMmler -s sum            # summary block only, no sweep table or latency curve
+./RAMmler -s sum5           # summary block, repeated 5x back-to-back
 ./RAMmler -t 1              # single-threaded (comparison/reference)
 ./RAMmler -t 8              # fixed thread count instead of auto-detection
 ./RAMmler --nolog           # do not write CSV log files
@@ -127,34 +128,40 @@ pick the test scope:
   [4] Latency Only      Pointer-chasing latency curve
   [5] DRAM Only         Sequential + Random + latency, DRAM range only
   [6] Summary Only      Summary block only (no sweep table, no latency curve)
+  [7] Summary x5        Summary block, repeated 5x back-to-back
 
   Tools
   --------------------------------------------------------------------------
-  [8] Thread Count         Change worker thread count for this run
+  [9] Thread Count         Change worker thread count for this run
 
   Control
   --------------------------------------------------------------------------
   [0] Start Test
-  [9] Exit
 
   Selection:
 ```
 
-`[1]`-`[6]` switch the test set (the current selection is highlighted in
-green and mirrored in the `Actual Testsettings` block above), `[8]` lets
+`[1]`-`[7]` switch the test set (the current selection is highlighted in
+green and mirrored in the `Actual Testsettings` block above), `[9]` lets
 you change the thread count interactively, `[0]` starts the selected
-run, `[9]` exits without testing. All command-line flags are documented
-above under Usage - the program itself no longer has a dedicated flags
-screen; that saved a second, code-side copy of the same text. For
-automated/scripted runs, `-y`/`--yes` skips the menu entirely and
-starts directly with the test set pre-selected via `-s`/`--set` (or
-`all` by default). On Windows, the console window additionally stays
-open after the program ends ("Press any key to exit...") - otherwise it
-would close immediately again on a double-click start, before the result
-could be read.
+run. There is no dedicated exit option - closing the window or terminal
+does the same job. All command-line flags are documented above under
+Usage - the program itself no longer has a dedicated flags screen; that
+saved a second, code-side copy of the same text. For automated/scripted
+runs, `-y`/`--yes` skips the menu entirely and starts directly with the
+test set pre-selected via `-s`/`--set` (or `all` by default). On
+Windows, the console window additionally stays open after the program
+ends ("Press any key to exit...") - otherwise it would close immediately
+again on a double-click start, before the result could be read.
 
-`[7]` is currently unassigned - the number is reserved for a future
+`[8]` is currently unassigned - the number is reserved for a future
 extension.
+
+**Summary x5** repeats the summary measurement 5 times back-to-back in
+the same process, each with its own progress counter, summary block and
+CSV file (same-minute collisions get a `_2`, `_3`, ... suffix
+automatically) - useful for seeing at a glance how much a single run
+still varies on a machine that looks idle.
 
 **DRAM Only** restricts both the sweep table and the latency curve to
 the last size still classified as L1/L2/L3 (as a reference point) plus
@@ -304,6 +311,10 @@ conditions, so the tool measures and reports the conditions themselves:
   `powersave`/`schedutil` the clock ramp-up latency co-determines the
   result; `performance` removes that variable:
   `sudo cpupower frequency-set -g performance`
+- On Windows (since 0.7.6), the process raises its own priority to
+  `ABOVE_NORMAL` at startup to lower the chance of the scheduler
+  preempting a measurement window - no admin rights needed, no
+  persistent system change, reverts automatically on exit.
 - The **window spread** is tracked as the interquartile range (IQR) of
   the aggregate over all threads (since 0.7.5; since 0.7.3 as IQR rather
   than the full range). Both are deliberate: the reported figure is a
@@ -369,15 +380,15 @@ RAMmler 0.7.4  -  RAM Bandwidth & Latency Benchmark
   [4] Latency Only      Pointer-chasing latency curve
   [5] DRAM Only         Sequential + Random + latency, DRAM range only
   [6] Summary Only      Summary block only (no sweep table, no latency curve)
+  [7] Summary x5        Summary block, repeated 5x back-to-back
 
   Tools
   --------------------------------------------------------------------------
-  [8] Thread Count         Change worker thread count for this run
+  [9] Thread Count         Change worker thread count for this run
 
   Control
   --------------------------------------------------------------------------
   [0] Start Test
-  [9] Exit
 
   Selection: 0
 
@@ -387,7 +398,7 @@ RAMmler 0.7.4  -  RAM Bandwidth & Latency Benchmark
   System
   ... (identical to the block above, directly before the summary)
 
-  Summary  (L1/L2: private buffer per core, L3/DRAM: shared, 75% of level size)
+  Summary  (L1/L2: private buffer per core, L3/DRAM: shared, 75% of cache size)
   L1        48 KiB   ...
   L2         1 MiB   ...
   L3        96 MiB   ...
