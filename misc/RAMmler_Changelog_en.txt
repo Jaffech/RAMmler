@@ -3,6 +3,15 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.7.7  -  Switched code comments to English
+--------------------------------------------------------------------------------
+  - Translated all code comments in RAMmler.c from German to English -
+    no behavior change, purely a language switch for a more
+    international audience.
+  - Visible program output (UI) remains English as before. This
+    changelog and the README stay in their respective languages.
+
+--------------------------------------------------------------------------------
 0.7.6  -  Summary x5, menu restructured, version number in the summary
 --------------------------------------------------------------------------------
   - New test set [7] Summary x5 measures the summary block five times

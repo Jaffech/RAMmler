@@ -1,12 +1,12 @@
 /*
- * RAMmler 0.7.6 - RAM Bandwidth & Latency Benchmark
- * Sequential + Random x Read / Write / Copy ueber alle Testgroessen
+ * RAMmler 0.7.7 - RAM Bandwidth & Latency Benchmark
+ * Sequential + Random x Read / Write / Copy across all test sizes
  *
- * Beide Buildflags sind verhaltensrelevant und muessen gesetzt sein,
- * sonst misst die Binary etwas anderes (siehe Makefile):
- *   -march=x86-64-v3                    Zugriffsbreite der Kernel
- *   -fno-tree-loop-distribute-patterns  verhindert Rueckfaltung der
- *                                       Store-/Kopierschleifen zu
+ * Both build flags affect measured behavior and must be set,
+ * otherwise the binary measures something else entirely (see Makefile):
+ *   -march=x86-64-v3                    access width of the kernels
+ *   -fno-tree-loop-distribute-patterns  prevents the store/copy loops
+ *                                       from being folded back into
  *                                       memset()/memcpy()
  *
  * Linux:   gcc -O3 -march=x86-64-v3 -fno-tree-loop-distribute-patterns \
@@ -24,101 +24,99 @@
 #include <time.h>
 #include <math.h>
 #include <errno.h>
-#include <sys/stat.h>   /* mkdir()/_mkdir() fuer die CSV-Log-Verzeichnisse */
+#include <sys/stat.h>   /* mkdir()/_mkdir() for the CSV log directories */
 #include <immintrin.h>
 #include <pthread.h>
 
 #ifdef _WIN32
   #define WIN32_LEAN_AND_MEAN
   #include <windows.h>
-  #include <malloc.h>   /* alloca() liegt unter MinGW hier statt in alloca.h */
-  #include <direct.h>   /* _mkdir() - MinGW kennt kein mkdir(path, mode) */
+  #include <malloc.h>   /* alloca() lives here under MinGW instead of in alloca.h */
+  #include <direct.h>   /* _mkdir() - MinGW has no mkdir(path, mode) */
 #else
   #include <unistd.h>
   #include <sys/utsname.h>
   #include <dirent.h>
-  #include <sched.h>    /* cpu_set_t / sched_setaffinity fuer das Pinning */
+  #include <sched.h>    /* cpu_set_t / sched_setaffinity for pinning */
   #include <sys/mman.h> /* madvise(MADV_HUGEPAGE) */
 #endif
 
-/* ─── Konfiguration ──────────────────────────────────────────────── */
-/* Einzige Quelle der Versionsnummer - Header, CSV-Kopf und die
- * Systemzeile der Zusammenfassung ziehen alle von hier. Frueher an drei
- * Stellen als Literal dupliziert (Header, CSV); ein Versionssprung, der
- * eine Stelle vergisst, faellt sonst erst beim naechsten Vergleich zweier
- * Laeufe auf, nicht beim Bauen. */
-#define RAMMLER_VERSION "0.7.6"
+/* ─── Configuration ──────────────────────────────────────────────── */
+/* Single source of the version number - the header, CSV header, and
+ * the summary's system line all pull from here. Previously duplicated
+ * as a literal in three places (header, CSV); a version bump that
+ * misses one spot would otherwise only surface later, when comparing
+ * two runs, not at build time. */
+#define RAMMLER_VERSION "0.7.7"
 #define BENCH_SEC_DEFAULT  1.5
 static double BENCH_SEC = 1.5;
 #define KB              (1024ULL)
 #define MB              (1024ULL * 1024ULL)
 #define GB              (1024ULL * 1024ULL * 1024ULL)
 
-/* ─── CSV-Protokollierung (seit v6.1) ────────────────────────────────
- * Zwei Verzeichnisse relativ zum Arbeitsverzeichnis: die Zusammenfassung
- * getrennt von der vollstaendigen Messreihe, damit der Kurzvergleich
- * mehrerer Laeufe/Rechner nicht jedes Mal aus einer 50-zeiligen Datei
- * herausgesucht werden muss.
- * Trennzeichen ';' mit Dezimal-KOMMA - das ist die Kombination, die
- * Excel/LibreOffice bei deutscher Gebietsschema-Einstellung ohne
- * Import-Dialog direkt als Zahlen einliest. Bei Punkt-Dezimaltrennung
- * kaemen dieselben Spalten dort als Text an und liessen sich weder
- * sortieren noch diagrammieren. */
+/* ─── CSV logging (since v6.1) ───────────────────────────────────────
+ * Two directories relative to the working directory: the summary kept
+ * separate from the full measurement series, so a quick comparison of
+ * several runs/machines doesn't have to be picked out of a 50-line
+ * file every time.
+ * Separator ';' with a decimal COMMA - that's the combination
+ * Excel/LibreOffice under a German locale reads directly as numbers
+ * without an import dialog. With a decimal point, the same columns
+ * would arrive there as text and could neither be sorted nor charted. */
 #define LOG_DIR_SUMMARY   "summary_logs"
 #define LOG_DIR_COMPLETE  "complete_logs"
 
-/* ─── Fuellgrad der Ebenen-Messpunkte (seit 0.7.0) ───────────────────
+/* ─── Fill level of the per-level measurement points (since 0.7.0) ────
  *
- * Bis v6.1 mass die Zusammenfassung bei EXAKT der Cache-Groesse - also
- * am Kapazitaetslimit, wo ein erheblicher Teil der Zugriffe die Ebene
- * bereits verfehlt. Auf dem 9950X3D lieferte das eine L2-Latenz von
- * 4,2 ns statt der realen ~14 Zyklen (2,6 ns) und eine L3-Latenz von
- * 17,4 statt 9,7 ns; die Bandbreite leidet gleichermassen.
+ * Up to v6.1, the summary measured at EXACTLY the cache size - i.e. at
+ * the capacity limit, where a significant share of accesses already
+ * miss the level. On the 9950X3D that produced an L2 latency of
+ * 4.2 ns instead of the real ~14 cycles (2.6 ns), and an L3 latency of
+ * 17.4 instead of 9.7 ns; bandwidth suffers just as much.
  *
- * Die Gegenrichtung - deutlich unterhalb messen - holt sich dafuer
- * Treffer der DARUNTERLIEGENDEN Ebene ins Ergebnis, deren Anteil grob
- * C_unten/S betraegt. Der Ueberlauf kostet aber eine Groessenordnung
- * mehr als diese Kontamination (L2 bei 100 %: +60 % Latenz, bei 75 %:
- * -4 %), es wird also so gross wie moeglich gemessen, ohne die Decke zu
- * beruehren.
+ * The opposite direction - measuring well below capacity - instead
+ * pulls hits from the level BELOW into the result, at roughly a share
+ * of C_below/S. But overflow costs an order of magnitude more than
+ * this contamination (L2 at 100%: +60% latency, at 75%: -4%), so the
+ * measurement is taken as large as possible without touching the
+ * ceiling.
  *
- * 75 % statt 80 %: bei n-facher Assoziativitaet verteilen sich die Lines
- * nicht gleichmaessig ueber die Sets. Bei 80 % Fuellgrad laufen spuerbar
- * mehr Sets ueber ihre Wege hinaus und erzeugen Konfliktmisses als bei
- * 75 %. Ein Vielfaches der UNTEREN Ebene (analog zum DRAM-Punkt mit
- * 8x L3) waere kein gangbarer Ersatz: bei Skylake stehen 32 KiB L1 gegen
- * 256 KiB L2, 8x L1 waere dort exakt die volle L2-Groesse - also genau
- * der Ueberlauf, der behoben werden soll. Ein Bruchteil der EIGENEN
- * Groesse kann das konstruktionsbedingt nie. */
+ * 75% instead of 80%: with n-way associativity, lines don't distribute
+ * evenly across the sets. At 80% fill, noticeably more sets run out of
+ * ways and produce conflict misses than at 75%. A multiple of the
+ * level BELOW (analogous to the DRAM point using 8x L3) would not be a
+ * viable substitute: on Skylake, 32 KiB L1 sits against 256 KiB L2, so
+ * 8x L1 there would be exactly the full L2 size - precisely the
+ * overflow this is meant to avoid. A fraction of ITS OWN size can
+ * never do that, by construction. */
 #define LEVEL_FILL_NUM  3
 #define LEVEL_FILL_DEN  4
 
-/* Untergrenze fuer den L3-Messpunkt: jeder Thread muss mindestens das
- * Doppelte seines privaten L2 bearbeiten, sonst misst die L3-Zeile in
- * Wahrheit L2. Kritisch bei CPUs mit knappem L3/L2-Verhaeltnis - beim
- * i9-14900K stehen 32 MiB aggregierter L2 gegen 36 MiB L3, dort muss die
- * L3-Messung zwangslaeufig mit weniger Threads laufen. */
+/* Lower bound for the L3 measurement point: each thread must process at
+ * least double its private L2, otherwise the L3 row is actually
+ * measuring L2. Critical on CPUs with a tight L3/L2 ratio - the
+ * i9-14900K has 32 MiB aggregate L2 against 36 MiB L3, so the L3
+ * measurement there necessarily has to run with fewer threads. */
 #define L3_MIN_CHUNK_X_L2  2
 
-/* Obergrenze fuer die Topologie-Tabellen. 256 deckt jede Desktop- und
- * Workstation-CPU ab und deckt sich mit MAX_THREADS. */
+/* Upper bound for the topology tables. 256 covers every desktop and
+ * workstation CPU and matches MAX_THREADS. */
 #define MAX_TOPO_CPUS  256
 #define MAX_DOMAINS     16
 
-/* 4/8 KiB bewusst entfernt - keine aktuelle (>2019) Desktop-/Mobile-/
- * Server-CPU hat mehr einen L1-Cache dieser Groesse, typisch sind heute
- * >= 16 KiB (z.B. 32-48 KiB bei Zen4/5, 48 KiB bei aktuellen Intel
- * P-Cores). 48 KiB (haeufige L1-Obergrenze, u.a. 9800X3D) und 96 MiB
- * (9800X3D V-Cache-Groesse) zusaetzlich als eigene Messpunkte ergaenzt.
+/* 4/8 KiB deliberately removed - no current (>2019) desktop/mobile/
+ * server CPU has an L1 cache of that size anymore; typical today is
+ * >= 16 KiB (e.g. 32-48 KiB on Zen4/5, 48 KiB on current Intel
+ * P-cores). Added 48 KiB (common L1 upper bound, e.g. on the 9800X3D)
+ * and 96 MiB (9800X3D V-Cache size) as additional measurement points.
  *
- * 4 GiB seit v6.1 entfernt: der Punkt liegt bei jeder bekannten
- * Zielhardware weit jenseits des groessten L3 (aktuell max. 128 MiB
- * aggregiert) und damit im selben DRAM-Plateau wie 1 und 2 GiB - er
- * liefert also keinen zusaetzlichen Erkenntniswert, kostet aber
- * ueberproportional Zeit (Fisher-Yates-Setup der Latenzkette,
- * Puffer-Initialisierung) und 8 GiB Allokation fuer buf_a+buf_b. Der
- * DRAM-Punkt der Zusammenfassung haengt ohnehin an 8x l3_total, nicht
- * an der groessten Testgroesse. */
+ * 4 GiB removed since v6.1: on every known target hardware this point
+ * lies far beyond the largest L3 (currently max. 128 MiB aggregated)
+ * and thus sits on the same DRAM plateau as 1 and 2 GiB - it provides
+ * no additional insight but costs disproportionate time (Fisher-Yates
+ * setup of the latency chain, buffer initialization) and an 8 GiB
+ * allocation for buf_a+buf_b. The summary's DRAM point is pinned to
+ * 8x l3_total anyway, not to the largest test size. */
 static const size_t TEST_SIZES[] = {
     16*KB, 32*KB, 48*KB, 64*KB, 128*KB, 256*KB, 512*KB,
     1*MB, 2*MB, 4*MB, 8*MB, 16*MB, 32*MB, 64*MB, 96*MB,
@@ -136,7 +134,7 @@ static const size_t LAT_SIZES[] = {
 };
 #define N_LAT  (int)(sizeof(LAT_SIZES)/sizeof(LAT_SIZES[0]))
 
-/* (Random-Zugriffe nutzen xorshift64-PRNG direkt, keine Tabelle) */
+/* (Random accesses use the xorshift64 PRNG directly, no table) */
 
 /* ─── ANSI ───────────────────────────────────────────────────────── */
 #define RESET    "\033[0m"
@@ -153,14 +151,15 @@ static const size_t LAT_SIZES[] = {
 #define TEAL     "\033[36m"
 #define ORANGE   "\033[38;5;208m"
 
-/* ─── Ergebnisstruktur ───────────────────────────────────────────── */
-/* valid zeigt explizit an, ob diese Testgroesse ueberhaupt gemessen
- * wurde - bisher wurde stattdessen seq_read < 0 als impliziter Marker
- * missbraucht. Seit es auswaehlbare Test-Sets gibt (Sequential Only,
- * Random Only, Latency Only) reicht das nicht mehr: im Random-Only-Modus
- * z.B. wird seq_read nie geschrieben, seq_read<0 waere dann fuer JEDE
- * Zeile wahr, obwohl die Random-Werte korrekt vorliegen - die komplette
- * Random-Tabelle und Zusammenfassung waeren faelschlich leer. */
+/* ─── Result struct ──────────────────────────────────────────────── */
+/* valid explicitly indicates whether this test size was measured at
+ * all - previously seq_read < 0 was abused as an implicit marker for
+ * that instead. Since selectable test sets exist (Sequential Only,
+ * Random Only, Latency Only), that no longer works: in Random-Only
+ * mode, for instance, seq_read is never written, so seq_read<0 would
+ * be true for EVERY row even though the random values are present and
+ * correct - the entire random table and summary would falsely show as
+ * empty. */
 typedef struct {
     int    valid;
     double seq_read;
@@ -171,68 +170,69 @@ typedef struct {
     double rnd_copy;
 } BWRow;
 
-/* Eine Zeile der Zusammenfassung. Seit 0.7.0 fuenf statt vier: L1, L2,
- * L3, DRAM und DRAM NT (non-temporale Stores, nur Write/Copy).
- * size ist bei priv=1 die Groesse JE THREAD (privater Puffer), bei
- * priv=0 die Gesamtgroesse ueber alle Threads. */
+/* One row of the summary. Five instead of four since 0.7.0: L1, L2,
+ * L3, DRAM, and DRAM NT (non-temporal stores, write/copy only).
+ * size is the size PER THREAD (private buffer) when priv=1, and the
+ * total size across all threads when priv=0. */
 #define SUM_ROWS 5
 typedef struct {
     BWRow  bw;
     double lat;
     size_t size;
-    int    threads;   /* tatsaechlich verwendete Threads */
-    int    priv;      /* 1 = privater Puffer je Thread */
+    int    threads;   /* threads actually used */
+    int    priv;      /* 1 = private buffer per thread */
     int    valid;
 } SumRow;
 
-/* Beschriftung der Zusammenfassung. Bewusst getrennt von lvl_name[],
- * das die vier Cache-Ebenen der Sweep-Tabelle benennt - die NT-Zeile ist
- * keine eigene Speicherebene, sondern derselbe DRAM-Punkt mit anderer
- * Store-Semantik. */
+/* Summary row labels. Deliberately separate from lvl_name[], which
+ * names the four cache levels of the sweep table - the NT row is not a
+ * separate memory level, but the same DRAM point with different store
+ * semantics. */
 static const char *sum_name[SUM_ROWS] = { "L1", "L2", "L3", "DRAM", "DRAM NT" };
 
-/* ─── Cache-Groessen-Erkennung ──────────────────────────────────────
- * Nutzt sysconf() (glibc/Linux-Erweiterung), um L1/L2/L3-Groessen
- * zur Laufzeit zu ermitteln. Fallback auf typische Desktop-Werte,
- * falls das System nichts liefert (z.B. in manchen Containern). */
-/* l3_min haelt zusaetzlich den KLEINSTEN gefundenen L3-Wert - bei
- * homogenen CPUs identisch zu l3, bei heterogenen 3D-V-Cache-Designs
- * (9950X3D: CCD0 96 MiB, CCD1 32 MiB) verschieden. Nur wenn beide
- * Werte auseinanderlaufen, ist die CPU heterogen und die Anzeige/das
- * Pinning muessen das beruecksichtigen.
- * l3_cpu / l3_mask zeigen auf die Kerne, die zum GROESSTEN L3 gehoeren -
- * ohne diese Information kann zwar die richtige Groesse gemeldet, aber
- * nicht auf dem passenden Kern gemessen werden (siehe lat_pin_begin()). */
-/* l3_cpu ist seit 0.7.0 auf BEIDEN Plattformen eine logische CPU-Nummer.
- * Bis v6.1 hielt Windows stattdessen eine ProcessorMask, aus der
- * lat_pin_begin() jedes Mal das niedrigste Bit zog - mit der
- * einheitlichen Nummer arbeitet der gemeinsame pin_to_cpu()-Pfad auf
- * beiden Plattformen mit demselben Wert. */
+/* ─── Cache size detection ───────────────────────────────────────────
+ * Uses sysconf() (glibc/Linux extension) to determine L1/L2/L3 sizes
+ * at runtime. Falls back to typical desktop values if the system
+ * reports nothing (e.g. in some containers). */
+/* l3_min additionally holds the SMALLEST L3 value found - identical to
+ * l3 on homogeneous CPUs, different on heterogeneous 3D-V-Cache designs
+ * (9950X3D: CCD0 96 MiB, CCD1 32 MiB). Only when the two values diverge
+ * is the CPU heterogeneous, and the display/pinning need to account for
+ * that.
+ * l3_cpu / l3_mask point to the cores that belong to the LARGEST L3 -
+ * without this information the correct size could be reported, but the
+ * measurement could not be taken on the matching core (see
+ * lat_pin_begin()). */
+/* Since 0.7.0, l3_cpu is a logical CPU number on BOTH platforms. Up to
+ * v6.1 Windows instead held a ProcessorMask, from which
+ * lat_pin_begin() extracted the lowest bit each time - with the
+ * unified number, the shared pin_to_cpu() path works with the same
+ * value on both platforms. */
 typedef struct {
     size_t l1, l2, l3;
     size_t l3_min;
-    size_t l3_total;   /* Summe ALLER L3-Domains (Mehr-CCD-CPUs) */
-    int    l3_cpu;     /* CPU-Nummer aus der groessten L3-Domain, -1 = unbekannt */
+    size_t l3_total;   /* sum of ALL L3 domains (multi-CCD CPUs) */
+    int    l3_cpu;     /* CPU number from the largest L3 domain, -1 = unknown */
 } CacheInfo;
 
 #ifdef _WIN32
-/* Windows kennt kein sysconf(_SC_LEVELx_CACHE_SIZE) - GetLogicalProcessorInformation()
- * (seit XP SP3/Vista verfuegbar, kein Extra-Link noetig) liefert stattdessen ein Array
- * von SYSTEM_LOGICAL_PROCESSOR_INFORMATION-Eintraegen, darunter je ein CACHE_DESCRIPTOR
- * pro Cache-Level/Core. Zwei-Schritt-Muster: erster Aufruf mit NULL-Buffer liefert die
- * benoetigte Groesse, da die Eintragsanzahl von der CPU-Topologie abhaengt. Fuer L1 wird
- * gezielt CacheData (nicht CacheInstruction) gefiltert, damit der Daten-Cache und nicht
- * der separate Instruktions-Cache gemessen wird - Linux' _SC_LEVEL1_DCACHE_SIZE macht
- * exakt dieselbe Unterscheidung.
- * Je Level wird der GROESSTE gefundene Wert genommen, nicht einfach der erste Treffer -
- * bei heterogenen Cache-Designs (3D-V-Cache-CPUs mit mehreren CCDs, von denen nur eines
- * den vergroesserten L3 traegt, z.B. 9950X3D: CCD0 96 MiB, CCD1 32 MiB) haengt der erste
- * Treffer sonst von der - fuer uns nicht kontrollierbaren - Reihenfolge der von Windows
- * gelieferten Liste ab und koennte faelschlich den kleineren CCD-Wert liefern. */
+/* Windows has no sysconf(_SC_LEVELx_CACHE_SIZE) - GetLogicalProcessorInformation()
+ * (available since XP SP3/Vista, no extra link needed) instead returns an array
+ * of SYSTEM_LOGICAL_PROCESSOR_INFORMATION entries, each carrying a CACHE_DESCRIPTOR
+ * per cache level/core. Two-step pattern: the first call with a NULL buffer returns
+ * the required size, since the entry count depends on CPU topology. For L1,
+ * CacheData (not CacheInstruction) is filtered specifically, so the data cache and
+ * not the separate instruction cache is measured - Linux's _SC_LEVEL1_DCACHE_SIZE
+ * makes exactly the same distinction.
+ * For each level, the LARGEST value found is taken, not simply the first hit -
+ * on heterogeneous cache designs (3D-V-Cache CPUs with multiple CCDs, of which only
+ * one carries the enlarged L3, e.g. 9950X3D: CCD0 96 MiB, CCD1 32 MiB), the first
+ * hit would otherwise depend on the order of the list Windows returns - which is
+ * not under our control - and could falsely return the smaller CCD value. */
 static CacheInfo detect_cache_sizes(void) {
     CacheInfo c;
     ULONG_PTR l3_mask = 0;
-    c.l1 = 48*KB; c.l2 = 1*MB; c.l3 = 32*MB; /* Fallback, falls API nichts liefert */
+    c.l1 = 48*KB; c.l2 = 1*MB; c.l3 = 32*MB; /* fallback if the API returns nothing */
     c.l3_min = 0; c.l3_cpu = -1; c.l3_total = 0;
 
     DWORD len = 0;
@@ -254,18 +254,18 @@ static CacheInfo detect_cache_sizes(void) {
                         if (!have_l2 || cache->Size > c.l2) c.l2 = cache->Size;
                         have_l2 = 1;
                     } else if (cache->Level == 3) {
-                        /* ProcessorMask des Eintrags mitnehmen, sobald ein
-                         * neuer Groesstwert gefunden wird - genau diese
-                         * Kerne sehen den grossen L3. */
+                        /* Take the entry's ProcessorMask along whenever a
+                         * new largest value is found - exactly these
+                         * cores see the large L3. */
                         if (!have_l3 || cache->Size > c.l3) {
                             c.l3    = cache->Size;
                             l3_mask = buf[i].ProcessorMask;
                         }
                         if (!have_l3 || cache->Size < c.l3_min) c.l3_min = cache->Size;
-                        /* GetLogicalProcessorInformation liefert je
-                         * Cache-Instanz genau einen Eintrag, die Summe
-                         * ueber alle L3-Treffer ist also direkt die
-                         * aggregierte L3-Menge. */
+                        /* GetLogicalProcessorInformation returns exactly
+                         * one entry per cache instance, so the sum over
+                         * all L3 hits is directly the aggregate L3
+                         * amount. */
                         c.l3_total += cache->Size;
                         have_l3 = 1;
                     }
@@ -278,11 +278,11 @@ static CacheInfo detect_cache_sizes(void) {
     if (c.l3 <= c.l2) c.l3 = c.l2 * 16;
     if (c.l3_min == 0 || c.l3_min > c.l3) c.l3_min = c.l3;
     if (c.l3_total < c.l3) c.l3_total = c.l3;
-    /* Niedrigstes gesetztes Bit der Domain-Maske = erste logische CPU
-     * der groessten L3-Domain. Bewusst ein einzelner Kern und nicht die
-     * ganze Maske: mit der vollen Maske duerfte der Scheduler den Thread
-     * innerhalb der Domain weiter verschieben, waehrend Linux auf genau
-     * einen Kern pinnt - beide Plattformen muessen dasselbe tun. */
+    /* Lowest set bit of the domain mask = first logical CPU of the
+     * largest L3 domain. Deliberately a single core, not the whole mask:
+     * with the full mask the scheduler would be free to keep moving the
+     * thread within the domain, whereas Linux pins to exactly one core -
+     * both platforms must do the same thing. */
     if (l3_mask) {
         for (int b = 0; b < (int)(8*sizeof(ULONG_PTR)); b++)
             if (l3_mask & ((ULONG_PTR)1 << b)) { c.l3_cpu = b; break; }
@@ -290,23 +290,22 @@ static CacheInfo detect_cache_sizes(void) {
     return c;
 }
 #else
-/* sysconf(_SC_LEVELx_CACHE_SIZE) liefert nur den Cache-Wert EINES Kerns
- * (in der Praxis der von glibc zuerst gefundene, i.d.R. CPU 0) - bei
- * heterogenen Cache-Designs (3D-V-Cache-CPUs mit mehreren CCDs, von denen
- * nur eines den vergroesserten L3 traegt, z.B. 9950X3D: CCD0 96 MiB, CCD1
- * 32 MiB) haengt das Ergebnis davon ab, auf welchem physischen Kern CPU 0
- * zufaellig liegt - im ungluecklichen Fall wird der kleinere CCD-Wert
- * gemeldet, obwohl der groessere tatsaechlich verfuegbar ist (das faellt
- * dann u.a. beim DRAM-Fairness-Punkt der Zusammenfassung auf: 8x eines zu
- * kleinen L3 ist selbst noch grossteils cache-resident, das ergibt
- * unrealistisch hohe "DRAM"-Werte).
- * Fix: primaer alle CPUs per sysfs (/sys/devices/system/cpu/cpuN/cache/)
- * durchsuchen und je Level den GROESSTEN gefundenen Wert nehmen -
- * sysconf() bleibt als Fallback fuer Systeme ohne sysfs-Zugriff (z.B.
- * manche Container). */
+/* sysconf(_SC_LEVELx_CACHE_SIZE) only returns the cache value of ONE core
+ * (in practice the one glibc finds first, usually CPU 0) - on
+ * heterogeneous cache designs (3D-V-Cache CPUs with multiple CCDs, of
+ * which only one carries the enlarged L3, e.g. 9950X3D: CCD0 96 MiB, CCD1
+ * 32 MiB), the result depends on which physical core CPU 0 happens to
+ * sit on - in the unlucky case the smaller CCD value is reported even
+ * though the larger one is actually available (this then shows up, among
+ * other places, at the summary's DRAM fairness point: 8x an L3 that's too
+ * small is itself still largely cache-resident, producing unrealistically
+ * high "DRAM" values).
+ * Fix: primarily scan all CPUs via sysfs (/sys/devices/system/cpu/cpuN/cache/)
+ * and take the LARGEST value found per level - sysconf() remains as a
+ * fallback for systems without sysfs access (e.g. some containers). */
 
-/* Liest eine sysfs-Cache-Groessenangabe ("32K", "1M", ...) und liefert
- * Bytes, oder -1 bei Fehler/unbekanntem Format. */
+/* Reads a sysfs cache size string ("32K", "1M", ...) and returns
+ * bytes, or -1 on error/unknown format. */
 static long read_sysfs_cache_bytes(const char *path) {
     FILE *f = fopen(path, "r");
     if (!f) return -1;
@@ -323,20 +322,20 @@ static long read_sysfs_cache_bytes(const char *path) {
     return val;
 }
 
-/* Groesster gefundener Cache eines Levels ueber ALLE CPUs (nicht nur die
- * erste). want_data_only filtert bei L1 auf den Daten-Cache (nicht den
- * separaten Instruktions-Cache) - fuer L2/L3 (immer "Unified") irrelevant. */
-/* out_min / out_best_cpu duerfen NULL sein. out_best_cpu liefert die
- * CPU-Nummer, bei der der groesste Wert gefunden wurde - fuer L3 ist das
- * ein Kern der grossen Cache-Domain (V-Cache-CCD), auf den die
- * Latenzmessung gepinnt werden kann. */
-/* out_total summiert die Groessen ALLER unterschiedlichen Cache-Domains
- * dieser Ebene. sysfs zeigt dieselbe Domain unter jeder beteiligten CPU
- * erneut, deshalb wird ueber shared_cpu_list dedupliziert - ohne das
- * waere die Summe um den Faktor "CPUs je Domain" zu gross. Gebraucht
- * wird der Wert fuer den DRAM-Punkt: auf Mehr-CCD-CPUs muss der Puffer
- * die AGGREGIERTE L3-Menge deutlich uebersteigen, nicht nur die groesste
- * einzelne Domain. */
+/* Largest cache found for a level across ALL CPUs (not just the first
+ * one). want_data_only filters L1 down to the data cache (not the
+ * separate instruction cache) - irrelevant for L2/L3 (always "Unified"). */
+/* out_min / out_best_cpu may be NULL. out_best_cpu returns the CPU
+ * number at which the largest value was found - for L3 that's a core
+ * of the large cache domain (V-Cache CCD), the one the latency
+ * measurement can be pinned to. */
+/* out_total sums the sizes of ALL distinct cache domains of this
+ * level. sysfs reports the same domain again under every CPU that
+ * shares it, so it's deduplicated via shared_cpu_list - without that
+ * the sum would be too large by a factor of "CPUs per domain". This
+ * value is needed for the DRAM point: on multi-CCD CPUs the buffer
+ * must clearly exceed the AGGREGATE L3 amount, not just the largest
+ * single domain. */
 #define MAX_CACHE_DOMAINS 64
 static long max_cache_bytes_for_level(int level, int want_data_only,
                                       long *out_min, int *out_best_cpu,
@@ -356,7 +355,7 @@ static long max_cache_bytes_for_level(int level, int want_data_only,
         if (strncmp(cpuent->d_name, "cpu", 3) != 0) continue;
         char *numend;
         long cpunum = strtol(cpuent->d_name + 3, &numend, 10);
-        if (*numend != '\0') continue;  /* "cpufreq"/"cpuidle" etc. ausfiltern */
+        if (*numend != '\0') continue;  /* filter out "cpufreq"/"cpuidle" etc. */
 
         char cachedir_path[320];
         snprintf(cachedir_path, sizeof(cachedir_path),
@@ -396,14 +395,14 @@ static long max_cache_bytes_for_level(int level, int want_data_only,
             if (sz > best)  { best = sz; best_cpu = (int)cpunum; }
             if (worst < 0 || sz < worst) worst = sz;
 
-            /* Deduplizierung ueber shared_cpu_list: alle CPUs einer
-             * Domain liefern denselben String, jede Domain zaehlt damit
-             * genau einmal in die Summe. */
+            /* Deduplication via shared_cpu_list: all CPUs of a domain
+             * report the same string, so each domain counts exactly
+             * once toward the sum. */
             char shared_path[600];
             snprintf(shared_path, sizeof(shared_path), "%s/%s/shared_cpu_list",
                      cachedir_path, idxent->d_name);
             FILE *sf = fopen(shared_path, "r");
-            if (!sf) { total += sz; continue; }   /* ohne Liste: nicht dedupbar */
+            if (!sf) { total += sz; continue; }   /* no list: can't dedup */
             char list[256] = {0};
             char *lr = fgets(list, sizeof(list), sf);
             fclose(sf);
@@ -442,7 +441,7 @@ static CacheInfo detect_cache_sizes(void) {
     c.l2 = (v2 > 0) ? (size_t)v2 : 1*MB;
     c.l3 = (v3 > 0) ? (size_t)v3 : 32*MB;
     c.l3_cpu = l3_cpu;
-    /* Plausibilitaets-Fallback falls Werte unsinnig/0/absteigend sind */
+    /* Plausibility fallback in case values are nonsensical/0/descending */
     if (c.l2 <= c.l1) c.l2 = c.l1 * 8;
     if (c.l3 <= c.l2) c.l3 = c.l2 * 16;
     c.l3_min = (v3_min > 0 && (size_t)v3_min <= c.l3) ? (size_t)v3_min : c.l3;
@@ -451,49 +450,50 @@ static CacheInfo detect_cache_sizes(void) {
 }
 #endif
 
-/* ─── CPU-Topologie (seit 0.7.0) ─────────────────────────────────────
+/* ─── CPU topology (since 0.7.0) ─────────────────────────────────────
  *
- * Bis v6.1 kannte das Programm nur die Zahl der LOGISCHEN CPUs. Fuer die
- * privaten Ebenen der Zusammenfassung ist das der falsche Wert: L1 und
- * L2 gehoeren dem physischen Kern, nicht dem SMT-Thread. Mit 32 Threads
- * auf 16 Kernen bekamen zwei Geschwister je einen eigenen 1-MiB-Puffer
- * auf einem gemeinsamen 1-MiB-L2 - Working Set 2 MiB gegen 1 MiB
- * Kapazitaet, die "L2"-Zeile mass also L3, die "L1"-Zeile entsprechend
- * L2. Sichtbar daran, dass die L2-Zeile auf dem 9950X3D UNTER der
- * L3-Zeile lag (1321 gegen 1431 GB/s) - beide massen dasselbe.
+ * Up to v6.1 the program only knew the number of LOGICAL CPUs. For the
+ * summary's private levels that's the wrong value: L1 and L2 belong to
+ * the physical core, not the SMT thread. With 32 threads on 16 cores,
+ * two siblings each got their own 1-MiB buffer on a shared 1-MiB L2 -
+ * working set 2 MiB against 1 MiB capacity, so the "L2" row was
+ * actually measuring L3, and the "L1" row L2. Visible from the fact
+ * that on the 9950X3D the L2 row came in BELOW the L3 row
+ * (1321 vs. 1431 GB/s) - both were measuring the same thing.
  *
- * Erkennung reicht dafuer aber nicht aus: mit 16 Threads auf 32 logischen
- * CPUs darf der Scheduler zwei davon auf dasselbe Kernpaar legen und
- * andere Kerne leer lassen. Die Threads muessen deshalb gepinnt werden.
+ * Detection alone isn't enough, though: with 16 threads on 32 logical
+ * CPUs the scheduler is free to place two of them on the same core
+ * pair and leave other cores idle. The threads must therefore be
+ * pinned.
  *
- * pin_order[] loest beides in einem: erst alle physischen Kerne (je ein
- * Vertreter), danach deren SMT-Geschwister. Worker i pinnt auf
- * pin_order[i] - bei threads == phys_cores landet damit automatisch
- * genau ein Thread pro physischem Kern, bei threads == logical_cpus sind
- * alle belegt, und dazwischen wird immer erst breit ueber die Kerne
- * verteilt, bevor SMT ins Spiel kommt.
+ * pin_order[] solves both at once: first all physical cores (one
+ * representative each), then their SMT siblings. Worker i pins to
+ * pin_order[i] - with threads == phys_cores that automatically lands
+ * exactly one thread per physical core, with threads == logical_cpus
+ * all of them are occupied, and in between it always spreads broadly
+ * across cores first before SMT comes into play.
  *
- * core_domain[] ordnet jeden physischen Kern seiner L3-Domain zu - auf
- * Mehr-CCD-CPUs die Grundlage fuer die proportionale L3-Aufteilung.
+ * core_domain[] maps each physical core to its L3 domain - on
+ * multi-CCD CPUs the basis for the proportional L3 split.
  *
- * valid = 0 bedeutet unvollstaendige Erkennung; dann faellt alles auf
- * "phys_cores == logical_cpus, eine Domain" zurueck und der System-Block
- * weist es aus, statt still falsche Annahmen zu treffen. */
+ * valid = 0 means detection was incomplete; everything then falls back
+ * to "phys_cores == logical_cpus, one domain" and the system block
+ * reports that, instead of silently making wrong assumptions. */
 typedef struct {
     int    logical_cpus;
     int    phys_cores;
-    int    core_cpu[MAX_TOPO_CPUS];    /* phys. Kern i -> logische CPU-Nr */
-    int    core_domain[MAX_TOPO_CPUS]; /* phys. Kern i -> L3-Domain-Index */
-    int    pin_order[MAX_TOPO_CPUS];   /* Reihenfolge fuer Worker-Pinning */
+    int    core_cpu[MAX_TOPO_CPUS];    /* phys. core i -> logical CPU number */
+    int    core_domain[MAX_TOPO_CPUS]; /* phys. core i -> L3 domain index */
+    int    pin_order[MAX_TOPO_CPUS];   /* order for worker pinning */
     int    n_pin;
     int    n_domains;
     size_t domain_l3[MAX_DOMAINS];
-    int    domain_cores[MAX_DOMAINS];  /* Anzahl phys. Kerne je Domain */
+    int    domain_cores[MAX_DOMAINS];  /* number of phys. cores per domain */
     int    valid;
 } Topology;
 
-/* Fallback: alles ein Kern-pro-Thread, eine Domain. Wird auch als
- * Ausgangszustand vor der Erkennung genutzt. */
+/* Fallback: everything one-core-per-thread, one domain. Also used as
+ * the initial state before detection. */
 static void topo_fallback(Topology *t, int logical, const CacheInfo *c) {
     if (logical < 1) logical = 1;
     if (logical > MAX_TOPO_CPUS) logical = MAX_TOPO_CPUS;
@@ -511,8 +511,8 @@ static void topo_fallback(Topology *t, int logical, const CacheInfo *c) {
     t->valid = 0;
 }
 
-/* Baut pin_order: erst je ein Vertreter jedes physischen Kerns, dann
- * alle uebrigen logischen CPUs. is_rep[] markiert die Vertreter. */
+/* Builds pin_order: first one representative of each physical core,
+ * then all remaining logical CPUs. is_rep[] marks the representatives. */
 static void topo_build_pin_order(Topology *t, const unsigned char *is_rep) {
     int n = 0;
     for (int i = 0; i < t->phys_cores && n < MAX_TOPO_CPUS; i++)
@@ -523,13 +523,13 @@ static void topo_build_pin_order(Topology *t, const unsigned char *is_rep) {
 }
 
 #ifdef _WIN32
-/* GetLogicalProcessorInformation() liefert alles in einem Rutsch:
- * RelationProcessorCore je physischem Kern (ProcessorMask enthaelt
- * dessen SMT-Geschwister) und RelationCache Level 3 je L3-Domain.
- * Beschraenkung: die nicht-Ex-Variante sieht nur die erste
- * Prozessorgruppe, also maximal 64 logische CPUs. Fuer Desktop- und
- * Workstation-Hardware ausreichend; darueber greift der Fallback, weil
- * phys_cores dann nicht zur gemeldeten Threadzahl passt. */
+/* GetLogicalProcessorInformation() returns everything in one go:
+ * RelationProcessorCore per physical core (ProcessorMask contains its
+ * SMT siblings) and RelationCache level 3 per L3 domain.
+ * Limitation: the non-Ex variant only sees the first processor group,
+ * i.e. at most 64 logical CPUs. Sufficient for desktop and workstation
+ * hardware; beyond that the fallback kicks in, because phys_cores then
+ * no longer matches the reported thread count. */
 static Topology detect_topology(const CacheInfo *c, int logical) {
     Topology t;
     topo_fallback(&t, logical, c);
@@ -548,8 +548,8 @@ static Topology detect_topology(const CacheInfo *c, int logical) {
     unsigned char is_rep[MAX_TOPO_CPUS];
     memset(is_rep, 0, sizeof(is_rep));
 
-    /* Erst die L3-Domains, damit die Kerne anschliessend direkt
-     * zugeordnet werden koennen. */
+    /* L3 domains first, so the cores can be assigned directly
+     * afterward. */
     for (DWORD i = 0; i < count && ndom < MAX_DOMAINS; i++) {
         if (buf[i].Relationship != RelationCache) continue;
         if (buf[i].Cache.Level != 3) continue;
@@ -582,9 +582,9 @@ static Topology detect_topology(const CacheInfo *c, int logical) {
         for (int i = 0; i < ncores; i++) t.domain_cores[t.core_domain[i]]++;
     }
     topo_build_pin_order(&t, is_rep);
-    /* Plausibilitaet: mehr physische Kerne als logische CPUs oder eine
-     * Domain ohne Kerne heisst, dass die Erkennung unvollstaendig war
-     * (z.B. mehrere Prozessorgruppen). */
+    /* Plausibility: more physical cores than logical CPUs, or a domain
+     * with no cores, means detection was incomplete (e.g. multiple
+     * processor groups). */
     t.valid = (t.phys_cores > 0 && t.phys_cores <= t.logical_cpus);
     for (int d = 0; d < t.n_domains; d++)
         if (t.domain_cores[d] <= 0) t.valid = 0;
@@ -592,9 +592,9 @@ static Topology detect_topology(const CacheInfo *c, int logical) {
     return t;
 }
 #else
-/* Liest die erste Zahl einer sysfs-CPU-Liste ("0,16" oder "0-7,16-23").
- * sysfs gibt diese Listen aufsteigend aus, die erste Zahl ist also das
- * Minimum - und damit der Vertreter der SMT-Gruppe. */
+/* Reads the first number of a sysfs CPU list ("0,16" or "0-7,16-23").
+ * sysfs emits these lists in ascending order, so the first number is
+ * the minimum - and thus the representative of the SMT group. */
 static int sysfs_first_cpu(const char *path) {
     FILE *f = fopen(path, "r");
     if (!f) return -1;
@@ -630,24 +630,24 @@ static Topology detect_topology(const CacheInfo *c, int logical) {
 
     for (int cpu = 0; cpu < t.logical_cpus && ncores < MAX_TOPO_CPUS; cpu++) {
         char p[320];
-        /* thread_siblings_list nennt alle logischen CPUs desselben
-         * physischen Kerns. Nur wenn cpu selbst der erste Eintrag ist,
-         * ist er der Vertreter - so wird jeder Kern genau einmal
-         * gezaehlt, unabhaengig von der Nummerierungsreihenfolge (AMD
-         * nummeriert Geschwister als 0/16, Intel als 0/1). */
+        /* thread_siblings_list names all logical CPUs of the same
+         * physical core. Only if cpu itself is the first entry is it
+         * the representative - this way each core is counted exactly
+         * once, regardless of numbering order (AMD numbers siblings as
+         * 0/16, Intel as 0/1). */
         snprintf(p, sizeof(p),
                  "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", cpu);
         int first = sysfs_first_cpu(p);
-        if (first < 0) { ncores = 0; break; }   /* sysfs unvollstaendig */
+        if (first < 0) { ncores = 0; break; }   /* sysfs incomplete */
         if (first != cpu) continue;
 
         t.core_cpu[ncores]    = cpu;
         t.core_domain[ncores] = 0;
         is_rep[cpu] = 1;
 
-        /* L3-Domain dieses Kerns ueber shared_cpu_list identifizieren -
-         * alle CPUs derselben Domain liefern denselben String, der
-         * taugt damit direkt als Domain-Schluessel. */
+        /* Identify this core's L3 domain via shared_cpu_list - all
+         * CPUs of the same domain report the same string, which
+         * therefore works directly as the domain key. */
         for (int idx = 0; idx < 8; idx++) {
             char lp[400], sp[400], zp[400];
             snprintf(lp, sizeof(lp),
@@ -698,7 +698,7 @@ static Topology detect_topology(const CacheInfo *c, int logical) {
 }
 #endif
 
-/* 75 % der Ebenengroesse, auf 64 Byte abgerundet (siehe LEVEL_FILL_*). */
+/* 75% of the level size, rounded down to 64 bytes (see LEVEL_FILL_*). */
 static size_t level_target(size_t cache_bytes) {
     size_t t = cache_bytes / LEVEL_FILL_DEN * LEVEL_FILL_NUM;
     t &= ~(size_t)63;
@@ -712,13 +712,13 @@ static int cache_level_of(size_t sz, const CacheInfo *c) {
     return 3;                    /* DRAM */
 }
 
-/* Erster Index in einem aufsteigend sortierten Groessen-Array (TEST_SIZES
- * oder LAT_SIZES), ab dem DRAM Only misst - der letzte noch als L1/L2/L3
- * klassifizierte Punkt als Referenz, danach alle DRAM-Punkte. Ohne diesen
- * einen Cache-Referenzpunkt liesse sich die Kurve nicht als Uebergang
- * lesen, sondern nur als DRAM-Plateau. Kein DRAM-Punkt im Array (winzige
- * Testgroesse oder riesiger Cache): Rueckgabe des letzten Index, dann
- * misst DRAM Only nur diesen einen Punkt. */
+/* First index in an ascending size array (TEST_SIZES or LAT_SIZES) from
+ * which DRAM Only measures - the last point still classified as
+ * L1/L2/L3 serves as a reference, followed by all DRAM points. Without
+ * this one cache reference point the curve couldn't be read as a
+ * transition, only as a DRAM plateau. If there's no DRAM point in the
+ * array at all (tiny test size or huge cache): return the last index,
+ * so DRAM Only just measures that one point. */
 static int dram_range_start(const size_t *sizes, int n, const CacheInfo *c) {
     int first_dram = -1;
     for (int i = 0; i < n; i++)
@@ -727,20 +727,19 @@ static int dram_range_start(const size_t *sizes, int n, const CacheInfo *c) {
     return (first_dram > 0) ? first_dram - 1 : 0;
 }
 
-/* Einheitliche Cache-Ebenen-Farbgebung - von Bandbreiten- UND
- * Latenztabelle sowie der Zusammenfassung gemeinsam genutzt, damit L1/L2/
- * L3/DRAM ueberall dieselbe Farbe haben statt pro Tabelle ein eigenes,
- * unabhaengiges Farbschema (z.B. Prozent-vom-Max oder feste ns-Schwellen)
- * zu verwenden. */
+/* Unified cache-level color scheme - shared by the bandwidth AND
+ * latency tables as well as the summary, so L1/L2/L3/DRAM have the
+ * same color everywhere instead of each table using its own
+ * independent scheme (e.g. percent-of-max or fixed ns thresholds). */
 static const char *lvl_name[4]  = { "L1", "L2", "L3", "DRAM" };
 static const char *lvl_color[4] = { GREEN, CYAN, YELLOW, ORANGE };
-/* Die NT-Zeile teilt sich die DRAM-Farbe - sie beschreibt denselben
- * Speicher, nur mit anderer Store-Semantik. */
+/* The NT row shares the DRAM color - it describes the same memory,
+ * just with different store semantics. */
 static const char *sum_color[SUM_ROWS] = { GREEN, CYAN, YELLOW, ORANGE, ORANGE };
 
-/* ─── Auswaehlbarer Testumfang (Menue) ───────────────────────────────
- * Wird im interaktiven Menue gesetzt und steuert danach sowohl die
- * Messschleifen als auch welche Ausgabesektionen erscheinen. */
+/* ─── Selectable test scope (menu) ───────────────────────────────────
+ * Set in the interactive menu, then controls both the measurement
+ * loops and which output sections appear. */
 typedef enum {
     SET_ALL = 0,
     SET_SEQ,
@@ -751,10 +750,10 @@ typedef enum {
     SET_SUM5
 } TestSet;
 #define N_SETS 7
-/* Wie oft [7] Summary x5 den Summary-Block hintereinander misst - eigene
- * Konstante statt Literal, weil main() sie an zwei Stellen braucht
- * (Wiederholungsschleife, Fortschrittsanzeige waere sonst nicht
- * nachvollziehbar warum "x5"). */
+/* How many times [7] Summary x5 measures the summary block back to
+ * back - a dedicated constant instead of a literal, because main()
+ * needs it in two places (the repeat loop; the progress display would
+ * otherwise be unexplainable as to why "x5"). */
 #define SUM_REPEAT_COUNT 5
 
 static const char *set_name[N_SETS] = {
@@ -775,11 +774,11 @@ static const char *set_sections[N_SETS] = {
     "Sequential + Random + Latency (DRAM range)", "Summary", "Summary"
 };
 
-/* ─── Kernanzahl-Erkennung ────────────────────────────────────────────
- * Liefert LOGISCHE Prozessoren (inkl. SMT/Hyperthreading-Geschwister) -
- * fuer Speicherbandbreite ueblich und ausreichend (kein Bedarf, physische
- * Kerne separat zu erkennen); Default fuer Multi-Threading, per -t/--threads
- * ueberschreibbar. */
+/* ─── Core count detection ───────────────────────────────────────────
+ * Returns LOGICAL processors (including SMT/hyperthreading siblings) -
+ * common and sufficient for memory bandwidth (no need to detect
+ * physical cores separately); default for multi-threading, overridable
+ * via -t/--threads. */
 #ifdef _WIN32
 static int detect_core_count(void) {
     SYSTEM_INFO si;
@@ -794,13 +793,13 @@ static int detect_core_count(void) {
 }
 #endif
 
-/* ─── CPU-Modell & RAM-Groesse ───────────────────────────────────────
- * Linux: CPU-Modell aus /proc/cpuinfo ("model name"-Zeile), RAM-Gesamtgroesse
- * per sysconf(_SC_PHYS_PAGES * _SC_PAGE_SIZE).
- * Windows: CPU-Modell steht nicht direkt per API bereit -> Registry-Wert,
- * den Windows selbst beim Boot aus CPUID befuellt (identischer String wie
- * im Task-Manager, kein eigenes CPUID-Parsing noetig). RAM-Groesse per
- * GlobalMemoryStatusEx(). */
+/* ─── CPU model & RAM size ───────────────────────────────────────────
+ * Linux: CPU model from /proc/cpuinfo (the "model name" line), total
+ * RAM via sysconf(_SC_PHYS_PAGES * _SC_PAGE_SIZE).
+ * Windows: the CPU model isn't directly available via an API -> a
+ * registry value that Windows itself fills in from CPUID at boot
+ * (identical string to Task Manager, no need for our own CPUID
+ * parsing). RAM size via GlobalMemoryStatusEx(). */
 #ifdef _WIN32
 static void detect_cpu_model(char *out, size_t outsz) {
     HKEY hkey;
@@ -859,9 +858,9 @@ static double detect_ram_gib(void) {
 
 /* ─── Timer ──────────────────────────────────────────────────────── */
 #ifdef _WIN32
-/* QueryPerformanceCounter() ist Windows' Aequivalent zu CLOCK_MONOTONIC -
- * monoton, unbeeinflusst von Systemzeit-Aenderungen. Frequenz wird einmalig
- * abgefragt (aendert sich nicht zur Laufzeit) und gecacht. */
+/* QueryPerformanceCounter() is Windows' equivalent of CLOCK_MONOTONIC -
+ * monotonic, unaffected by system time changes. The frequency is
+ * queried once (doesn't change at runtime) and cached. */
 static inline uint64_t ns_now(void) {
     static LARGE_INTEGER freq = {0};
     static int have_freq = 0;
@@ -878,43 +877,44 @@ static inline uint64_t ns_now(void) {
 }
 #endif
 
-/* ─── Speicherbelegung mit grossen Seiten (seit 0.7.0) ───────────────
+/* ─── Large-page memory allocation (since 0.7.0) ──────────────────────
  *
- * Der Windows-Latenzverlauf des 9950X3D knickte bereits bei 16 MiB ab,
- * obwohl der L3 96 MiB gross ist - Zen5 hat 4096 L2-TLB-Eintraege, mal
- * 4 KiB Seitengroesse ergibt exakt 16 MiB Abdeckung. Jenseits davon ist
- * jeder Zugriff zusaetzlich ein Page-Walk, und der wird teurer, je
- * weiter die Seitentabellen selbst aus dem Cache fallen. Gemessen wurde
- * damit nicht der L3, sondern der TLB: 26,7 ns L3-Latenz gegen 11,1 ns
- * unter Linux, 79,4 gegen 64,0 ns beim DRAM - auf derselben Hardware.
+ * The Windows latency curve of the 9950X3D already bent upward at
+ * 16 MiB, even though the L3 is 96 MiB - Zen5 has 4096 L2 TLB entries,
+ * times a 4 KiB page size gives exactly 16 MiB of coverage. Beyond
+ * that, every access additionally incurs a page walk, which gets more
+ * expensive the further the page tables themselves fall out of cache.
+ * What was actually being measured was thus not the L3 but the TLB:
+ * 26.7 ns L3 latency versus 11.1 ns under Linux, 79.4 versus 64.0 ns
+ * for DRAM - on the same hardware.
  *
- * Linux umgeht das mit Transparent Huge Pages (2 MiB) automatisch;
- * 4096 Eintraege decken damit 8 GiB ab, die Kurve bleibt bis zur echten
- * L3-Grenze flach. Windows braucht dafuer MEM_LARGE_PAGES, und das
- * setzt das Privileg SeLockMemoryPrivilege voraus (Richtlinie "Sperren
- * von Seiten im Speicher" plus Adminrechte).
+ * Linux works around this automatically with Transparent Huge Pages (2 MiB);
+ * 4096 entries thus cover 8 GiB, and the curve stays flat up to the
+ * real L3 boundary. Windows needs MEM_LARGE_PAGES for this, which
+ * requires the SeLockMemoryPrivilege privilege ("Lock pages in
+ * memory" policy plus admin rights).
  *
- * Der Fallback ist kein Randfall: MEM_LARGE_PAGES scheitert auch bei
- * gesetztem Privileg, sobald der physische Speicher zu fragmentiert ist,
- * was nach laengerer Uptime regelmaessig vorkommt. Deshalb wird der
- * tatsaechlich erreichte Modus gemeldet, statt ihn anzunehmen - ohne
- * diese Zeile ist ein Screenshot mit 26,7 ns L3-Latenz nicht von einem
- * echten Hardwareproblem zu unterscheiden. */
+ * The fallback is not an edge case: MEM_LARGE_PAGES fails even with
+ * the privilege granted once physical memory is too fragmented, which
+ * happens regularly after longer uptime. That's why the mode actually
+ * achieved is reported instead of assumed - without this line, a
+ * screenshot showing 26.7 ns L3 latency can't be told apart from a
+ * real hardware problem. */
 typedef enum { PAGE_UNKNOWN = 0, PAGE_SMALL, PAGE_LARGE } PageMode;
 static PageMode g_page_mode = PAGE_UNKNOWN;
 static char     g_page_note[128] = "";
-/* Gemessener Anteil grosser Seiten in Prozent, -1 = nicht ermittelt.
- * Nur unter Linux gefuellt: Windows bekommt entweder eine komplett aus
- * grossen Seiten bestehende Region oder gar keine, ein Zwischenwert
- * existiert dort nicht. */
+/* Measured share of large pages in percent, -1 = not determined.
+ * Only filled in under Linux: Windows gets either a region made
+ * entirely of large pages or none at all, an in-between value doesn't
+ * exist there. */
 static int      g_page_thp_pct = -1;
 
 #ifdef _WIN32
-static int g_large_ready = -1;   /* -1 = noch nicht versucht */
+static int g_large_ready = -1;   /* -1 = not attempted yet */
 
-/* SeLockMemoryPrivilege anfordern. Erfolg heisst nur, dass das Privileg
- * im Token aktiviert wurde - ob MEM_LARGE_PAGES dann tatsaechlich
- * bedient wird, entscheidet erst VirtualAlloc(). */
+/* Request SeLockMemoryPrivilege. Success only means the privilege was
+ * enabled in the token - whether MEM_LARGE_PAGES is then actually
+ * honored is decided only by VirtualAlloc(). */
 static int win_enable_lock_pages(void) {
     HANDLE tok = NULL;
     TOKEN_PRIVILEGES tp;
@@ -928,8 +928,8 @@ static int win_enable_lock_pages(void) {
     tp.PrivilegeCount = 1;
     tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
     BOOL ok = AdjustTokenPrivileges(tok, FALSE, &tp, sizeof(tp), NULL, NULL);
-    /* AdjustTokenPrivileges meldet auch dann Erfolg, wenn das Privileg
-     * gar nicht zugewiesen ist - der echte Status steht in GetLastError. */
+    /* AdjustTokenPrivileges reports success even when the privilege
+     * wasn't assigned at all - the real status is in GetLastError. */
     DWORD err = GetLastError();
     CloseHandle(tok);
     return (ok && err == ERROR_SUCCESS);
@@ -957,9 +957,9 @@ static void *mem_alloc(size_t bytes) {
                      "large page allocation failed (memory too fragmented?)");
         }
     }
-    /* Ein einziger Fallback genuegt, damit der Modus \"klein\" ist: die
-     * Latenzkurve laeuft dann ueber 4-KiB-Seiten, egal wie die anderen
-     * Puffer belegt wurden. */
+    /* A single fallback is enough to set the mode to "small": the
+     * latency curve then runs over 4-KiB pages, regardless of how the
+     * other buffers were allocated. */
     g_page_mode = PAGE_SMALL;
     return VirtualAlloc(NULL, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
 }
@@ -969,18 +969,18 @@ static void mem_free(void *p, size_t bytes) {
     if (p) VirtualFree(p, 0, MEM_RELEASE);
 }
 #else
-/* Linux: 2-MiB-Ausrichtung plus explizites madvise(MADV_HUGEPAGE) statt
- * auf die THP-Defaults der Distribution zu vertrauen - bei
- * /sys/kernel/mm/transparent_hugepage/enabled = "madvise" (Debian- und
- * Ubuntu-Standard) bekommt man ohne den Aufruf gar keine grossen Seiten.
- * Ob der Kernel sie tatsaechlich gewaehrt, prueft page_mode_verify()
- * nach dem Befuellen der Puffer. */
+/* Linux: 2-MiB alignment plus an explicit madvise(MADV_HUGEPAGE)
+ * instead of relying on the distro's THP defaults - with
+ * /sys/kernel/mm/transparent_hugepage/enabled = "madvise" (Debian and
+ * Ubuntu default), you get no large pages at all without the call.
+ * Whether the kernel actually grants them is checked by
+ * page_mode_verify() after the buffers are filled. */
 static void *mem_alloc(size_t bytes) {
     void *p = NULL;
     size_t align = 2*MB;
     size_t rounded = ((bytes + align - 1) / align) * align;
     if (posix_memalign(&p, align, rounded) != 0) {
-        p = malloc(bytes);          /* z.B. wenn 2-MiB-Ausrichtung scheitert */
+        p = malloc(bytes);          /* e.g. when 2-MiB alignment fails */
         if (p) g_page_mode = PAGE_SMALL;
         return p;
     }
@@ -997,32 +997,31 @@ static void mem_free(void *p, size_t bytes) {
 }
 #endif
 
-/* Ermittelt den tatsaechlich erreichten Seitenmodus. Unter Windows steht
- * er nach mem_alloc() bereits fest; unter Linux entscheidet der Kernel
- * erst beim Einpagen, ob eine Region grosse Seiten bekommt - deshalb
- * wird hier nach dem Befuellen gegen smaps_rollup geprueft.
+/* Determines the page mode actually achieved. Under Windows it's
+ * already known after mem_alloc(); under Linux the kernel only decides
+ * whether a region gets large pages when the pages are faulted in -
+ * so this checks against smaps_rollup after the buffers are filled.
  *
- * Seit 0.7.1 wird der ANTEIL grosser Seiten gemessen und ausgewiesen,
- * nicht nur ein Ja/Nein. Grund: THP ist kein Schalter, sondern eine
- * Quote. Deckt es nur einen Teil des Puffers ab, bricht der
- * Hardware-Prefetcher an jeder verbliebenen 4-KiB-Grenze ab - das
- * trifft die sequenziellen Messungen bei L2/L3-Groessen deutlich,
- * waehrend Random und Latenz unberuehrt bleiben (die prefetchen
- * ohnehin nicht). Eine Zeile, die bei 60 % Abdeckung "large pages"
- * meldet, verdeckt damit genau die Ursache eines
- * Sequential-Einbruchs.
+ * Since 0.7.1 the SHARE of large pages is measured and reported, not
+ * just a yes/no. Reason: THP isn't a switch but a quota. If it only
+ * covers part of the buffer, the hardware prefetcher breaks off at
+ * every remaining 4-KiB boundary - this noticeably hits sequential
+ * measurements at L2/L3 sizes, while random and latency stay
+ * unaffected (they don't prefetch anyway). A line that reports "large
+ * pages" at 60% coverage would thus hide exactly the cause of a
+ * sequential dip.
  *
- * Schwelle 90 % statt der bis 0.7.0 verwendeten 50 %: gemeint ist
- * "praktisch vollstaendig". Alles darunter ist ein Mischbetrieb, dessen
- * Messwerte nicht mit einem sauber versorgten Lauf vergleichbar sind -
- * der Prozentwert steht in beiden Faellen daneben. */
+ * Threshold of 90% instead of the 50% used up to 0.7.0: the intent is
+ * "practically complete". Anything below that is a mixed state whose
+ * measurements aren't comparable to a cleanly backed run - the
+ * percentage is printed alongside either way. */
 static void page_mode_verify(size_t expect_bytes) {
 #ifdef _WIN32
     (void)expect_bytes;
     if (g_page_mode == PAGE_UNKNOWN) g_page_mode = PAGE_SMALL;
 #else
     if (g_page_mode == PAGE_SMALL) return;
-    if (expect_bytes == 0) return;   /* ohne Bezugsgroesse keine Aussage */
+    if (expect_bytes == 0) return;   /* no reference size, no verdict */
     FILE *f = fopen("/proc/self/smaps_rollup", "r");
     if (!f) { g_page_mode = PAGE_UNKNOWN; return; }
     char line[256];
@@ -1037,9 +1036,9 @@ static void page_mode_verify(size_t expect_bytes) {
     fclose(f);
     if (!found) { g_page_mode = PAGE_UNKNOWN; return; }
 
-    /* Deckelung auf 100 %: smaps_rollup zaehlt den GESAMTEN Prozess,
-     * also auch THP-belegte Thread-Stacks - der Quotient kann dadurch
-     * knapp ueber die Puffergroesse hinauslaufen. */
+    /* Capped at 100%: smaps_rollup counts the ENTIRE process, including
+     * THP-backed thread stacks - the ratio can therefore run slightly
+     * past the buffer size. */
     unsigned long long huge_b = huge_kb * 1024ULL;
     unsigned long long pct = huge_b * 100ULL / (unsigned long long)expect_bytes;
     if (pct > 100) pct = 100;
@@ -1062,15 +1061,15 @@ static void page_mode_verify(size_t expect_bytes) {
 #endif
 }
 
-/* Der Prozentwert wird mit ausgegeben, sobald er vorliegt - auch im
- * PAGE_LARGE-Fall, damit "98 %" von "100 %" unterscheidbar bleibt. */
-/* Frequenzgouverneur (Linux). Steht im System-Block, weil er die
- * Streuung der kurzen Bandbreitenmessungen unmittelbar bestimmt: unter
- * "powersave"/"schedutil" haengt das Ergebnis davon ab, wie schnell die
- * Kerne nach einer Leerlaufphase hochtakten, unter "performance" nicht.
- * Zwei Laeufe mit verschiedenem Gouverneur sind nicht vergleichbar -
- * ohne diese Zeile sieht man das dem Ergebnis nicht an. Unter Windows
- * gibt es kein direktes Gegenstueck, dort bleibt die Zeile leer. */
+/* The percentage is printed as soon as it's available - even in the
+ * PAGE_LARGE case, so "98%" stays distinguishable from "100%". */
+/* Frequency governor (Linux). Lives in the system block because it
+ * directly determines the spread of the short bandwidth measurements:
+ * under "powersave"/"schedutil" the result depends on how fast the
+ * cores ramp up after an idle phase, under "performance" it doesn't.
+ * Two runs with different governors aren't comparable - without this
+ * line that isn't visible from the result. Windows has no direct
+ * equivalent, so the line stays empty there. */
 static void detect_governor(char *out, size_t n) {
     out[0] = '\0';
 #ifndef _WIN32
@@ -1101,18 +1100,18 @@ static const char *page_mode_str(void) {
     return base;
 }
 
-/* ─── PRNG fuer Permutationen ────────────────────────────────────────
- * splitmix64: schnell, gut verteilt, ohne globalen Zustand - damit
- * mehrere Threads gleichzeitig eigene Ketten aufbauen koennen. Loest
- * rand() ab, dessen RAND_MAX plattformabhaengig ist (glibc 2^31-1,
- * MinGW 32767) und dessen Zustand global ist. */
+/* ─── PRNG for permutations ──────────────────────────────────────────
+ * splitmix64: fast, well distributed, no global state - so multiple
+ * threads can build their own chains at the same time. Replaces
+ * rand(), whose RAND_MAX is platform-dependent (glibc 2^31-1, MinGW
+ * 32767) and whose state is global. */
 static inline uint64_t sm64(uint64_t *s) {
     uint64_t z = (*s += 0x9E3779B97F4A7C15ULL);
     z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
     z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
     return z ^ (z >> 31);
 }
-/* Gleichverteilt auf [0, n) ohne Division (Lemire-Fastrange). */
+/* Uniformly distributed over [0, n) without division (Lemire fastrange). */
 static inline uint64_t sm64_below(uint64_t *s, uint64_t n) {
     return (uint64_t)(((__uint128_t)sm64(s) * (__uint128_t)n) >> 64);
 }
@@ -1128,27 +1127,27 @@ static void sep(int style, int w) {
 /* ─── Sequential Benchmarks ──────────────────────────────────────── */
 
 /*
- * Median über N_RUNS Einzelläufe.  Der erste Lauf dient als Warmup
- * (Seiten einpagen, TLB füllen) und geht nicht in die Wertung ein.
- * Bei kleinen Buffern (< 4 MiB) machen wir mehr Wiederholungen damit
- * die Messung stabil bleibt.
+ * Median over N_RUNS individual runs. The first run serves as a warmup
+ * (faulting in pages, filling the TLB) and isn't counted. For small
+ * buffers (< 4 MiB) more repetitions are done to keep the measurement
+ * stable.
  */
-/* Anzahl Messläufe abhängig von der Puffergröße:
- * Klein  → viele Läufe (Cache-Rauschen hoch, einzelner Lauf < 1 ms)
- * Groß   → wenige Läufe (stabil von Natur aus, ein Lauf dauert lange) */
-/* Zahl der Messfenster je Punkt. Seit 0.7.2 deutlich hoeher (11/9/7
- * statt 9/5/3): mit 10-ms-Fenstern kostet ein zusaetzliches Fenster
- * wenig, und der Median wird mit jeder Stichprobe robuster gegen
- * Ausreisser. Bei den groessten Groessen weniger Fenster, weil dort
- * schon ein einzelner Durchlauf zweistellige Millisekunden dauert und
- * die Fensterlaenge ohnehin von der Durchlaufdauer bestimmt wird. */
-/* Seit 0.7.5 bestimmt run_plan() die Fensterzahl EINMAL fuer den ganzen
- * Messpunkt (aus der groessten Teilaufgabe) und gibt sie ueber
- * g_bench_runs an alle Threads weiter, statt sie jeder Thread aus seiner
- * eigenen Teilgroesse ableiten zu lassen. Grund: das Guetemass wird
- * seither ueber das THREAD-AGGREGAT je Fenster gebildet, und dafuer
- * muessen alle Threads gleich viele Fenster haben. SEQ_MAX_RUNS ist die
- * Obergrenze und begrenzt die Zeilenlaenge von g_bench_win. */
+/* Number of measurement runs depending on buffer size:
+ * Small → many runs (cache noise is high, a single run is < 1 ms)
+ * Large → few runs (stable by nature, a single run takes a long time) */
+/* Number of measurement windows per point. Significantly higher since
+ * 0.7.2 (11/9/7 instead of 9/5/3): with 10-ms windows, an extra window
+ * costs little, and the median gets more robust against outliers with
+ * every additional sample. Fewer windows at the largest sizes, because
+ * there a single pass already takes double-digit milliseconds and the
+ * window length is determined by the pass duration anyway. */
+/* Since 0.7.5, run_plan() determines the window count ONCE for the
+ * whole measurement point (from the largest sub-task) and passes it to
+ * all threads via g_bench_runs, instead of letting each thread derive
+ * it from its own sub-size. Reason: the quality metric has since been
+ * computed over the THREAD AGGREGATE per window, and that requires all
+ * threads to have the same number of windows. SEQ_MAX_RUNS is the
+ * upper bound and limits the row length of g_bench_win. */
 #define SEQ_MAX_RUNS 11
 static int seq_runs_for(size_t size) {
     if (size <=   4*MB) return SEQ_MAX_RUNS;
@@ -1161,136 +1160,136 @@ static int cmp_double(const void *a, const void *b) {
     return (da > db) - (da < db);
 }
 
-/* Zielfenster pro gemessenem Run: mindestens 20 Mikrosekunden. Bei sehr
- * kleinen Puffern (z.B. 8 KiB) dauert ein einzelner Pass nur wenige zehn
- * Nanosekunden - in der gleichen Groessenordnung wie der Overhead von
- * ns_now() selbst (zwei clock_gettime()-Aufrufe + Schleifen-Setup). Die
- * Messung wuerde dann den Timer-Overhead messen statt die tatsaechliche
- * Bandbreite - Symptom: Read/Write/Copy liefern trotz komplett
- * unterschiedlicher Codepfade exakt denselben Wert (bei 8 KiB alle drei
- * exakt 163.840 GB/s = exakt 50ns gerundet). Fix: mehrere Passes pro
- * Zeitfenster buendeln, bis das Fenster weit ueber dem Overhead liegt -
- * gleiches Grundprinzip wie das deadline-basierte Messen bei den
- * Random-Benchmarks, nur pass-batched statt zeitgesteuert. */
+/* Target window per measured run: at least 20 microseconds. For very
+ * small buffers (e.g. 8 KiB) a single pass takes only a few tens of
+ * nanoseconds - the same order of magnitude as the overhead of ns_now()
+ * itself (two clock_gettime() calls plus loop setup). The measurement
+ * would then be measuring timer overhead instead of actual bandwidth -
+ * symptom: Read/Write/Copy return exactly the same value despite
+ * completely different code paths (at 8 KiB all three come out to
+ * exactly 163,840 GB/s = exactly 50ns rounded). Fix: batch multiple
+ * passes per time window until the window is well above the overhead -
+ * the same underlying principle as the deadline-based measurement in
+ * the random benchmarks, just pass-batched instead of time-driven. */
 /*
- * ─── Messfenster der Sequential-Kernel (seit 0.7.2 grundlegend neu) ──
+ * ─── Measurement windows of the sequential kernels (overhauled since 0.7.2) ──
  *
- * Bis 0.7.1 wurde ein Wiederholungsfaktor kalibriert, bis EIN Fenster
- * 20 us erreichte, und daraus der Median mehrerer solcher Fenster
- * gebildet. Die komplette Messung eines Punktes dauerte damit rund
- * 220 us - und war dadurch von zwei Effekten abhaengig, die mit dem
- * Speicher nichts zu tun haben:
+ * Up to 0.7.1, a repeat factor was calibrated until ONE window reached
+ * 20 us, and the median of several such windows was formed from that.
+ * The complete measurement of a point thus took around 220 us - and
+ * was therefore dependent on two effects that have nothing to do with
+ * memory:
  *
- * 1. TAKT-RAMP. Auf dem 9950X3D lieferte dieselbe L2-Zeile 2817 GB/s im
- *    Sequential-Only-Lauf und 1729 GB/s im All-Tests-Lauf - reproduziert
- *    ueber je zwei Laeufe, bei 100 % THP und identischer Hardware. Ein
- *    unmittelbar nach einem 3,5-minuetigen Volllastlauf gestarteter
- *    Sequential-Only-Lauf lieferte wieder 2770 GB/s, thermische Drosselung
- *    schied damit aus. Ursache war die Reihenfolge im Summary-Block
- *    (seq -> rnd -> lat je Ebene): vor der Sequential-Messung einer Ebene
- *    lief die 1,5 s lange, SINGLE-THREADED Latenzmessung der
- *    darunterliegenden, waehrend der 15 von 16 Kernen heruntertakteten.
- *    Die anschliessende 220-us-Messung lag damit vollstaendig im
- *    Boost-Ramp. Passend dazu war L1 unbetroffen (davor lief der
- *    All-Core-Sweep), DRAM ebenfalls (speicher- statt taktlimitiert), und
- *    innerhalb einer Ebene traf es Read am haertesten, weil es als erstes
- *    gemessen wird.
+ * 1. CLOCK RAMP. On the 9950X3D, the same L2 row delivered 2817 GB/s in
+ *    the Sequential-Only run and 1729 GB/s in the All-Tests run -
+ *    reproduced across two runs each, at 100% THP and identical
+ *    hardware. A Sequential-Only run started immediately after a
+ *    3.5-minute full-load run again delivered 2770 GB/s, ruling out
+ *    thermal throttling. The cause was the order in the summary block
+ *    (seq -> rnd -> lat per level): before the sequential measurement
+ *    of a level,
+ *    the 1.5 s long, SINGLE-THREADED latency measurement of the level
+ *    below ran, during which 15 of 16 cores clocked down. The
+ *    subsequent 220-us measurement thus fell entirely within the boost
+ *    ramp. Consistent with that, L1 was unaffected (the all-core sweep
+ *    had just run before it), so was DRAM (bandwidth- rather than
+ *    clock-limited), and within a level Read was hit hardest because
+ *    it's measured first.
  *
- * 2. THREAD-DRIFT. Die Start-Barriere richtete zwar den Beginn aus, die
- *    anschliessende Kalibrierung dauerte aber je Thread unterschiedlich
- *    lang. Bei 20-us-Fenstern genuegte geringe Drift, damit Threads ihre
- *    Fenster zu verschiedenen Zeiten massen - die Summe war dann keine
- *    gleichzeitig erreichte Aggregatbandbreite.
+ * 2. THREAD DRIFT. The start barrier aligned the beginning, but the
+ *    subsequent calibration took a different amount of time per
+ *    thread. With 20-us windows, a small amount of drift was enough
+ *    for threads to measure their windows at different times - the sum
+ *    was then not an aggregate bandwidth achieved simultaneously.
  *
- * Seit 0.7.2 daher:
- *   - Ungemessener, adaptiver Vorlauf je Messpunkt, der die Kerne auf
- *     stabilen Takt bringt UND den Cache aufwaermt. Er endet, sobald
- *     sich der Durchsatz ueber mehrere Bloecke nicht mehr verbessert.
- *   - Danach EINE Synchronisation aller Threads (bench_sync), erst dann
- *     beginnen die Messfenster. Bewusst genau ein Aufruf je Thread und
- *     Messpunkt: die Zahl der Barrieredurchlaeufe muss fuer alle Threads
- *     identisch sein, sonst haengt der Lauf.
- *   - Messfenster ueber feste Wanduhrzeit (SEQ_WINDOW_NS) statt ueber
- *     einen Wiederholungsfaktor. Gezaehlt werden die tatsaechlich
- *     absolvierten Durchlaeufe.
+ * Since 0.7.2, therefore:
+ *   - An unmeasured, adaptive warmup per measurement point that brings
+ *     the cores to stable clock speed AND warms the cache. It ends as
+ *     soon as throughput stops improving over several blocks.
+ *   - Then ONE synchronization of all threads (bench_sync); only then
+ *     do the measurement windows begin. Deliberately exactly one call
+ *     per thread and measurement point: the number of barrier passes
+ *     must be identical for all threads, otherwise the run hangs.
+ *   - Measurement windows over a fixed wall-clock duration
+ *     (SEQ_WINDOW_NS) instead of a repeat factor. The passes actually
+ *     completed are counted.
  *
- *     10 ms sind dabei bewusst gewaehlt und nicht mehr. Timer-Interrupts
- *     treten mit fester RATE auf, ihr Kostenanteil ist also von der
- *     Fensterlaenge unabhaengig - was sich aendert, ist die Varianz: bei
- *     20 us erwischt ein Fenster einen Tick oder nicht, das schwankt
- *     binaer zwischen 0 und rund 15 %. Bei 10 ms enthaelt jedes Fenster
- *     ~10 Ticks (HZ=1000), ~530 DRAM-Refresh-Intervalle (tREFI 18,75 us)
- *     und ~10 Perioden der Power-Regelschleife - alle drei sind damit
- *     ausgemittelt, die Tick-Streuung liegt bei etwa +-0,1 %. Laengere
- *     Fenster verbessern das nicht mehr nennenswert, kosten aber
- *     Laufzeit, die bei festem Budget besser in MEHR Fenster fliesst:
- *     der Median filtert Ausreisser umso besser, je mehr Stichproben er
- *     sieht.
- *   - Die Batchgroesse zwischen zwei Uhrzeitabfragen wird im Vorlauf
- *     bestimmt (SEQ_BATCH_NS), damit clock_gettime() bei winzigen Puffern
- *     nicht selbst zum Messobjekt wird: ein L1-Durchlauf dauert unter
- *     einer Mikrosekunde, ein Timer-Aufruf rund 25 ns.
+ *     10 ms is deliberately chosen and not more. Timer interrupts occur
+ *     at a fixed RATE, so their cost share is independent of window
+ *     length - what changes is the variance: at 20 us a window either
+ *     catches a tick or doesn't, which swings binarily between 0 and
+ *     roughly 15%. At 10 ms every window contains ~10 ticks (HZ=1000),
+ *     ~530 DRAM refresh intervals (tREFI 18.75 us), and ~10 periods of
+ *     the power control loop - all three are thereby averaged out, and
+ *     tick-related spread comes down to about +-0.1%. Longer windows
+ *     no longer improve this meaningfully but cost runtime, which - on
+ *     a fixed budget - is better spent on MORE windows: the median
+ *     filters outliers better the more samples it sees.
+ *   - The batch size between two clock reads is determined during the
+ *     warmup (SEQ_BATCH_NS), so that clock_gettime() doesn't itself
+ *     become the measured object for tiny buffers: an L1 pass takes
+ *     under a microsecond, a timer call about 25 ns.
  */
-#define MAX_THREADS     256      /* Obergrenze fuer -t und Menuepunkt [8] */
-/* Vorlauf laeuft adaptiv: er endet, sobald sich der Durchsatz ueber
- * mehrere Bloecke hinweg nicht mehr verbessert - also wenn die Kerne
- * ihren Zieltakt erreicht haben und der Cache warm ist. Ein FESTER Wert
- * waere entweder zu kurz oder verschwenderisch, weil die Rampendauer
- * davon abhaengt, wer die Frequenz steuert: unter amd-pstate im
- * active-Modus regelt die Hardware autonom und ist nach wenigen
- * Millisekunden oben, unter schedutil im passive-Modus folgt die
- * Frequenz dem PELT-Auslastungssignal des Schedulers - und das hat eine
- * Halbwertszeit von 32 ms, erreicht aus dem Leerlauf also erst nach
- * ~64 ms rund 75 %. MIN deckt den schnellen Fall ab, MAX begrenzt den
- * langsamen. */
-#define SEQ_WARMUP_MIN_NS   5000000ULL   /* Untergrenze, immer abgewartet */
-#define SEQ_WARMUP_MAX_NS 100000000ULL   /* Obergrenze, falls nie stabil */
-#define SEQ_WARMUP_STABLE          3     /* Bloecke ohne Verbesserung */
-/* Toleranz 1/20 = 5 %. Bewusst nicht enger: der zu erkennende Effekt -
- * der Boost-Ramp - ist ein Faktor 1,5 bis 2, keine 2 %. Eine zu enge
- * Schranke wird dagegen von normalem Messjitter nie erfuellt, und der
- * Vorlauf laeuft dann bei JEDEM Messpunkt in die Obergrenze (in einer
- * verrauschten VM gemessen: 37 von 56 Vorlaeufen bei 2 % Toleranz). */
+#define MAX_THREADS     256      /* upper bound for -t and menu item [8] */
+/* The warmup runs adaptively: it ends as soon as throughput stops
+ * improving over several blocks - i.e. once the cores have reached
+ * their target clock and the cache is warm. A FIXED value would either
+ * be too short or wasteful, because the ramp duration depends on who
+ * is controlling the frequency: under amd-pstate in active mode the
+ * hardware regulates autonomously and is up within a few milliseconds;
+ * under schedutil in passive mode the frequency follows the
+ * scheduler's PELT load signal - which has a half-life of 32 ms, so
+ * starting from idle it only reaches about 75% after ~64 ms. MIN
+ * covers the fast case, MAX bounds the slow one. */
+#define SEQ_WARMUP_MIN_NS   5000000ULL   /* lower bound, always waited out */
+#define SEQ_WARMUP_MAX_NS 100000000ULL   /* upper bound, in case it never stabilizes */
+#define SEQ_WARMUP_STABLE          3     /* blocks without improvement */
+/* Tolerance 1/20 = 5%. Deliberately not tighter: the effect to be
+ * detected - the boost ramp - is a factor of 1.5 to 2, not 2%. A
+ * tighter bound, on the other hand, is never met by normal measurement
+ * jitter, and the warmup then hits the upper bound at EVERY
+ * measurement point (measured in a noisy VM: 37 of 56 warmups at 2%
+ * tolerance). */
 #define SEQ_WARMUP_TOL_DIV        20
-#define SEQ_WINDOW_NS   10000000ULL  /* 10 ms je Messfenster */
-#define SEQ_BATCH_NS      200000ULL   /* Uhrzeitabfrage amortisieren */
-#define SEQ_MAX_BATCH     (1U << 22)  /* Sicherheitsnetz gegen Ueberlauf */
+#define SEQ_WINDOW_NS   10000000ULL  /* 10 ms per measurement window */
+#define SEQ_BATCH_NS      200000ULL   /* amortize clock reads */
+#define SEQ_MAX_BATCH     (1U << 22)  /* safety net against overflow */
 
-/* ─── Start-Barrier ──────────────────────────────────────────────────
+/* ─── Start barrier ──────────────────────────────────────────────────
  *
- * Bis v5.2 begann jeder Thread zu messen, sobald er erzeugt war.
- * pthread_create() kostet aber rund 30 us pro Thread; bei 32 Threads
- * vergeht knapp 1 ms, bis der letzte laeuft - waehrend ein Thread bei
- * kleinen Testgroessen nur ~220 us misst (Kalibrierung plus neun
- * Messfenster). Die frueh erzeugten Threads waren also fertig, bevor die
- * spaeten ueberhaupt starteten: jeder mass praktisch ohne Konkurrenz,
- * und die Summe der Einzelwerte war keine Aggregat-Bandbreite, sondern
- * eine Summe von Einzelkern-Spitzenwerten. Die Aussage des
- * Methoden-Kommentars oben ("jeder Thread misst bereits unter Volllast
- * der anderen") galt damit fuer die kleinen Groessen schlicht nicht.
+ * Up to v5.2, each thread started measuring as soon as it was created.
+ * But pthread_create() costs around 30 us per thread; with 32 threads,
+ * almost 1 ms passes before the last one is running - while a thread
+ * at small test sizes measures for only ~220 us (calibration plus nine
+ * measurement windows). So the early-created threads were done before
+ * the late ones even started: each one effectively measured without
+ * contention, and the sum of the individual values was not an
+ * aggregate bandwidth but a sum of single-core peak values. The
+ * methodology comment above ("each thread already measures under full
+ * load from the others") simply didn't hold for the small sizes.
  *
- * Sichtbar wurde das erst durch den reps-Fix aus v5.2: weil die Threads
- * seitdem laenger laufen, ueberlappen sie mehr, und die Werte bei
- * kleinen Groessen fielen unter Linux deutlich (SeqWrite bei 1 MiB von
- * 8397 auf 3434 GB/s). Unter Windows, wo Thread-Erzeugung teurer ist,
- * blieb der alte Zustand weitgehend bestehen - was die Plattformen
- * weiter auseinandertrieb statt sie anzunaehern.
+ * This only became visible through the reps fix in v5.2: since threads
+ * have run longer since then, they overlap more, and the values at
+ * small sizes dropped noticeably under Linux (SeqWrite at 1 MiB from
+ * 8397 to 3434 GB/s). Under Windows, where thread creation is more
+ * expensive, the old behavior largely persisted - which drove the
+ * platforms further apart instead of aligning them.
  *
- * Eigener Spin-Barrier statt pthread_barrier_t: letzteres ist im
- * POSIX-Standard optional (_POSIX_BARRIERS) und laesst sich unter
- * MinGW nicht ohne Weiteres voraussetzen. Ein Spin hat ausserdem am
- * Startpunkt weniger Aufweck-Jitter als eine Futex-basierte Variante -
- * genau dort, wo es auf gleichzeitigen Beginn ankommt. Die wartenden
- * Threads halten ihre Kerne dabei aktiv, was das Hochtakten vor der
- * Messung mit erledigt. */
-/* Seit 0.7.2 wiederverwendbar (Generationszaehler statt einfachem
- * Zaehler): gebraucht werden ZWEI Durchlaeufe je Messpunkt - einer beim
- * Threadstart, einer nach dem Taktvorlauf, bevor die Messfenster
- * beginnen. Der letzte eintreffende Thread setzt den Zaehler zurueck und
- * erhoeht die Generation; die wartenden verlassen die Barriere erst,
- * wenn sie den Generationswechsel sehen. Ein Thread kann die Barriere
- * damit nicht "ueberrunden", weil er ohne Generationswechsel gar nicht
- * herauskommt. */
+ * A custom spin barrier instead of pthread_barrier_t: the latter is
+ * optional in the POSIX standard (_POSIX_BARRIERS) and can't readily
+ * be assumed under MinGW. A spin also has less wake-up jitter at the
+ * start point than a futex-based variant - exactly where simultaneous
+ * start matters. The waiting threads keep their cores active while
+ * doing so, which also takes care of ramping up clocks before the
+ * measurement. */
+/* Reusable since 0.7.2 (a generation counter instead of a plain
+ * counter): TWO passes per measurement point are needed - one at
+ * thread start, one after the clock warmup, before the measurement
+ * windows begin. The last thread to arrive resets the counter and
+ * increments the generation; waiting threads only leave the barrier
+ * once they see the generation change. A thread can't "lap" the
+ * barrier this way, because it can't get out at all without a
+ * generation change. */
 typedef struct { volatile int arrived; volatile int gen; int target; } StartBarrier;
 
 static void barrier_wait(StartBarrier *b) {
@@ -1301,14 +1300,14 @@ static void barrier_wait(StartBarrier *b) {
         __atomic_add_fetch(&b->gen, 1, __ATOMIC_SEQ_CST);
         return;
     }
-    /* Reiner Spin waere bei -t weit oberhalb der Kernzahl darauf
-     * angewiesen, dass der Scheduler jeden Thread praeemptiv drankommen
-     * laesst. Das tut er zwar (getestet: 32 Threads auf einem Kern
-     * laufen sauber durch), aber nach einem grosszuegigen Spin-Budget
-     * kostet Yield nichts mehr und macht den Fall unabhaengig vom
-     * Scheduler-Verhalten. Im Normalfall - Threadzahl gleich Kernzahl -
-     * sind alle Threads laengst da, bevor das Budget aufgebraucht ist,
-     * die Startausrichtung bleibt also jitterfrei. */
+    /* A pure spin, with -t far above the core count, would depend on
+     * the scheduler preemptively giving every thread a turn. It does
+     * do that (tested: 32 threads on one core run through cleanly),
+     * but after a generous spin budget, yielding costs nothing extra
+     * and makes the case independent of scheduler behavior. In the
+     * normal case - thread count equal to core count - all threads
+     * have long since arrived before the budget is used up, so the
+     * start alignment stays jitter-free. */
     unsigned long spins = 0;
     while (__atomic_load_n(&b->gen, __ATOMIC_ACQUIRE) == g) {
         __builtin_ia32_pause();
@@ -1323,45 +1322,45 @@ static void barrier_wait(StartBarrier *b) {
     }
 }
 
-/* Barriere des gerade laufenden Arbeitsplans. Als Dateivariable statt
- * als Parameter durch saemtliche Kernel-Signaturen: die Messungen laufen
- * strikt nacheinander, es ist also immer hoechstens ein Plan aktiv.
- * run_plan() setzt den Zeiger vor dem Erzeugen der Threads und loescht
- * ihn nach dem Join; im einthreadigen Sonderfall bleibt er NULL und
- * bench_sync() ist wirkungslos. */
+/* Barrier of the currently running work plan. A file-scope variable
+ * instead of a parameter threaded through every kernel signature: the
+ * measurements run strictly sequentially, so at most one plan is ever
+ * active. run_plan() sets the pointer before creating the threads and
+ * clears it after the join; in the single-threaded special case it
+ * stays NULL and bench_sync() is a no-op. */
 static StartBarrier *g_bench_bar = NULL;
 static void bench_sync(void) { barrier_wait(g_bench_bar); }
 
-/* ─── Nachlauflast (seit 0.7.3) ──────────────────────────────────────
+/* ─── Trailing load (since 0.7.3) ────────────────────────────────────
  *
- * Die Threads begannen seit 0.7.2 synchron (bench_sync), hoerten aber
- * einzeln auf: wer zuletzt fertig wurde, mass seine letzten Fenster bei
- * fallender Konkurrenz - im Extremfall allein. Der noetige Versatz
- * entsteht von selbst, denn ein Fenster endet erst nach dem naechsten
- * VOLLSTAENDIGEN Batch, und batch wird je Thread getrennt kalibriert:
- * liegt ein Pass knapp unter der Fensterlaenge, kippt die Passzahl je
- * Fenster zwischen 1 und 2, und der Versatz betraegt ein ganzes Fenster.
- * Ueber neun Fenster summiert sich das auf fast 100 ms.
+ * Since 0.7.2 the threads started synchronously (bench_sync), but
+ * stopped individually: whoever finished last measured its final
+ * windows under diminishing contention - in the extreme case alone.
+ * The offset arises on its own, because a window only ends after the
+ * next COMPLETE batch, and the batch is calibrated separately per
+ * thread: if a pass falls just under the window length, the pass count
+ * per window flips between 1 and 2, and the offset amounts to a whole
+ * window. Summed over nine windows that adds up to almost 100 ms.
  *
- * Messbar war es daran, dass die Ausreisser fast ausschliesslich im
- * LETZTEN Fenster lagen (351 von 369 Faellen bei 16 Threads) und ihr
- * Faktor mit der Threadzahl skalierte (max. 3,8x bei 4, max. 12,1x bei
- * 16 Threads). Auf echter Hardware kommt hinzu, dass ein allein
- * laufender Thread nicht nur mehr Bandbreite bekommt, sondern die Ebene
- * wechselt: was zu sechzehnt den L3 ueberlaeuft, liegt allein im L2 -
- * daher Faktoren jenseits der Threadzahl.
+ * It was measurable from the fact that the outliers landed almost
+ * exclusively in the LAST window (351 of 369 cases at 16 threads) and
+ * their factor scaled with thread count (max. 3.8x at 4, max. 12.1x at
+ * 16 threads). On real hardware there's the added effect that a thread
+ * running alone doesn't just get more bandwidth but changes level:
+ * what overflows L3 with sixteen threads fits in L2 alone - hence
+ * factors beyond the thread count.
  *
- * Der Median hat das weggefiltert, das Guetemass nicht; es meldete
- * dadurch auf jeder Maschine vierstellige Werte.
+ * The median filtered this out, the quality metric didn't; as a
+ * result it reported four-digit values on every machine.
  *
- * Loesung: ein Thread, der seine Fenster durch hat, meldet sich fertig
- * und laeuft UNGEMESSEN weiter, bis alle fertig sind - die Last bleibt
- * damit ueber die gesamte Messung konstant. Bewusst KEINE Barriere je
- * Fenster: die Zahl der Barrieredurchlaeufe muesste dann ueber alle
- * Threads identisch sein, was bei aus der Per-Thread-Groesse
- * abgeleiteten Fensterzahlen (seq_runs_for(), Restaufgabe in
- * plan_split()) nicht garantiert ist - und ein wartender Thread erzeugt
- * keine Speicherlast, verschoebe die Konkurrenz also erneut. */
+ * Solution: a thread that has finished its windows reports done and
+ * keeps running UNMEASURED until all are done - this keeps the load
+ * constant over the entire measurement. Deliberately NO barrier per
+ * window: the number of barrier passes would then have to be identical
+ * across all threads, which isn't guaranteed with window counts
+ * derived from the per-thread size (seq_runs_for(), the remainder task
+ * in plan_split()) - and a waiting thread generates no memory load,
+ * which would just shift the contention problem again. */
 typedef struct { volatile int arrived; volatile int target; } DoneCount;
 static DoneCount *g_bench_done = NULL;
 
@@ -1375,18 +1374,18 @@ static int bench_done_all(void) {
            __atomic_load_n(&g_bench_done->target,  __ATOMIC_RELAXED);
 }
 
-/* ─── Fensterprotokoll je Messpunkt (seit 0.7.5) ─────────────────────
+/* ─── Per-window log per measurement point (since 0.7.5) ──────────────
  *
- * Jeder Thread legt seine Fensterwerte in seiner eigenen Zeile ab; nach
- * dem Join bildet run_plan() daraus das Aggregat je Fenster (Summe ueber
- * die Threads) und bewertet erst dieses. Der Grund steht bei
+ * Each thread stores its window values in its own row; after the join,
+ * run_plan() forms the per-window aggregate from that (sum across
+ * threads) and only then evaluates it. The reason is explained at
  * bench_note_spread().
  *
- * g_bench_slot ist thread-lokal, weil die Kernel-Signaturen (buf, size)
- * keinen Platz fuer eine Thread-Nummer haben und nur ueber run_plan()
- * erreicht werden; g_bench_win_n zaehlt, wie viele Threads tatsaechlich
- * abgelegt haben - die Random-Kernel messen ohne Fenster und liefern
- * nichts, ihr Punkt wird dadurch automatisch uebersprungen. */
+ * g_bench_slot is thread-local because the kernel signatures (buf,
+ * size) have no room for a thread number and are only reached via
+ * run_plan(); g_bench_win_n counts how many threads have actually
+ * stored data - the random kernels measure without windows and
+ * contribute nothing, so their point is automatically skipped. */
 #define SEQ_MAX_THREAD_ROWS  MAX_THREADS
 static double g_bench_win[SEQ_MAX_THREAD_ROWS][SEQ_MAX_RUNS];
 static volatile int g_bench_win_n = 0;
@@ -1401,63 +1400,62 @@ static void bench_win_publish(const double *vals, int n) {
     __atomic_add_fetch(&g_bench_win_n, 1, __ATOMIC_RELEASE);
 }
 
-/* Relative Streuung der Messfenster eines Punktes. Ein hoher Wert
- * heisst, dass der Durchsatz waehrend der Messung nicht konstant war -
- * also Fremdlast, Taktwechsel oder thermische Effekte im Spiel waren.
- * Wird am Ende ausgewiesen, damit ein verrauschter Lauf nicht als
- * belastbares Ergebnis missverstanden wird.
+/* Relative spread of the measurement windows of a point. A high value
+ * means throughput wasn't constant during the measurement - i.e.
+ * external load, clock changes, or thermal effects were in play.
+ * Reported at the end so a noisy run isn't mistaken for a trustworthy
+ * result.
  *
- * Seit 0.7.3 der QUARTILSABSTAND (q3-q1) statt der Spannweite
- * (max-min). Die Spannweite wird von einem einzigen Fenster bestimmt,
- * waehrend der ausgegebene Wert der Median ist und gegen genau das
- * robust sein soll - das Guetemass widersprach damit der Zahl, die es
- * bewertet, und war nach oben unbegrenzt (gemessen: 6563 % auf einem
- * frisch gestarteten, leerlaufenden 9800X3D, 24 % im selben Lauf mit
- * -t 1). Der Quartilsabstand beschreibt die mittlere Haelfte der
- * Fenster und bleibt von einzelnen Ausreissern unberuehrt.
+ * Since 0.7.3 this is the INTERQUARTILE RANGE (q3-q1) instead of the
+ * spread (max-min). The full range is determined by a single window,
+ * while the reported value is the median and is meant to be robust
+ * against exactly that - the quality metric thus contradicted the very
+ * number it was evaluating, and was unbounded above (measured: 6563%
+ * on a freshly started, idle 9800X3D, 24% in the same run with -t 1).
+ * The interquartile range describes the middle half of the windows and
+ * stays unaffected by individual outliers.
  *
- * Seit 0.7.5 bewertet es das THREAD-AGGREGAT je Fenster statt der
- * Fenster eines einzelnen Threads - derselbe Denkfehler wie 0.7.3, eine
- * Ebene hoeher: ausgegeben wird die SUMME ueber alle Threads, bewertet
- * wurde ein einzelner Summand. An Messpunkten nahe der Cache-Kapazitaet
- * konkurrieren die Threads um Cache-Plaetze und tauschen die Rollen
- * mehrfach waehrend der Messung: ein Thread laeuft ein Fenster lang
- * cache-resident, das naechste aus dem DRAM. Die Summe bleibt dabei
- * konstant, weil der Engpass geteilt ist - der einzelne Thread schwankt
- * um Faktor 5 (gemessen bei Sequential Copy @ 64 MiB, 9800X3D: einzelne
- * Threads 9 bis 53 GB/s, Aggregat ueber die gesamte Messung 480 bis
- * 550 GB/s). Das alte Mass meldete dafuer 382 %, das neue 7 %; ueber
- * alle 74 Messpunkte eines Laufs sank der Hoechstwert von 382 auf 31 %,
- * der Median von 18 auf 1 %.
+ * Since 0.7.5 it evaluates the THREAD AGGREGATE per window instead of
+ * the windows of a single thread - the same mistake as in 0.7.3, one
+ * level up: the SUM across all threads is what's reported, but a
+ * single summand is what was being evaluated. At measurement points
+ * near cache capacity, threads compete for cache space and swap roles
+ * repeatedly during the measurement: one thread runs cache-resident
+ * for one window, out of DRAM the next. The sum stays constant because
+ * the bottleneck is shared - the individual thread varies by a factor
+ * of 5 (measured for Sequential Copy @ 64 MiB, 9800X3D: individual
+ * threads 9 to 53 GB/s, aggregate over the whole measurement 480 to
+ * 550 GB/s). The old metric reported 382% for that, the new one 7%;
+ * across all 74 measurement points of a run, the maximum dropped from
+ * 382 to 31%, the median from 18 to 1%.
  *
- * Ausgewiesen wird seit 0.7.5 der TYPISCHE Punkt (Median ueber alle
- * Messpunkte des Laufs), nicht mehr der schlechteste. Der Hoechstwert
- * ist eine Extremwertstatistik ueber rund 75 Messpunkte und wird von den
- * ein bis zwei Punkten knapp oberhalb der L3-Kapazitaet bestimmt, die
- * physikalisch bistabil sind - er schwankte auf einer leerlaufenden
- * Maschine ueber zehn Laeufe zwischen 16 und 60 % und unterschied sich
- * damit nicht von Laeufen UNTER Fremdlast (23 bis 29 %). Der Median
- * trennt beides sauber: 1 % im Leerlauf gegen 3 % (stress-ng, 4 CPU +
- * 4 VM) und 4 % (16 CPU + 8 VM). Der Hoechstwert bleibt samt Fundstelle
- * erhalten, aber als Hinweis auf den betroffenen Punkt, nicht als
- * Guetemass des Laufs.
+ * Since 0.7.5 the TYPICAL point (median over all measurement points of
+ * the run) is reported, no longer the worst. The maximum is an extreme
+ * value statistic over roughly 75 measurement points and is dominated
+ * by the one or two points just above L3 capacity, which are
+ * physically bistable - on an idle machine it varied between 16 and
+ * 60% over ten runs, no different from runs UNDER external load
+ * (23 to 29%). The median separates the two cleanly: 1% idle versus
+ * 3% (stress-ng, 4 CPU + 4 VM workers) and 4% (16 CPU + 8 VM). The
+ * maximum is still kept, along with its location, but as a pointer to
+ * the affected point, not as the run's quality metric.
  *
- * Was dieses Mass NICHT sieht: gleichmaessige Fremdlast. Sie senkt das
- * Niveau, ohne die Fenster untereinander ungleicher zu machen - kein
- * Streuungsmass kann sie erkennen. Dafuer sind der Governor-Hinweis und
- * der Vergleich der Werte selbst zustaendig.
+ * What this metric does NOT see: uniform external load. It lowers the
+ * level without making the windows more unequal among themselves - no
+ * spread metric can detect that. The governor note and comparing the
+ * values themselves are responsible for that instead.
  *
- * Die Fundstelle stammt aus g_cur_label, das progress() vor jedem
- * Messpunkt fuellt. Seit 0.7.5 laeuft die gesamte Buchfuehrung im
- * Hauptthread nach dem Join (bench_rate_spread() wird nur aus
- * run_plan() gerufen), deshalb ohne Atomics und ohne den frueheren
- * Umweg ueber spread_snapshot()/spread_label_if_new(). */
+ * The location comes from g_cur_label, which progress() fills before
+ * every measurement point. Since 0.7.5 all bookkeeping runs in the
+ * main thread after the join (bench_rate_spread() is only called from
+ * run_plan()), so it's done without atomics and without the earlier
+ * detour through spread_snapshot()/spread_label_if_new(). */
 #define SPREAD_MAX_POINTS 512
-/* Schwelle der Stabilitaetsmeldung. Gemessen auf einem leerlaufenden
- * 9800X3D: Median 1 % ueber vier Laeufe, 3 % unter stress-ng mit 4 CPU-
- * und 4 VM-Workern, 4 % mit 16+8. 5 % laesst dem Leerlauf bewusst reichlich
- * Abstand - eine Warnung, die auf ruhigen Maschinen regelmaessig
- * erscheint, wird ignoriert und ist damit wertlos. */
+/* Threshold for the stability warning. Measured on an idle 9800X3D:
+ * median 1% across four runs, 3% under stress-ng with 4 CPU and 4 VM
+ * workers, 4% with 16+8. 5% deliberately leaves the idle case plenty
+ * of margin - a warning that shows up regularly on quiet machines gets
+ * ignored and is therefore worthless. */
 #define SPREAD_WARN_PCT 5
 static int  g_spread_pct[SPREAD_MAX_POINTS];
 static int  g_spread_n       = 0;
@@ -1469,7 +1467,7 @@ static void bench_note_spread(const double *sorted, int n) {
     if (n < 5) return;
     double med = sorted[n/2];
     if (med <= 0) return;
-    /* k = n/4 trifft bei allen vorkommenden Fensterzahlen die Quartile:
+    /* k = n/4 hits the quartiles for every window count that occurs:
      * n=11 -> [2],[8]   n=9 -> [2],[6]   n=7 -> [1],[5]. */
     int k = n / 4;
     int pct = (int)((sorted[n-1-k] - sorted[k]) / med * 100.0 + 0.5);
@@ -1480,23 +1478,24 @@ static void bench_note_spread(const double *sorted, int n) {
     }
 }
 
-/* Setzt die Streuungsbuchfuehrung fuer einen neuen Lauf zurueck - noetig
- * bei mehreren Laeufen im selben Prozess (Option [7] Summary x5), sonst
- * waeren "typical"/"worst spread" ab dem zweiten Lauf kumulativ ueber
- * ALLE bisherigen Laeufe statt nur ueber den aktuellen. */
+/* Resets the spread bookkeeping for a new run - needed for multiple
+ * runs in the same process (option [7] Summary x5), otherwise
+ * "typical"/"worst spread" would, from the second run on, accumulate
+ * over ALL runs so far instead of just the current one. */
 static void spread_reset(void) {
     g_spread_n = 0;
     g_spread_max_pct = 0;
     g_spread_where[0] = '\0';
 }
 
-/* Median ueber alle bewerteten Messpunkte - die Kennzahl des Laufs.
- * -1, solange kein Punkt bewertet wurde (Latency Only, Random Only). */
+/* Median over all evaluated measurement points - the run's headline
+ * figure. -1 as long as no point has been evaluated (Latency Only,
+ * Random Only). */
 static int spread_typical(void) {
     if (g_spread_n <= 0) return -1;
     int tmp[SPREAD_MAX_POINTS];
     memcpy(tmp, g_spread_pct, (size_t)g_spread_n * sizeof(int));
-    for (int i = 1; i < g_spread_n; i++) {      /* Insertion Sort: n <= 512 */
+    for (int i = 1; i < g_spread_n; i++) {      /* insertion sort: n <= 512 */
         int v = tmp[i], j = i - 1;
         while (j >= 0 && tmp[j] > v) { tmp[j+1] = tmp[j]; j--; }
         tmp[j+1] = v;
@@ -1504,13 +1503,13 @@ static int spread_typical(void) {
     return tmp[g_spread_n / 2];
 }
 
-/* Bewertet einen abgeschlossenen Messpunkt: Summe der Threadwerte je
- * Fensterindex, davon der Quartilsabstand. Wird nur vom Hauptthread nach
- * dem Join aufgerufen.
+/* Evaluates a completed measurement point: sum of the thread values
+ * per window index, then the interquartile range of that. Only called
+ * by the main thread after the join.
  *
- * Haben nicht alle Threads Fenster abgelegt, gehoerte der Punkt keinem
- * Sequential-Kernel (die Random-Kernel messen in EINEM langen Fenster
- * ohne Zwischenwerte) - dann gibt es nichts zu bewerten. */
+ * If not all threads have stored windows, the point didn't belong to a
+ * sequential kernel (the random kernels measure in ONE long window
+ * with no intermediate values) - then there's nothing to evaluate. */
 static void bench_rate_spread(int nthreads) {
     int runs = g_bench_runs;
     if (nthreads <= 0 || runs < 5 || runs > SEQ_MAX_RUNS) return;
@@ -1526,67 +1525,67 @@ static void bench_rate_spread(int nthreads) {
     bench_note_spread(agg, runs);
 }
 
-/* ─── Eigene Kernel statt memset()/memcpy() ──────────────────────────
+/* ─── Custom kernels instead of memset()/memcpy() ────────────────────
  *
- * Bis v5.3 war seq_write_bench() ein memset() und seq_copy_bench() ein
- * memcpy(); nur Read hatte eine eigene Schleife. Gemessen wurde damit
- * die libc-Implementierung, nicht der Speicher - mit drei Folgen:
+ * Up to v5.3, seq_write_bench() was a memset() and seq_copy_bench() a
+ * memcpy(); only Read had its own loop. That meant the libc
+ * implementation was being measured, not memory - with three
+ * consequences:
  *
- * 1. Plattform-Vergleich unmoeglich. Auf identischer Hardware (9950X3D)
- *    lieferte die 48-KiB-Zeile unter Linux 458 GB/s Write, unter Windows
- *    3956 - Faktor 8,6, allein durch glibc gegen mingw. Bei 32-KiB-Chunks
- *    herrschte dagegen Parität. Ursache sind die Dispatch- und
- *    ERMS-Startkosten von glibc-memset, die bei kleinen Puffern
- *    dominieren (gemessen bei 512 B: memset 35 GB/s, einfache
- *    Store-Schleife 167 GB/s).
- * 2. Write lag durchgaengig ueber Read, was physikalisch unmoeglich ist -
- *    memset schreibt eine Konstante mit Fast-String-Stores ohne
- *    Read-for-Ownership, waehrend die Read-Schleife skalar blieb.
- * 3. memset/memcpy schalten oberhalb einer Groessenschwelle auf
- *    Non-Temporal Stores um. Die Kurve wechselte damit mitten in der
- *    Tabelle die Semantik: unterhalb durch den Cache, oberhalb daran
- *    vorbei.
+ * 1. Platform comparison impossible. On identical hardware (9950X3D),
+ *    the 48-KiB row delivered 458 GB/s Write under Linux, 3956 under
+ *    Windows - a factor of 8.6, purely from glibc versus mingw. At
+ *    32-KiB chunks, on the other hand, they were on par. The cause is
+ *    the dispatch and ERMS start-up cost of glibc's memset, which
+ *    dominates at small buffers (measured at 512 B: memset 35 GB/s, a
+ *    plain store loop 167 GB/s).
+ * 2. Write consistently came in above Read, which is physically
+ *    impossible - memset writes a constant using fast-string stores
+ *    without read-for-ownership, while the read loop stayed scalar.
+ * 3. memset/memcpy switch to non-temporal stores above a size
+ *    threshold. The curve thus changed semantics mid-table: below the
+ *    threshold it went through the cache, above it bypassed it.
  *
- * Alle drei Kernel arbeiten jetzt einheitlich mit temporalen Stores auf
- * 64-Bit-Elementen und werden unter -march=x86-64-v3 zu 256-Bit-
- * ymm-Zugriffen vektorisiert (verifiziert am erzeugten Code). Temporal
- * statt non-temporal ist bewusst gewaehlt: NT-Stores umgehen den Cache,
- * was bei cache-residenten Groessen genau das Gegenteil dessen misst,
- * was die Zeile behauptet. Der Preis ist, dass DRAM-Write wegen
- * Read-for-Ownership nun unter DRAM-Read liegt - das ist die korrekte
- * Physik und behebt Punkt 2. */
+ * All three kernels now work uniformly with temporal stores on 64-bit
+ * elements and get vectorized to 256-bit ymm accesses under
+ * -march=x86-64-v3 (verified against the generated code). Temporal
+ * instead of non-temporal is a deliberate choice: NT stores bypass the
+ * cache, which for cache-resident sizes measures exactly the opposite
+ * of what the row claims. The price is that DRAM Write now comes in
+ * below DRAM Read because of read-for-ownership - that's the correct
+ * physics and fixes point 2. */
 
-/* -ftree-loop-distribute-patterns (aktiv ab -O3) darf Store- und
- * Kopierschleifen in memset()/memcpy() zurueckverwandeln - genau das,
- * was hier vermieden werden soll. Das Attribut schaltet die
- * Transformation gezielt fuer diese Funktionen ab, damit der Kernel
- * unabhaengig von den Aufrufflags erhalten bleibt. */
-/* Bis v6.1 stand hier ein __attribute__((optimize(...))) an
- * seq_write_pass() und seq_copy_pass(). Das hat zwar die Rueckfaltung
- * verhindert, aber einen Nebeneffekt mitgebracht: GCC inlinet Funktionen
- * mit abweichenden Optimierungsoptionen grundsaetzlich NICHT. Beide
- * Kernel kosteten dadurch einen echten Call pro Pass, waehrend
- * seq_read_pass() (ohne Attribut) inline gezogen wurde - bei kleinen
- * Chunks ein Faktor 2 (gemessen bei 512 B: 83 gegen 167 GB/s), und das
- * je nach GCC-Version unterschiedlich stark. Genau das Muster, das die
- * Linux-Write-Werte der kleinsten Testgroessen nach unten zog.
+/* -ftree-loop-distribute-patterns (active from -O3 on) is allowed to
+ * turn store and copy loops back into memset()/memcpy() - exactly what
+ * this is meant to avoid. The attribute used to disable the
+ * transformation specifically for these functions, so the kernel stays
+ * intact regardless of the invocation flags. */
+/* Up to v6.1 there was a __attribute__((optimize(...))) on
+ * seq_write_pass() and seq_copy_pass() here. That did prevent the
+ * fold-back, but brought a side effect: GCC fundamentally does NOT
+ * inline functions with differing optimization options. Both kernels
+ * therefore cost a real call per pass, while seq_read_pass() (without
+ * the attribute) got inlined - a factor of 2 at small chunks (measured
+ * at 512 B: 83 vs. 167 GB/s), and to a degree that varied by GCC
+ * version. Exactly the pattern that was dragging down the Linux Write
+ * values at the smallest test sizes.
  *
- * Seit 0.7.0 steht -fno-tree-loop-distribute-patterns stattdessen im
- * Makefile. Es gilt damit einheitlich fuer die gesamte
- * Uebersetzungseinheit, beide Kernel bleiben inline-faehig, und das
- * Verhalten haengt nicht mehr von Compilerversion oder Attribut-Marotten
- * ab. "make verify" prueft per objdump, dass keine Rueckfaltung zu
- * memset/memcpy stattgefunden hat. */
+ * Since 0.7.0, -fno-tree-loop-distribute-patterns is set in the
+ * Makefile instead. It then applies uniformly across the whole
+ * translation unit, both kernels remain inlinable, and the behavior no
+ * longer depends on compiler version or attribute quirks. "make
+ * verify" checks via objdump that no fold-back to memset/memcpy has
+ * happened. */
 
 #define SEQ_PATTERN 0xA5A5A5A5A5A5A5A5ULL
 
-/* Vier Akkumulatoren ueber je ein Viertel des Puffers statt acht
- * interleaved ueber denselben Bereich: die interleavte Variante zwang
- * den Vektorisierer zu vpunpck-Shuffles und fiel auf 128 Bit zurueck,
- * die Viertel-Variante erzeugt vier unabhaengige 256-Bit-Reduktionen
- * ohne Shuffle. Gemessen im L1: 218 gegen 130 GB/s. Die vier
- * Akkumulatoren halten weiterhin mehrere Loads gleichzeitig in Flight,
- * sodass die Schleife nicht ILP-limitiert misst. */
+/* Four accumulators, each over one quarter of the buffer, instead of
+ * eight interleaved over the same range: the interleaved variant
+ * forced the vectorizer into vpunpck shuffles and fell back to 128
+ * bits, while the quarter variant produces four independent 256-bit
+ * reductions with no shuffle. Measured in L1: 218 vs. 130 GB/s. The
+ * four accumulators still keep several loads in flight at once, so the
+ * loop doesn't end up ILP-limited. */
 static uint64_t seq_read_pass(const uint64_t *p, size_t n) {
     size_t q = n / 4;
     uint64_t a0 = 0, a1 = 0, a2 = 0, a3 = 0;
@@ -1610,34 +1609,34 @@ static inline void seq_copy_pass(uint64_t *__restrict d,
     for (size_t i = 0; i < n; i++) d[i] = s[i];
 }
 
-/* ─── Non-Temporal-Varianten (nur DRAM-Zeile der Zusammenfassung) ─────
+/* ─── Non-temporal variants (summary's DRAM row only) ─────────────────
  *
- * Die gesamte Tabelle misst bewusst mit TEMPORALEN Stores: NT-Stores
- * umgehen den Cache, eine mit "L1" oder "L2" beschriftete Zeile wuerde
- * damit DRAM messen. Der Preis ist, dass ein temporaler Store im DRAM
- * pro geschriebenem Byte zwei Byte Bustraffic erzeugt (Read-for-
- * Ownership plus spaeteres Zurueckschreiben) - DRAM-Write liegt deshalb
- * korrekterweise bei etwa der Haelfte von DRAM-Read, und Copy bei etwa
- * zwei Dritteln (drei Byte Traffic je kopiertem Byte).
+ * The whole table deliberately measures with TEMPORAL stores: NT
+ * stores bypass the cache, so a row labeled "L1" or "L2" would end up
+ * measuring DRAM. The price is that a temporal store in DRAM generates
+ * two bytes of bus traffic per byte written (read-for-ownership plus
+ * the later writeback) - DRAM Write therefore correctly comes in at
+ * roughly half of DRAM Read, and Copy at roughly two-thirds (three
+ * bytes of traffic per byte copied).
  *
- * AIDA64 misst den DRAM-Punkt dagegen mit NT-Stores und beantwortet
- * damit eine andere Frage: welchen Schreibdurchsatz der Speicher
- * maximal liefert, wenn man den bestmoeglichen Befehlssatz einsetzt.
- * Dort steht Write ~ Read und Copy ~ Read. Beide Zahlen sind richtig,
- * sie messen nur Verschiedenes - deshalb seit 0.7.0 eine eigene
- * DRAM-NT-Zeile statt einer Umstellung der ganzen Tabelle. Ohne sie
- * stuende RAMmler bei DRAM-Write strukturell halb so hoch wie AIDA64,
- * was regelmaessig fuer einen Fehler gehalten wuerde.
+ * AIDA64, by contrast, measures the DRAM point with NT stores and thus
+ * answers a different question: what write throughput memory can
+ * deliver at most when using the best possible instruction set. There,
+ * Write ~ Read and Copy ~ Read. Both numbers are correct, they just
+ * measure different things - hence a dedicated DRAM-NT row since 0.7.0
+ * instead of switching the whole table over. Without it, RAMmler would
+ * structurally sit at half of AIDA64's DRAM Write, which would
+ * regularly be mistaken for a bug.
  *
- * sfence am Ende ist Pflicht: NT-Stores sind schwach geordnet und
- * koennten sonst noch in den Write-Combining-Buffern haengen, wenn der
- * Timer bereits gestoppt hat. */
+ * The sfence at the end is mandatory: NT stores are weakly ordered and
+ * could otherwise still be sitting in the write-combining buffers once
+ * the timer has already stopped. */
 static inline void seq_write_nt_pass(uint64_t *p, size_t n) {
     const __m256i v = _mm256_set1_epi64x((long long)SEQ_PATTERN);
     size_t i = 0;
-    /* _mm256_stream_si256 verlangt 32-Byte-Ausrichtung; der Vorlauf
-     * bringt den Zeiger dorthin. Chunk-Offsets sind 64-Byte-ausgerichtet,
-     * der Vorlauf greift also hoechstens am Pufferanfang. */
+    /* _mm256_stream_si256 requires 32-byte alignment; the lead-in
+     * brings the pointer there. Chunk offsets are 64-byte aligned, so
+     * the lead-in only ever kicks in at the start of the buffer. */
     while (i < n && (((uintptr_t)(p + i)) & 31u)) { p[i] = SEQ_PATTERN; i++; }
     for (; i + 4 <= n; i += 4)
         _mm256_stream_si256((__m256i *)(p + i), v);
@@ -1657,28 +1656,28 @@ static inline void seq_copy_nt_pass(uint64_t *__restrict d,
     _mm_sfence();
 }
 
-/* Kalibrierung und Median-Messung sind fuer alle Sequential-Kernel
- * identisch, nur der Pass selbst und die je Pass gezaehlten Bytes
- * unterscheiden sich. Bewusst als Makro und nicht per Callback: ein
- * Funktionszeiger im Messpfad wuerde genau die Inlining-Barriere wieder
- * einfuehren, die mit dem Wegfall von NO_LOOP_PATTERNS beseitigt wurde.
+/* Calibration and median measurement are identical for all sequential
+ * kernels, only the pass itself and the bytes counted per pass differ.
+ * Deliberately a macro and not a callback: a function pointer in the
+ * measurement path would reintroduce exactly the inlining barrier that
+ * was removed along with NO_LOOP_PATTERNS.
  *
- * Die Compiler-Barriere nach jedem Pass verhindert, dass der Optimierer
- * die Wiederholungen zusammenlegt (bei Read per Redundant-Load-
- * Elimination, bei Write per Dead-Store-Elimination); die
- * Vektorisierung INNERHALB eines Passes bleibt davon unberuehrt. */
+ * The compiler barrier after each pass prevents the optimizer from
+ * merging the repetitions (via redundant-load elimination for Read,
+ * dead-store elimination for Write); vectorization WITHIN a single
+ * pass is unaffected by this. */
 #define SEQ_BENCH_CORE(PASS, BYTES_PER_PASS)                                \
     int runs = (g_bench_runs > 0) ? g_bench_runs : seq_runs_for(size);      \
     double *samples = (double *)alloca(runs * sizeof(double));              \
     uint64_t batch = 1;                                                     \
-    /* Vorlauf: bringt die Kerne auf stabilen Takt, waermt den Cache und    \
-     * bestimmt nebenbei die Batchgroesse, ab der die Uhrzeitabfrage        \
-     * gegenueber der Nutzarbeit nicht mehr ins Gewicht faellt. Bewusst     \
-     * ungemessen - sein einziger Zweck ist der eingeschwungene Zustand.    \
-     * Abbruch, sobald SEQ_WARMUP_STABLE Bloecke in Folge nicht mehr        \
-     * schneller wurden als der bisher beste; die Bestzeit ist das          \
-     * Kriterium und nicht der Mittelwert, weil ein einzelner gestoerter    \
-     * Block den Vorlauf sonst unnoetig verlaengern wuerde. */              \
+    /* Warmup: brings the cores to stable clock speed, warms the cache,    \
+     * and along the way determines the batch size beyond which the       \
+     * clock read no longer weighs against the actual work. Deliberately  \
+     * unmeasured - its sole purpose is reaching the steady state.        \
+     * Stops once SEQ_WARMUP_STABLE blocks in a row are no longer faster  \
+     * than the best so far; the best time is the criterion, not the      \
+     * mean, because a single disturbed block would otherwise needlessly  \
+     * prolong the warmup. */                                              \
     {                                                                       \
         uint64_t w0 = ns_now(), best = ~0ULL;                               \
         int stable = 0;                                                     \
@@ -1689,8 +1688,8 @@ static inline void seq_copy_nt_pass(uint64_t *__restrict d,
             }                                                               \
             uint64_t b1 = ns_now(), dur = b1 - b0;                          \
             if (b1 - w0 >= SEQ_WARMUP_MAX_NS) break;                        \
-            /* Solange die Batchgroesse noch waechst, sind die Zeiten       \
-             * untereinander nicht vergleichbar - Bestwert verwerfen. */    \
+            /* As long as the batch size is still growing, the times are   \
+             * not comparable to each other - discard the best value. */   \
             if (dur < SEQ_BATCH_NS && batch < SEQ_MAX_BATCH) {              \
                 batch *= 2; best = ~0ULL; stable = 0; continue;             \
             }                                                               \
@@ -1701,21 +1700,21 @@ static inline void seq_copy_nt_pass(uint64_t *__restrict d,
                 break;                                                      \
         }                                                                   \
     }                                                                       \
-    /* Genau EIN Barrieredurchlauf je Thread und Messpunkt - die Zahl der   \
-     * Durchlaeufe muss ueber alle Threads identisch sein, sonst haengt der \
-     * Lauf. Deshalb keine Barriere zwischen den Fenstern. */               \
+    /* Exactly ONE barrier pass per thread and measurement point - the    \
+     * number of passes must be identical across all threads, otherwise   \
+     * the run hangs. Hence no barrier between windows. */                 \
     bench_sync();                                                           \
-    /* Fenstergrenzen als ABSOLUTER Fahrplan ab der Barriere, nicht als    \
-     * "10 ms ab jetzt" je Fenster (seit 0.7.5). Ein Fenster endet erst    \
-     * nach dem naechsten VOLLSTAENDIGEN Batch, laeuft also regelmaessig   \
-     * ueber die Sollzeit hinaus; mit relativer Rechnung addierte sich     \
-     * dieser Ueberhang ueber die Fenster auf, und da batch je Thread      \
-     * getrennt kalibriert wird, drifteten die Threads gegeneinander (bis  \
-     * zu 60 ms ueber neun Fenster gemessen). Das Aggregat je Fensterindex \
-     * verglich dann Zeitraeume, die sich kaum noch ueberlappen. Der       \
-     * Fahrplan holt den Ueberhang im naechsten Fenster wieder ein; ist    \
-     * ein einzelner Batch laenger als die Fensterlaenge (groesste         \
-     * Testgroessen), bleibt es wie bisher bei einem Batch je Fenster. */  \
+    /* Window boundaries as an ABSOLUTE schedule from the barrier on,      \
+     * not as "10 ms from now" per window (since 0.7.5). A window only    \
+     * ends after the next COMPLETE batch, so it regularly runs past its  \
+     * target time; with relative timing this overrun accumulated across  \
+     * windows, and since batch is calibrated separately per thread, the  \
+     * threads drifted apart (up to 60 ms measured over nine windows).    \
+     * The per-window-index aggregate then compared time spans that       \
+     * barely overlapped anymore. The schedule catches the overrun back   \
+     * up in the next window; if a single batch is longer than the window \
+     * length (largest test sizes), it stays at one batch per window as   \
+     * before. */                                                          \
     uint64_t win_base = ns_now(), t0 = win_base;                            \
     for (int r = 0; r < runs; r++) {                                        \
         uint64_t passes = 0, t1;                                            \
@@ -1731,34 +1730,35 @@ static inline void seq_copy_nt_pass(uint64_t *__restrict d,
                      / ((double)(t1 - t0) / 1e9) / 1e9;                     \
         t0 = t1;                                                            \
     }                                                                       \
-    /* Rohwerte in Fensterreihenfolge ablegen, bevor sortiert wird -        \
-     * run_plan() bildet daraus nach dem Join das Aggregat je Fenster. */   \
+    /* Store the raw values in window order before sorting - run_plan()   \
+     * builds the per-window aggregate from this after the join. */        \
     bench_win_publish(samples, runs);                                       \
-    /* Nachlauf: weiterarbeiten, bis der letzte Thread durch ist - sonst  \
-     * misst genau dieser seine letzten Fenster bei fallender Konkurrenz. \
-     * Ungemessen, nur als Last (siehe bench_done_mark). */               \
+    /* Trailing run: keep working until the last thread is done -         \
+     * otherwise that very thread measures its final windows under       \
+     * diminishing contention. Unmeasured, just for load (see            \
+     * bench_done_mark). */                                                \
     bench_done_mark();                                                      \
     while (!bench_done_all()) {                                             \
         PASS; __asm__ __volatile__("" ::: "memory");                        \
     }                                                                       \
     qsort(samples, runs, sizeof(double), cmp_double)
 
-/* SEQ_BENCH_CORE ohne das abschliessende return: seq_read_bench() haengt
- * dazwischen (void)sink; ein, um den volatile-Akkumulator als "gelesen"
- * auszuweisen - sonst warnt ein neuerer GCC mit
- * -Wunused-but-set-variable, obwohl der volatile-Store an sich schon
- * nicht wegoptimiert werden darf (das ist der eigentliche Zweck von
- * sink: seq_read_pass() hat sonst keinen beobachtbaren Effekt und
- * koennte sonst insgesamt entfallen). Alle anderen Kernel schreiben
- * direkt in den Puffer und brauchen diesen Umweg nicht. */
+/* SEQ_BENCH_CORE without the trailing return: seq_read_bench() inserts
+ * a (void)sink; in between to mark the volatile accumulator as "read" -
+ * otherwise a newer GCC warns with -Wunused-but-set-variable, even
+ * though the volatile store itself already can't be optimized away
+ * (that's the actual purpose of sink: seq_read_pass() would otherwise
+ * have no observable effect and could be eliminated entirely). All
+ * other kernels write directly into the buffer and don't need this
+ * detour. */
 #define SEQ_BENCH(PASS, BYTES_PER_PASS)                                     \
     SEQ_BENCH_CORE(PASS, BYTES_PER_PASS);                                   \
     return samples[runs/2];
 
-/* buf ist bewusst nicht const: alle Puffer sind schreibbar, und die
- * Random-Kernel brauchen Schreibzugriff fuer den Kettenaufbau. Ein
- * gemeinsamer Funktionszeigertyp fuer beide erspart const-Casts im
- * Messpfad. */
+/* buf is deliberately not const: all buffers are writable, and the
+ * random kernels need write access for chain construction. A shared
+ * function-pointer type for both avoids const casts in the measurement
+ * path. */
 static double seq_read_bench(char *buf, size_t size) {
     volatile uint64_t sink = 0;
     const uint64_t *p = (const uint64_t *)buf;
@@ -1774,11 +1774,11 @@ static double seq_write_bench(char *buf, size_t size) {
     SEQ_BENCH(seq_write_pass(p, n), size)
 }
 
-/* Gezaehlt werden seit 0.7.0 2 x size - einmal gelesen, einmal
- * geschrieben, wie bei STREAM und AIDA64. Bis v6.1 zaehlte nur size,
- * womit Copy nicht bei (Read+Write)/2 landete, sondern beim harmonischen
- * Mittel R*W/(R+W) - rechnerisch korrekt, aber gegenueber jedem
- * Vergleichswerkzeug um Faktor 2 zu niedrig. */
+/* Since 0.7.0, 2 x size is counted - once read, once written, as with
+ * STREAM and AIDA64. Up to v6.1 only size was counted, which meant
+ * Copy didn't land at (Read+Write)/2 but at the harmonic mean
+ * R*W/(R+W) - arithmetically correct, but too low by a factor of 2
+ * compared to every comparison tool. */
 static double seq_copy_bench(char *dst, char *src, size_t size) {
     uint64_t *d = (uint64_t *)dst;
     const uint64_t *s = (const uint64_t *)src;
@@ -1799,63 +1799,65 @@ static double seq_copy_nt_bench(char *dst, char *src, size_t size) {
     SEQ_BENCH(seq_copy_nt_pass(d, s, n), 2 * size)
 }
 
-/* ─── Random Benchmarks: mehrkettige Zeigerjagd (seit 0.7.0) ─────────
+/* ─── Random benchmarks: multi-chain pointer chasing (since 0.7.0) ────
  *
- * Bis v6.1 erzeugten die Random-Kernel ihre Adressen per xorshift64 plus
- * Fastrange. Das misst bei cache-residenten Groessen den Adressgenerator
- * und nicht den Cache: 143 GB/s bei 8 gezaehlten Byte je Zugriff sind
- * 18 Mrd. Zugriffe/s, auf 16 Kernen bei ~5,2 GHz also 4,6 Zyklen pro
- * Zugriff - waehrend der Kernel rund 11-12 uops braucht (6 fuer
- * xorshift, dazu Multiplikation, Shift, Adressrechnung, Prefetch, Load).
- * Der tatsaechliche Line-Traffic laege bei 1149 GB/s, der L1 schafft
- * sequenziell 4077. Sichtbare Folge: L1, L2 und L3 lieferten praktisch
- * denselben Wert, die Ebenen waren nicht unterscheidbar.
+ * Up to v6.1 the random kernels generated their addresses via
+ * xorshift64 plus fastrange. For cache-resident sizes that measures
+ * the address generator, not the cache: 143 GB/s at 8 counted bytes
+ * per access is 18 billion accesses/s, which on 16 cores at ~5.2 GHz
+ * is 4.6 cycles per access - while the kernel needs about 11-12 uops
+ * (6 for xorshift, plus multiplication, shift, address calculation,
+ * prefetch, load). The actual line traffic would be 1149 GB/s, and L1
+ * delivers 4077 sequentially. Visible consequence: L1, L2, and L3
+ * delivered practically the same value, the levels weren't
+ * distinguishable.
  *
- * Ersetzt durch das Verfahren von Intel MLC: RND_CHAINS unabhaengige
- * Zeigerketten je Thread. Pro Zugriff bleibt genau ein Load uebrig - die
- * Adresse der naechsten Runde IST der geladene Wert. Kein PRNG, keine
- * Multiplikation, keine Adressarithmetik. Damit ist der Kernel im L1
- * load-port-limitiert, in L2/L3 fill-limitiert und im DRAM durch die
- * Memory-Level-Parallelitaet begrenzt - die Ebenen trennen sich.
+ * Replaced by Intel MLC's method: RND_CHAINS independent pointer
+ * chains per thread. Exactly one load remains per access - the address
+ * for the next round IS the loaded value. No PRNG, no multiplication,
+ * no address arithmetic. This makes the kernel load-port-limited in
+ * L1, fill-limited in L2/L3, and bounded by memory-level parallelism
+ * in DRAM - the levels separate from each other.
  *
- * Preis: Prefetching ist per Konstruktion unmoeglich (die Adresse ist
- * erst nach dem Load bekannt), und die Werte sind mit denen bis v6.1
- * nicht vergleichbar.
+ * Price: prefetching is impossible by construction (the address is
+ * only known after the load), and the values aren't comparable to
+ * those from up to v6.1.
  *
- * RND_CHAINS = 16 unabhaengige Ketten je Thread. Der Wert bestimmt die
- * erreichbare Parallelitaet: zu wenige Ketten messen Latenz statt
- * Bandbreite, zu viele sprengen die Zahl der Miss-Buffer je Kern (auf
- * aktuellen Zen- und Core-Designs rund 24). 16 haelt Abstand nach oben
- * und deckt sich mit der Groessenordnung, die MLC verwendet. Dass die
- * 16 Offsets nicht komplett in Register passen und teilweise auf den
- * Stack spillen, ist hingenommen: die Spill-Slots liegen dauerhaft im
- * L1, kosten also Store-to-Load-Forwarding statt eines Cache-Zugriffs,
- * und ab L2 spielt es ohnehin keine Rolle mehr. */
+ * RND_CHAINS = 16 independent chains per thread. The value determines
+ * the achievable parallelism: too few chains measure latency instead
+ * of bandwidth, too many exceed the number of miss buffers per core
+ * (around 24 on current Zen and Core designs). 16 keeps margin toward
+ * the upper end and matches the order of magnitude MLC uses. That the
+ * 16 offsets don't fully fit in registers and partly spill to the
+ * stack is accepted: the spill slots stay in L1 permanently, so they
+ * cost store-to-load forwarding rather than a cache access, and from
+ * L2 on it makes no difference anyway. */
 
 #define RND_CHAINS  16
-#define RND_INNER   32      /* Runden zwischen zwei Deadline-Pruefungen */
+#define RND_INNER   32      /* rounds between two deadline checks */
 
-/* Baut in [base, base+len) bis zu RND_CHAINS disjunkte Zeigerketten und
- * legt deren Startoffsets in starts[] ab. Rueckgabe: Anzahl tatsaechlich
- * gebauter Ketten (0 = Bereich zu klein).
+/* Builds up to RND_CHAINS disjoint pointer chains in [base, base+len)
+ * and stores their start offsets in starts[]. Returns the number of
+ * chains actually built (0 = region too small).
  *
- * Der Nachfolger-Offset steht in den ersten 8 Byte jedes 64-B-Blocks,
- * die Kette braucht also KEINEN zusaetzlichen Speicher - anders als ein
- * separates Indexarray, das bei L1-Messungen einen erheblichen Teil des
- * Caches belegen und das Ergebnis verfaelschen wuerde.
+ * The successor offset lives in the first 8 bytes of each 64-B block,
+ * so the chain needs NO extra memory - unlike a separate index array,
+ * which for L1 measurements would occupy a significant part of the
+ * cache and skew the result.
  *
- * Konstruktion per Sattolo (j strikt kleiner i): das Ergebnis ist
- * garantiert EIN Zyklus ueber alle Bloecke des Abschnitts, die Jagd
- * besucht also jeden Block genau einmal pro Umlauf. Fisher-Yates wuerde
- * dagegen in mehrere kurze Zyklen zerfallen und einen Teil des
- * Arbeitssets nie beruehren.
+ * Constructed via Sattolo (j strictly less than i): the result is
+ * guaranteed to be ONE cycle over all blocks of the segment, so the
+ * chase visits every block exactly once per lap. Fisher-Yates, by
+ * contrast, would decompose into several short cycles and never touch
+ * part of the working set.
  *
- * Der Aufbau laeuft je Thread auf dessen eigenem Abschnitt und damit
- * parallel; bei 2 GiB auf 32 Threads sind das rund 1 Mio. Bloecke je
- * Thread. Er gehoert VOR die Start-Barriere, nicht in den Messpfad. */
-/* Aufteilung des Abschnitts in Ketten - reine Rechnung, ohne
- * Speicherzugriff. Aufbau und Messpfad muessen exakt dieselbe Aufteilung
- * verwenden, deshalb steht sie an genau einer Stelle. */
+ * The build runs per thread on its own segment and thus in parallel;
+ * at 2 GiB across 32 threads that's around 1 million blocks per
+ * thread. It belongs BEFORE the start barrier, not in the measurement
+ * path. */
+/* Splitting the segment into chains - pure computation, no memory
+ * access. The build and the measurement path must use exactly the
+ * same split, so it lives in exactly one place. */
 static int rnd_chain_starts(size_t len, size_t *starts) {
     size_t nb_total = len / 64;
     if (nb_total == 0) return 0;
@@ -1877,8 +1879,8 @@ static int rnd_chains_build(char *base, size_t len, uint64_t seed,
     uint64_t st = seed ? seed : 0x243F6A8885A308D3ULL;
     for (int c = 0; c < chains; c++) {
         size_t first = (size_t)c * per;
-        /* Der letzten Kette faellt der Rest zu, damit kein Block des
-         * Abschnitts unberuehrt bleibt. */
+        /* The last chain gets the remainder, so no block of the
+         * segment is left untouched. */
         size_t cnt = (c == chains - 1) ? (nb_total - first) : per;
         char *seg = base + first * 64;
 
@@ -1890,8 +1892,8 @@ static int rnd_chains_build(char *base, size_t len, uint64_t seed,
             uint64_t *b = (uint64_t *)(seg + j * 64);
             uint64_t tmp = *a; *a = *b; *b = tmp;
         }
-        /* Blockindex -> absoluter Byte-Offset relativ zu base, damit der
-         * Messpfad ohne jede Rechnung auskommt. */
+        /* Block index -> absolute byte offset relative to base, so the
+         * measurement path needs no computation at all. */
         for (size_t i = 0; i < cnt; i++) {
             uint64_t *h = (uint64_t *)(seg + i * 64);
             *h = (uint64_t)((first + (size_t)*h) * 64);
@@ -1900,21 +1902,21 @@ static int rnd_chains_build(char *base, size_t len, uint64_t seed,
     return chains;
 }
 
-/* Vorbereitungsfunktion, die der Worker VOR der Start-Barriere aufruft -
- * so beginnen alle Threads die eigentliche Messung gleichzeitig, statt
- * dass frueh fertige Threads bereits messen, waehrend andere noch Ketten
- * bauen. Der Seed leitet sich aus der Pufferadresse ab: je Thread
- * verschieden, aber ueber Laeufe hinweg reproduzierbar. */
+/* Preparation function the worker calls BEFORE the start barrier - this
+ * way all threads begin the actual measurement at the same time,
+ * instead of early-finishing threads already measuring while others
+ * are still building chains. The seed is derived from the buffer
+ * address: different per thread, but reproducible across runs. */
 static void rnd_prepare(char *buf, size_t size) {
     size_t starts[RND_CHAINS];
     rnd_chains_build(buf, size,
                      (uint64_t)(uintptr_t)buf * 0x9E3779B97F4A7C15ULL, starts);
 }
 
-/* Gezaehlt werden 8 Byte je Zugriff - die tatsaechlich gelesenen bzw.
- * geschriebenen Nutzbytes, nicht die 64 Byte der angefassten Line. Diese
- * Zaehlweise bleibt gegenueber v6.1 unveraendert, damit klar bleibt, was
- * die Zahl bedeutet; die Sektionsueberschrift weist sie aus. */
+/* 8 bytes are counted per access - the payload bytes actually read or
+ * written, not the 64 bytes of the touched line. This counting stays
+ * unchanged from v6.1 so it's clear what the number means; the section
+ * heading states it. */
 static double rnd_read_bench(char *buf, size_t size) {
     size_t starts[RND_CHAINS];
     int nc = rnd_chain_starts(size, starts);
@@ -1932,16 +1934,16 @@ static double rnd_read_bench(char *buf, size_t size) {
         iters += (uint64_t)RND_INNER * (uint64_t)nc;
     }
     uint64_t t1 = ns_now();
-    /* Verhindert, dass der Optimierer die Jagd als tot erkennt. */
+    /* Prevents the optimizer from recognizing the chase as dead. */
     __asm__ __volatile__("" :: "r"(off) : "memory");
     return (double)iters * 8 / ((t1 - t0) / 1e9) / 1e9;
 }
 
-/* Write laedt den Kettenzeiger und schreibt in Byte 8-16 DESSELBEN
- * Blocks - der Zeiger in Byte 0-8 bleibt damit intakt und die Kette
- * ueber alle Wiederholungen gueltig. Der Ladezugriff trifft dieselbe
- * Cache-Line wie der Store, kostet also keinen zusaetzlichen
- * Line-Transfer. Gezaehlt werden die 8 geschriebenen Byte. */
+/* Write loads the chain pointer and writes to bytes 8-16 of the SAME
+ * block - the pointer in bytes 0-8 thus stays intact and the chain
+ * remains valid across all repetitions. The load hits the same cache
+ * line as the store, so it costs no extra line transfer. The 8 bytes
+ * written are counted. */
 static double rnd_write_bench(char *buf, size_t size) {
     size_t starts[RND_CHAINS];
     int nc = rnd_chain_starts(size, starts);
@@ -1966,11 +1968,11 @@ static double rnd_write_bench(char *buf, size_t size) {
     return (double)iters * 8 / ((t1 - t0) / 1e9) / 1e9;
 }
 
-/* Copy folgt der Kette in src und schreibt an denselben Offset in dst.
- * dst braucht dafuer keine eigene Kette - die Adressfolge kommt
- * vollstaendig aus src, dst wird nur beschrieben. Gezaehlt werden seit
- * 0.7.0 16 Byte je Zugriff (8 gelesen + 8 geschrieben), analog zur
- * verdoppelten Zaehlung bei Sequential Copy. */
+/* Copy follows the chain in src and writes to the same offset in dst.
+ * dst needs no chain of its own for this - the address sequence comes
+ * entirely from src, dst is only written to. Since 0.7.0, 16 bytes are
+ * counted per access (8 read + 8 written), analogous to the doubled
+ * counting for Sequential Copy. */
 static double rnd_copy_bench(char *dst, char *src, size_t size) {
     size_t starts[RND_CHAINS];
     int nc = rnd_chain_starts(size, starts);
@@ -1995,48 +1997,45 @@ static double rnd_copy_bench(char *dst, char *src, size_t size) {
     return (double)iters * 16 / ((t1 - t0) / 1e9) / 1e9;
 }
 
-/* ─── Multi-Threading-Dispatch ───────────────────────────────────────
+/* ─── Multi-threading dispatch ───────────────────────────────────────
  *
- * Gilt seit v4.6 fuer alle Cache-Ebenen inkl. L1/L2 (zuvor nur oberhalb
- * L2). L1/L2 sind zwar pro-Kern-private Ressourcen, aber "N Kerne liefern
- * gleichzeitig L1/L2-residenten Durchsatz" ist ein eigenstaendiges,
- * valides Aggregatmass - nur eben ein anderes als "Durchsatz eines
- * einzelnen Kerns". Ab L3 (shared, insbesondere bei V-Cache) und DRAM
- * (physisch shared) ist Multi-Threading ohnehin der richtige Hebel: ein
- * einzelner Kern hat nur begrenzt viele Requests gleichzeitig in-flight
- * (Load-Queue-Tiefe), unabhaengig davon wie clever die Software das
- * organisiert - der Speichercontroller kann aber deutlich mehr parallele
- * Requests bedienen, als ein einzelner Kern anfordern kann.
+ * Applies to all cache levels including L1/L2 since v4.6 (previously
+ * only above L2). L1/L2 are per-core private resources, but "N cores
+ * simultaneously deliver L1/L2-resident throughput" is its own valid
+ * aggregate metric - just a different one from "throughput of a single
+ * core". From L3 on (shared, especially with V-Cache) and DRAM
+ * (physically shared), multi-threading is the right lever anyway: a
+ * single core only has a limited number of requests in flight at once
+ * (load-queue depth), no matter how cleverly the software organizes
+ * it - but the memory controller can service far more concurrent
+ * requests than a single core can issue.
  *
- * Methode (wie Intel MLC/AIDA64 fuer Multi-Thread-Bandbreite): der
- * Puffer wird in N disjunkte, 64-Byte-ausgerichtete Chunks aufgeteilt -
- * je ein Thread pro Chunk, jeder Thread ruft die UNVERAENDERTE
- * Single-Core-Kernel-Funktion (seq_read_bench() etc.) auf sein eigenes
- * Stueck auf. Jeder Thread misst dabei bereits kontinuierlich unter
- * Volllast der anderen Threads (kein synchronisierter "gemeinsamer
- * Pass" noetig) - aggregierte Bandbreite = Summe der einzelnen,
- * bereits kontentions-ehrlichen Thread-Ergebnisse. Disjunkte Chunks
- * statt geteiltem Vollpuffer vermeiden Cache-Coherence-Rauschen
- * (MESI-Ping-Pong) zwischen den Threads, das die Messung sonst
- * verfaelschen wuerde. */
+ * Method (like Intel MLC/AIDA64 for multi-thread bandwidth): the
+ * buffer is split into N disjoint, 64-byte-aligned chunks - one thread
+ * per chunk, each thread calling the UNMODIFIED single-core kernel
+ * function (seq_read_bench() etc.) on its own piece. Each thread
+ * thereby already measures continuously under full load from the
+ * other threads (no synchronized "joint pass" needed) - aggregate
+ * bandwidth = sum of the individual, already contention-honest thread
+ * results. Disjoint chunks instead of a shared full buffer avoid
+ * cache-coherence noise (MESI ping-pong) between the threads, which
+ * would otherwise skew the measurement. */
 
-/* Seit 0.7.0 werden ALLE Worker gepinnt, nicht mehr nur der
- * Latenz-Thread. Zwei Gruende:
+/* Since 0.7.0, ALL workers are pinned, not just the latency thread
+ * anymore. Two reasons:
  *
- * 1. Ohne Pinning entscheidet der Scheduler ueber die Kernbelegung. Bei
- *    16 Threads auf 32 logischen CPUs darf er zwei davon auf dasselbe
- *    Kernpaar legen und andere Kerne leer lassen - die privaten
- *    L1/L2-Messungen der Zusammenfassung setzen aber genau voraus, dass
- *    jeder Thread einen eigenen physischen Kern und damit einen eigenen
- *    L1/L2 hat.
- * 2. Die Linux/Windows-Differenz der L1-Zeile (2759 gegen 4077 GB/s auf
- *    identischer Hardware) ist ohne feste Zuordnung nicht erklaerbar,
- *    weil beide Scheduler unterschiedlich platzieren.
+ * 1. Without pinning, the scheduler decides core occupancy. With 16
+ *    threads on 32 logical CPUs it's free to place two of them on the
+ *    same core pair and leave other cores idle - but the summary's
+ *    private L1/L2 measurements specifically assume that each thread
+ *    has its own physical core and thus its own L1/L2.
+ * 2. The Linux/Windows difference in the L1 row (2759 vs. 4077 GB/s on
+ *    identical hardware) can't be explained without fixed assignment,
+ *    because the two schedulers place threads differently.
  *
- * g_nopin schaltet es fuer Umgebungen ab, in denen Affinitaet nicht
- * gesetzt werden darf (Container mit cgroup-Beschraenkung, exotische
- * Scheduler). Ein fehlgeschlagener Pin ist kein Fehler - dann laeuft es
- * wie bis v6.1. */
+ * g_nopin disables it for environments where affinity can't be set
+ * (containers with cgroup restrictions, exotic schedulers). A failed
+ * pin is not an error - it then behaves as it did up to v6.1. */
 static int g_nopin = 0;
 
 #ifdef _WIN32
@@ -2070,35 +2069,34 @@ static void pin_restore(PinState *p) {
 typedef double (*ReadFn)(char *, size_t);
 typedef double (*WriteFn)(char *, size_t);
 typedef double (*CopyFn)(char *, char *, size_t);
-/* Optionaler Vorbereitungsschritt, der VOR der Start-Barriere laeuft -
- * gebraucht fuer den Aufbau der Random-Zeigerketten. NULL fuer alle
- * Sequential-Kernel. */
+/* Optional preparation step that runs BEFORE the start barrier -
+ * needed for building the random pointer chains. NULL for all
+ * sequential kernels. */
 typedef void   (*PrepFn)(char *, size_t);
 
-/* ─── Arbeitsplan (seit 0.7.0) ───────────────────────────────────────
+/* ─── Work plan (since 0.7.0) ────────────────────────────────────────
  *
- * Bis v6.1 gab es zwei getrennte Verteilmodelle - run_*_mt() teilte eine
- * Gesamtgroesse gleichmaessig auf, run_*_private() gab jedem Thread
- * einen eigenen Puffer fester Groesse - und keines von beiden kannte
- * Kernzuordnung oder L3-Domains. Die proportionale L3-Aufteilung auf
- * heterogene CCDs laesst sich in keinem der beiden ausdruecken.
+ * Up to v6.1 there were two separate distribution models - run_*_mt()
+ * split a total size evenly, run_*_private() gave each thread its own
+ * fixed-size buffer - and neither knew about core assignment or L3
+ * domains. Proportional L3 splitting across heterogeneous CCDs can't
+ * be expressed in either of them.
  *
- * Der Arbeitsplan vereinheitlicht das: eine Liste aus (Offset, Laenge,
- * CPU) je Worker, aufgebaut von einer der plan_*-Funktionen und
- * ausgefuehrt von den drei run_*_plan-Funktionen. Damit gibt es genau
- * eine Stelle, an der Threads erzeugt, gepinnt und synchronisiert
- * werden, und die Verteilstrategie steckt vollstaendig im Plan. */
+ * The work plan unifies this: a list of (offset, length, CPU) per
+ * worker, built by one of the plan_* functions and executed by the
+ * three run_*_plan functions. This gives exactly one place where
+ * threads are created, pinned, and synchronized, and the distribution
+ * strategy lives entirely in the plan. */
 typedef struct {
     int    n;
     size_t off[MAX_THREADS];
     size_t len[MAX_THREADS];
-    int    cpu[MAX_THREADS];   /* -1 = nicht pinnen */
-    size_t total;              /* Summe der Laengen - fuer Anzeige/Label */
+    int    cpu[MAX_THREADS];   /* -1 = don't pin */
+    size_t total;              /* sum of the lengths - for display/label */
 } WorkPlan;
 
-/* Gleichmaessige Aufteilung einer Gesamtgroesse (Sweep-Tabelle, DRAM).
- * Der letzten Aufgabe faellt der Rest zu, damit die Summe exakt der
- * Testgroesse entspricht. */
+/* Even split of a total size (sweep table, DRAM). The last task gets
+ * the remainder, so the sum exactly matches the test size. */
 static void plan_split(WorkPlan *p, size_t size, int threads,
                        const Topology *topo) {
     p->n = 0; p->total = 0;
@@ -2117,10 +2115,10 @@ static void plan_split(WorkPlan *p, size_t size, int threads,
     p->n = threads;
 }
 
-/* Private Puffer gleicher Groesse (L1/L2). Seit 0.7.0 ein Thread je
- * PHYSISCHEM Kern: L1 und L2 gehoeren dem Kern, nicht dem SMT-Thread -
- * zwei Geschwister mit je einem cache-grossen Puffer ueberbuchen die
- * Ebene um Faktor zwei und messen dadurch die naechsthoehere. */
+/* Private buffers of equal size (L1/L2). Since 0.7.0, one thread per
+ * PHYSICAL core: L1 and L2 belong to the core, not the SMT thread -
+ * two siblings each with a cache-sized buffer overbook the level by a
+ * factor of two and thereby end up measuring the next one up. */
 static void plan_private(WorkPlan *p, size_t size, int threads,
                          const Topology *topo, size_t bufbytes) {
     p->n = 0; p->total = 0;
@@ -2130,9 +2128,8 @@ static void plan_private(WorkPlan *p, size_t size, int threads,
         t = topo->phys_cores;
     if (t < 1) t = 1;
     if (t > MAX_THREADS) t = MAX_THREADS;
-    /* threads * size muss in den Hauptpuffer passen - die privaten
-     * Puffer sind Ausschnitte daraus, es wird nichts zusaetzlich
-     * alloziert. */
+    /* threads * size must fit in the main buffer - the private buffers
+     * are slices of it, nothing extra is allocated. */
     size_t fits = bufbytes / size;
     if (fits == 0) return;
     if (fits < (size_t)t) t = (int)fits;
@@ -2145,21 +2142,21 @@ static void plan_private(WorkPlan *p, size_t size, int threads,
     p->n = t;
 }
 
-/* L3: je Domain 75 % ihrer EIGENEN Groesse, innerhalb der Domain
- * gleichmaessig auf deren physische Kerne verteilt.
+/* L3: each domain gets 75% of ITS OWN size, distributed evenly across
+ * that domain's physical cores.
  *
- * Ein gemeinsamer Nenner ueber alle Domains (n_domains x 0,75 x
- * kleinster L3) waere einfacher, wuerde auf heterogenen CCDs aber den
- * groesseren Cache verschenken: beim 9950X3D stehen 96 und 32 MiB
- * nebeneinander, proportional ergibt das 72 MiB auf CCD0 und 24 MiB auf
- * CCD1 statt 2 x 24 MiB. Beide Domains bleiben so bei 75 % Fuellgrad -
- * genau die Bedingung, die der Messpunkt braucht.
+ * A common denominator across all domains (n_domains x 0.75 x smallest
+ * L3) would be simpler, but on heterogeneous CCDs it would waste the
+ * larger cache: on the 9950X3D, 96 and 32 MiB sit side by side;
+ * proportional splitting gives 72 MiB on CCD0 and 24 MiB on CCD1
+ * instead of 2 x 24 MiB. Both domains thus stay at 75% fill - exactly
+ * the condition the measurement point needs.
  *
- * Untergrenze: jeder Thread muss mindestens L3_MIN_CHUNK_X_L2 mal
- * seinen privaten L2 bearbeiten, sonst misst die L3-Zeile L2. Notfalls
- * laufen weniger Threads je Domain; reicht selbst einer nicht, meldet
- * die Funktion 0 und die Ebene entfaellt, statt eine falsche Zahl
- * auszuweisen. */
+ * Lower bound: each thread must process at least L3_MIN_CHUNK_X_L2
+ * times its private L2, otherwise the L3 row ends up measuring L2. If
+ * necessary, fewer threads run per domain; if even one isn't enough,
+ * the function reports 0 and the level is skipped, rather than
+ * reporting a wrong number. */
 static int plan_l3(WorkPlan *p, const CacheInfo *c, const Topology *topo,
                    int threads, size_t bufbytes) {
     p->n = 0; p->total = 0;
@@ -2173,7 +2170,7 @@ static int plan_l3(WorkPlan *p, const CacheInfo *c, const Topology *topo,
         if (budget == 0) continue;
         int cores = topo->domain_cores[d];
         if (cores < 1) continue;
-        /* Nutzervorgabe -t proportional auf die Domains verteilen. */
+        /* Distribute the user's -t setting proportionally across domains. */
         if (threads < topo->phys_cores) {
             int share = threads * cores / (topo->phys_cores > 0 ? topo->phys_cores : 1);
             if (share < 1) share = 1;
@@ -2181,11 +2178,11 @@ static int plan_l3(WorkPlan *p, const CacheInfo *c, const Topology *topo,
         }
         while (cores > 1 && budget / (size_t)cores < min_chunk) cores--;
         size_t chunk = (budget / (size_t)cores) & ~(size_t)63;
-        if (chunk < min_chunk) return 0;    /* Ebene nicht messbar */
+        if (chunk < min_chunk) return 0;    /* level not measurable */
 
         for (int k = 0; k < cores && n < MAX_THREADS; k++) {
             if (off + chunk > bufbytes) return 0;
-            /* k-ter physischer Kern DIESER Domain */
+            /* the k-th physical core of THIS domain */
             int cpu = -1, seen = 0;
             for (int i = 0; i < topo->phys_cores; i++) {
                 if (topo->core_domain[i] != d) continue;
@@ -2203,23 +2200,23 @@ static int plan_l3(WorkPlan *p, const CacheInfo *c, const Topology *topo,
     return n > 0;
 }
 
-/* ─── Fortschrittszaehler der Zusammenfassung (seit 0.7.4) ───────────
+/* ─── Summary progress counter (since 0.7.4) ─────────────────────────
  *
- * g_total muss VOR der Messung feststehen, aber ob eine Ebene ueberhaupt
- * gemessen wird (bw_ok, l3_ok, dram_valid) ergibt sich erst aus denselben
- * plan_*-Aufrufen, die spaeter auch die Messung selbst antreiben. Bis
- * 0.7.3 nahm die Budgetrechnung pauschal vier Ebenen zu je
- * sum_steps-Schritten an - die DRAM-NT-Zeile lief als fuenfte Ebene aber
- * mit, sobald run_seq gesetzt war (2 zusaetzliche Schritte fuer Write
- * und Copy), ohne dafuer budgetiert zu sein. Der Zaehler lief dadurch in
- * jedem Lauf mit Sequential-Anteil auf [N+2/N] statt [N/N].
+ * g_total must be known BEFORE the measurement, but whether a level is
+ * measured at all (bw_ok, l3_ok, dram_valid) only results from the
+ * same plan_* calls that later also drive the measurement itself. Up
+ * to 0.7.3, the budget calculation flatly assumed four levels of
+ * sum_steps steps each - but the DRAM-NT row ran along as a fifth
+ * level as soon as run_seq was set (2 extra steps for Write and Copy),
+ * without being budgeted for. As a result, the counter showed
+ * [N+2/N] instead of [N/N] in every run with a sequential component.
  *
- * Diese Funktion spiegelt die Ueberspring- und bw_ok-Logik der
- * Messschleife in main() eins zu eins, misst dabei aber nichts - nur die
- * (billigen, reinen) plan_*-Aufrufe laufen mit. Sie und die Messschleife
- * muessen bei jeder Aenderung an der Ebenen-Logik gemeinsam angepasst
- * werden, aehnlich wie rnd_chain_starts()/rnd_chains_build() dieselbe
- * Aufteilung liefern muessen (siehe dort). */
+ * This function mirrors the skip and bw_ok logic of the measurement
+ * loop in main() one to one, but measures nothing itself - only the
+ * (cheap, pure) plan_* calls run along. It and the measurement loop
+ * must be updated together whenever the level logic changes, similar
+ * to how rnd_chain_starts()/rnd_chains_build() must produce the same
+ * split (see there). */
 static int sum_progress_steps(const CacheInfo *cache, const Topology *topo,
                               int threads, size_t max_size,
                               size_t dram_target, int dram_valid,
@@ -2235,8 +2232,8 @@ static int sum_progress_steps(const CacheInfo *cache, const Topology *topo,
     };
     int steps = 0;
     for (int l = 0; l < SUM_ROWS; l++) {
-        /* DRAM Only zeigt nur die DRAM-/DRAM-NT-Zeile - L1/L2/L3
-         * werden gar nicht erst betreten. */
+        /* DRAM Only only shows the DRAM/DRAM-NT row - L1/L2/L3 aren't
+         * even visited. */
         if (dram_only && l < 3) continue;
         if (l >= 3 && !dram_valid) continue;
         if (l == 2 && !l3_ok && !run_lat) continue;
@@ -2259,9 +2256,9 @@ static int sum_progress_steps(const CacheInfo *cache, const Topology *topo,
         }
         if (!bw_ok && !run_lat) continue;
 
-        /* Muss exakt den progress()-Aufrufen im Messblock entsprechen:
-         * DRAM NT (l==4) misst nur Write+Copy, alle anderen Ebenen
-         * Read+Write+Copy; Random und Latenz lassen l==4 aus. */
+        /* Must exactly match the progress() calls in the measurement
+         * block: DRAM NT (l==4) measures only Write+Copy, all other
+         * levels Read+Write+Copy; random and latency skip l==4. */
         if (run_seq && bw_ok && l == 4) steps += 2;
         else if (run_seq && bw_ok)      steps += 3;
         if (run_rnd && bw_ok && l != 4) steps += 3;
@@ -2275,23 +2272,24 @@ typedef struct {
     char   *buf; char *src;
     size_t  size; double result;
     int     cpu;
-    int     slot;              /* Zeile in g_bench_win (Fensterprotokoll) */
+    int     slot;              /* row in g_bench_win (per-window log) */
     StartBarrier *bar;
 } Job;
 
-/* Reihenfolge im Worker ist bewusst: pinnen, dann vorbereiten, dann
- * Barriere, dann messen.
- *  - Pinnen VOR allem anderen, damit auch der Kettenaufbau auf dem Kern
- *    laeuft, auf dem spaeter gemessen wird (sonst zieht er den Puffer in
- *    die Cache-Hierarchie eines fremden Kerns).
- *  - Barriere NACH der Vorbereitung, sonst wuerden frueh fertige Threads
- *    bereits messen, waehrend andere noch Ketten bauen. */
+/* The order in the worker is deliberate: pin, then prepare, then
+ * barrier, then measure.
+ *  - Pin BEFORE everything else, so the chain build also runs on the
+ *    core the measurement will later happen on (otherwise it pulls the
+ *    buffer into a foreign core's cache hierarchy).
+ *  - Barrier AFTER preparation, otherwise early-finishing threads
+ *    would already be measuring while others are still building
+ *    chains. */
 static void *job_thread(void *arg) {
     Job *j = (Job *)arg;
     g_bench_slot = j->slot;
     PinState pin = pin_to_cpu(j->cpu);
-    /* Die Kette liegt in dem Puffer, aus dem die Adressfolge stammt -
-     * bei Copy ist das src, sonst buf. */
+    /* The chain lives in whichever buffer the address sequence comes
+     * from - for Copy that's src, otherwise buf. */
     if (j->prep) j->prep(j->cfn ? j->src : j->buf, j->size);
     barrier_wait(j->bar);
     if (j->rfn)      j->result = j->rfn(j->buf, j->size);
@@ -2301,18 +2299,18 @@ static void *job_thread(void *arg) {
     return NULL;
 }
 
-/* Gemeinsamer Ausfuehrungspfad. Aggregat ist die Summe der
- * Einzelergebnisse; ein Kernel, der -1 meldet (Bereich zu klein),
- * zaehlt als 0 statt das Aggregat zu verfaelschen. */
+/* Shared execution path. The aggregate is the sum of the individual
+ * results; a kernel that reports -1 (region too small) counts as 0
+ * instead of skewing the aggregate. */
 static double run_plan(const WorkPlan *p, ReadFn rfn, WriteFn wfn, CopyFn cfn,
                        PrepFn prep, char *buf, char *src) {
     if (p->n <= 0) return -1.0;
-    /* Fensterzahl EINMAL fuer den ganzen Punkt festlegen, aus der
-     * groessten Teilaufgabe: das Aggregat je Fenster (unten) setzt
-     * voraus, dass alle Threads gleich viele Fenster fuellen. Die
-     * groesste Teilaufgabe gibt dabei die kleinste Fensterzahl vor -
-     * seq_runs_for() faellt mit der Groesse -, sodass kein Thread mehr
-     * Fenster misst, als seine eigene Groesse rechtfertigt. */
+    /* Fix the window count ONCE for the whole point, from the largest
+     * sub-task: the per-window aggregate (below) requires that all
+     * threads fill the same number of windows. The largest sub-task
+     * dictates the smallest window count - seq_runs_for() decreases
+     * with size - so no thread measures more windows than its own
+     * size justifies. */
     size_t maxlen = 0;
     for (int i = 0; i < p->n; i++) if (p->len[i] > maxlen) maxlen = p->len[i];
     g_bench_runs = seq_runs_for(maxlen);
@@ -2331,10 +2329,10 @@ static double run_plan(const WorkPlan *p, ReadFn rfn, WriteFn wfn, CopyFn cfn,
     Job jobs[MAX_THREADS];
     StartBarrier bar = { 0, 0, p->n };
     DoneCount    done = { 0, p->n };
-    /* Ab hier koennen die Kernel ueber bench_sync() synchronisieren und
-     * sich ueber bench_done_mark() abmelden - es laeuft immer nur ein
-     * Plan gleichzeitig. Beide Zeiger stehen VOR pthread_create(), sonst
-     * kann ein schneller Thread sie noch als NULL sehen. */
+    /* From here on the kernels can synchronize via bench_sync() and
+     * report done via bench_done_mark() - only ever one plan runs at a
+     * time. Both pointers are set BEFORE pthread_create(), otherwise a
+     * fast thread could still see them as NULL. */
     g_bench_bar  = &bar;
     g_bench_done = &done;
     int started = 0;
@@ -2351,9 +2349,9 @@ static double run_plan(const WorkPlan *p, ReadFn rfn, WriteFn wfn, CopyFn cfn,
         if (pthread_create(&tid[i], NULL, job_thread, &jobs[i]) != 0) break;
         started++;
     }
-    /* Schlaegt pthread_create mitten in der Reihe fehl, wuerde die
-     * Barriere auf nie erzeugte Threads warten - Ziel entsprechend
-     * herabsetzen, sonst haengt der Lauf. */
+    /* If pthread_create fails partway through, the barrier would wait
+     * on threads that were never created - lower the target
+     * accordingly, otherwise the run hangs. */
     if (started < p->n) {
         __atomic_store_n(&bar.target,  started, __ATOMIC_SEQ_CST);
         __atomic_store_n(&done.target, started, __ATOMIC_SEQ_CST);
@@ -2380,66 +2378,65 @@ static double run_copy_plan(const WorkPlan *p, CopyFn fn, PrepFn prep,
 }
 
 
-/* ─── Latenz (Pointer Chasing) ─────────────────────────────────────
+/* ─── Latency (pointer chasing) ──────────────────────────────────────
  *
- * Pinning auf die groesste L3-Domain: bei heterogenen 3D-V-Cache-CPUs
- * (9950X3D: CCD0 96 MiB, CCD1 32 MiB) darf der Scheduler den
- * single-threaded Latenz-Thread frei zwischen den CCDs verschieben - und
- * schiebt ihn bei nicht-spielaehnlichen Lasten typischerweise auf das
- * Frequenz-CCD ohne V-Cache. Die Latenzkurve knickt dann bereits an der
- * KLEINEN L3-Grenze ein (Messung auf 32 MiB), waehrend der Header und die
- * Zusammenfassung die GROSSE Groesse (96 MiB) melden - Erkennung und
- * Messung widersprechen sich also. Zusaetzlich kann der Thread MITTEN in
- * der Kurve wechseln, was zu nicht-monotonen Verlaeufen fuehrt (48 MiB
- * langsamer als 64 MiB).
+ * Pinning to the largest L3 domain: on heterogeneous 3D-V-Cache CPUs
+ * (9950X3D: CCD0 96 MiB, CCD1 32 MiB), the scheduler is free to move
+ * the single-threaded latency thread between the CCDs - and for
+ * non-game-like loads typically moves it onto the frequency CCD
+ * without V-Cache. The latency curve then already bends at the SMALL
+ * L3 boundary (measured on 32 MiB), while the header and summary
+ * report the LARGE size (96 MiB) - detection and measurement thus
+ * contradict each other. Additionally, the thread can switch MID-curve,
+ * leading to non-monotonic curves (48 MiB slower than 64 MiB).
  *
- * Der v4.7-Fix ("groesster Wert je Level") war deshalb nur die halbe
- * Loesung: er meldet die richtige Groesse, sorgt aber nicht dafuer, dass
- * auch auf dem passenden Kern gemessen wird. detect_cache_sizes() haelt
- * dafuer seit v5.2 zusaetzlich die Kern-Zuordnung der groessten L3-Domain
- * fest, auf die hier gepinnt wird.
+ * The v4.7 fix ("largest value per level") was therefore only half the
+ * solution: it reports the correct size but doesn't ensure the
+ * measurement also happens on the matching core. Since v5.2,
+ * detect_cache_sizes() additionally records the core assignment of the
+ * largest L3 domain, which is what's pinned to here.
  *
- * Nur die Latenzkurve wird gepinnt - sie ist per Definition
- * single-threaded. Die Bandbreitenmessung soll bewusst weiterhin ueber
- * alle Kerne laufen. Die alte Affinitaet wird nach der Messung
- * wiederhergestellt, damit das Pinning nicht in andere Programmteile
- * durchschlaegt. */
+ * Only the latency curve gets pinned - it's single-threaded by
+ * definition. The bandwidth measurement is deliberately meant to keep
+ * running across all cores. The previous affinity is restored after
+ * the measurement, so the pinning doesn't leak into other parts of the
+ * program. */
 
-/* Nur ueber lat_pin_begin()/lat_pin_end() gesetzt - die Zeigerjagd selbst
- * bleibt unveraendert. cache darf NULL sein (dann kein Pinning). */
+/* Only set via lat_pin_begin()/lat_pin_end() - the pointer chase itself
+ * stays unchanged. cache may be NULL (then no pinning). */
 static double bench_latency_pinned(size_t size_bytes, const CacheInfo *cache,
                                    int verify_pages);
 
-/* Sattolo statt Fisher-Yates plus Umbau-Pass: Sattolos Algorithmus
- * (j aus [0, i-1], also STRIKT kleiner i) erzeugt eine zufaellige
- * Permutation, die als Abbildung i -> chain[i] garantiert EIN einzelner
- * Zyklus ueber alle Elemente ist. Damit ist die Zeigerkette direkt
- * fertig - die bis v6.1 noetige zweite Allokation gleicher Groesse samt
- * Umbau-Pass entfaellt. Bei 2 GiB halbiert das den Speicherbedarf der
- * Latenzmessung von 4 auf 2 GiB.
+/* Sattolo instead of Fisher-Yates plus a rebuild pass: Sattolo's
+ * algorithm (j from [0, i-1], i.e. STRICTLY less than i) produces a
+ * random permutation that, as the mapping i -> chain[i], is guaranteed
+ * to be ONE single cycle over all elements. The pointer chain is thus
+ * immediately ready - the second allocation of equal size plus rebuild
+ * pass needed up to v6.1 is no longer necessary. At 2 GiB this halves
+ * the memory requirement of the latency measurement from 4 to 2 GiB.
  *
- * splitmix64 statt rand(): die alte Kombination aus zwei rand()-Werten
- * mit Modulo war sowohl verzerrt als auch von RAND_MAX der jeweiligen
- * libc abhaengig - also plattformverschieden. Der Seed bleibt fest,
- * Laeufe sind damit weiter reproduzierbar. */
-/* verify_pages: nur bei genau EINEM Aufruf pro Programmlauf gesetzt (dem
- * mit der groessten tatsaechlich gemessenen Latenz-Groesse, siehe
- * print_latency()) - jede Latenz-Groesse alloziert und gibt ihren
- * Puffer sofort wieder frei, eine Verifikation gegen kleine Puffer
- * (z.B. 36 KiB) waere unterhalb der 2-MiB-Granularitaet ohnehin
- * bedeutungslos. Der g_page_mode==PAGE_UNKNOWN-Check innerhalb
- * verhindert, dass ein bereits durch buf_a/buf_b ermitteltes Ergebnis
- * (Sequential/Random liefen mit) ueberschrieben wird. */
+ * splitmix64 instead of rand(): the old combination of two rand()
+ * values with modulo was both biased and dependent on the RAND_MAX of
+ * the respective libc - i.e. platform-dependent. The seed stays fixed,
+ * so runs remain reproducible. */
+/* verify_pages: only set on exactly ONE call per program run (the one
+ * with the largest actually measured latency size, see
+ * print_latency()) - every latency size allocates its buffer and
+ * frees it again immediately, so verifying against small buffers (e.g.
+ * 36 KiB) would be meaningless anyway below the 2-MiB granularity. The
+ * g_page_mode==PAGE_UNKNOWN check inside prevents overwriting a result
+ * already determined via buf_a/buf_b (when Sequential/Random ran
+ * along). */
 static double bench_latency(size_t size_bytes, int verify_pages) {
     size_t n = size_bytes / sizeof(size_t);
     if (n < 2) return -1.0;
     size_t *chain = (size_t *)mem_alloc(size_bytes);
     if (!chain) return -1.0;
     for (size_t i = 0; i < n; i++) chain[i] = i;
-    /* Das Befuellen oben faultet die Region vollstaendig ein - erst
-     * danach steht fest, ob der Kernel grosse Seiten gewaehrt hat.
-     * Muss VOR dem Freigeben passieren: nach mem_free() ist die Region
-     * aus /proc/self/smaps_rollup wieder verschwunden. */
+    /* The fill above faults the region in completely - only after that
+     * is it clear whether the kernel granted large pages. Must happen
+     * BEFORE freeing: after mem_free() the region is gone from
+     * /proc/self/smaps_rollup again. */
     if (verify_pages && g_page_mode == PAGE_UNKNOWN)
         page_mode_verify(size_bytes);
     uint64_t st = 0x5A5A5A5A5A5A5A5AULL;
@@ -2461,12 +2458,12 @@ static double bench_latency(size_t size_bytes, int verify_pages) {
     return (double)(t1-t0) / (double)iters;
 }
 
-/* Pinning umschliesst bewusst AUCH den Aufbau der Zeigerkette, nicht nur
- * die eigentliche Messschleife: der Fisher-Yates-Shuffle und das
- * Befuellen von chain[] laufen sonst auf einem anderen Kern und ziehen
- * den Puffer in dessen Cache-Hierarchie - die anschliessende Messung
- * begaenne dann auf dem Ziel-CCD mit kaltem L3 und wuerde bei
- * cache-residenten Groessen zu hohe Werte liefern. */
+/* Pinning deliberately also covers building the pointer chain, not
+ * just the actual measurement loop: otherwise the Fisher-Yates shuffle
+ * and filling chain[] run on a different core and pull the buffer into
+ * that core's cache hierarchy - the subsequent measurement would then
+ * start on the target CCD with a cold L3 and would deliver
+ * inflated values for cache-resident sizes. */
 static double bench_latency_pinned(size_t size_bytes, const CacheInfo *cache,
                                    int verify_pages) {
     PinState p = pin_to_cpu(cache ? cache->l3_cpu : -1);
@@ -2475,7 +2472,7 @@ static double bench_latency_pinned(size_t size_bytes, const CacheInfo *cache,
     return r;
 }
 
-/* ─── Ausgabe-Helfer ─────────────────────────────────────────────── */
+/* ─── Output helpers ─────────────────────────────────────────────── */
 
 static void bar(double val, double max, int width, const char *color) {
     int filled = (max > 0) ? (int)((val/max)*width) : 0;
@@ -2494,8 +2491,9 @@ static void fmt_size(char *out, size_t sz) {
     else              sprintf(out, "%3llu GiB", (unsigned long long)(sz/GB));
 }
 
-/* Wie fmt_size(), zeigt aber krumme Groessen (keine Zweierpotenz, z.B.
- * 1536 MiB) als Kommazahl in GiB an statt sie ganzzahlig abzuschneiden. */
+/* Like fmt_size(), but shows odd sizes (not a power of two, e.g.
+ * 1536 MiB) as a decimal number in GiB instead of truncating them to
+ * an integer. */
 static void fmt_size_precise(char *out, size_t sz) {
     if (sz < MB)            { sprintf(out, "%3llu KiB", (unsigned long long)(sz/KB)); return; }
     if (sz < GB)             { sprintf(out, "%3llu MiB", (unsigned long long)(sz/MB)); return; }
@@ -2511,21 +2509,21 @@ static void print_header(void) {
     sep(1, 80);
 }
 
-/* ─── Betriebssystem-Info (Kernel/Version) ───────────────────────────
- * Windows kennt kein uname() - "Kernel"-Zeile wird stattdessen ueber
- * RtlGetVersion() gebildet (siehe unten). */
+/* ─── Operating system info (kernel/version) ─────────────────────────
+ * Windows has no uname() - the "Kernel" line is instead built via
+ * RtlGetVersion() (see below). */
 typedef struct { char sysname[64]; char release[128]; } OSInfo;
 
 #ifdef _WIN32
-/* RtlGetVersion() statt GetVersionEx()/Registry-ProductName: GetVersionEx()
- * unterliegt dem manifestbasierten "Version Lie"-Verhalten (meldet ohne
- * passendes App-Manifest faelschlich Windows 8), RtlGetVersion() (ntdll,
- * seit Jahrzehnten stabil, wenn auch offiziell undokumentiert) liefert die
- * tatsaechliche Version unabhaengig davon. Dynamisch per GetProcAddress
- * geladen (ntdll.dll ist in jedem Windows-Prozess bereits geladen, kein
- * Header/Linker-Abhaengigkeit noetig) - Struct lokal definiert statt
- * <winternl.h> zu inkludieren, um von Header-Unterschieden zwischen
- * Toolchains unabhaengig zu sein. */
+/* RtlGetVersion() instead of GetVersionEx()/registry ProductName:
+ * GetVersionEx() is subject to manifest-based "version lie" behavior
+ * (falsely reports Windows 8 without a matching app manifest);
+ * RtlGetVersion() (ntdll, stable for decades even though officially
+ * undocumented) returns the actual version regardless. Loaded
+ * dynamically via GetProcAddress (ntdll.dll is already loaded in every
+ * Windows process, no header/linker dependency needed) - the struct is
+ * defined locally instead of including <winternl.h>, to stay
+ * independent of header differences between toolchains. */
 typedef struct {
     DWORD dwOSVersionInfoSize;
     DWORD dwMajorVersion;
@@ -2548,10 +2546,10 @@ static DWORD win_get_build_number(void) {
     return info.dwBuildNumber;
 }
 
-/* Windows 11 meldet ueber RtlGetVersion() weiterhin Major=10 - erst der
- * Build-Nummer-Sprung auf 22000 markiert den Wechsel. Release-Codenamen
- * (22H2 etc.) sind ebenfalls nur ueber Build-Ranges bestimmbar, dafuer
- * bietet Windows keine direkte API. */
+/* Windows 11 still reports Major=10 via RtlGetVersion() - only the
+ * build number jump to 22000 marks the change. Release codenames
+ * (22H2 etc.) are likewise only determinable via build ranges; Windows
+ * offers no direct API for that. */
 static const char *win_release_codename(DWORD build) {
     if (build >= 26300) return "26H2";  /* Windows 11 */
     if (build >= 26200) return "25H2";
@@ -2596,21 +2594,21 @@ static void get_os_info(OSInfo *o) {
 }
 #endif
 
-/* Der ISA-Level bestimmt die Store-/Load-Breite der Sequential-Kernel
- * und damit die Cache-Bandbreiten direkt: SSE2 128 Bit, AVX2 256 Bit,
- * AVX-512 512 Bit. Bis v5.3 baute Linux mit -march=native (auf Zen5 also
- * AVX-512), Windows mangels -march mit der x86-64-Baseline (SSE2) - ein
- * Faktor 4 allein durch Compilerflags, der jeden Plattformvergleich
- * wertlos machte. Seit v6.0 setzt das Makefile fuer beide Ziele
- * -march=x86-64-v3 (AVX2, verfuegbar ab Haswell und Excavator, also auf
- * praktisch jeder Desktop-CPU im Umlauf). Bewusst nicht v4/AVX-512:
- * Intels 12. bis 14. Generation hat es deaktiviert, ein Vergleich
- * zwischen Zen5 und Raptor Lake wuerde damit Befehlsbreite statt
- * Speicher messen.
+/* The ISA level determines the store/load width of the sequential
+ * kernels and thus directly the cache bandwidths: SSE2 128 bit, AVX2
+ * 256 bit, AVX-512 512 bit. Up to v5.3, Linux built with -march=native
+ * (AVX-512 on Zen5), Windows built with the x86-64 baseline (SSE2) for
+ * lack of -march - a factor of 4 purely from compiler flags, which
+ * made any platform comparison worthless. Since v6.0 the Makefile sets
+ * -march=x86-64-v3 (AVX2, available from Haswell and Excavator on,
+ * i.e. on practically every desktop CPU in circulation) for both
+ * targets. Deliberately not v4/AVX-512: Intel's 12th through 14th
+ * generation has it disabled, so a comparison between Zen5 and Raptor
+ * Lake would end up measuring instruction width instead of memory.
  *
- * Der Level wird trotzdem angezeigt, weil ein selbst gebautes Binary
- * (z.B. "make native") davon abweichen kann - ohne die Angabe waeren
- * fremde Screenshots nicht interpretierbar. */
+ * The level is still displayed because a self-built binary (e.g.
+ * "make native") can deviate from it - without this, screenshots from
+ * other people's machines wouldn't be interpretable. */
 static const char *build_isa_level(void) {
 #if defined(__AVX512F__)
     return "x86-64-v4 (AVX-512)";
@@ -2633,11 +2631,11 @@ static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads,
     detect_cpu_model(cpu_model, sizeof(cpu_model));
     double ram_gib = detect_ram_gib();
     printf(BOLD WHITE "  System\n" RESET);
-    /* Erste Zeile, nicht nur im Header: dieser Block wird in der
-     * Zusammenfassung absichtlich nochmal ausgegeben, damit ein
-     * Screenshot von nur ihrem unteren Teil trotzdem zeigt, mit welcher
-     * Version gemessen wurde - RAMmler-Versionen sind nicht gegeneinander
-     * vergleichbar (siehe RAMmler_status.md). */
+    /* First line, not just in the header: this block is deliberately
+     * printed again in the summary, so a screenshot of just its lower
+     * part still shows which version the measurement was taken with -
+     * RAMmler versions aren't comparable against each other (see
+     * RAMmler_status.md). */
     printf(GRAY "  +- " RESET "Version     " CYAN RAMMLER_VERSION "\n" RESET);
     printf(GRAY "  +- " RESET "CPU         " CYAN "%s\n"    RESET, cpu_model);
     if (ram_gib > 0)
@@ -2645,10 +2643,10 @@ static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads,
     else
         printf(GRAY "  +- " RESET "RAM         " CYAN "unknown\n" RESET);
     printf(GRAY "  +- " RESET "Kernel      " CYAN "%s %s\n" RESET, u.sysname, u.release);
-    /* Heterogene 3D-V-Cache-CPUs haben je CCD unterschiedlich grosse L3 -
-     * nur den Groesstwert zu zeigen erweckt den Eindruck, ALLE Kerne
-     * saehen 96 MiB. Beide Werte auszuweisen macht sofort klar, warum die
-     * Latenzkurve gepinnt werden muss. */
+    /* Heterogeneous 3D-V-Cache CPUs have differently sized L3 per CCD -
+     * showing only the largest value would give the impression that
+     * ALL cores see 96 MiB. Reporting both values immediately makes
+     * clear why the latency curve has to be pinned. */
     if (c->l3_min < c->l3) {
         char l3mins[16]; fmt_size(l3mins, c->l3_min);
         printf(GRAY "  +- " RESET "Cache       " CYAN
@@ -2658,10 +2656,10 @@ static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads,
         printf(GRAY "  +- " RESET "Cache       " CYAN "L1 %s  |  L2 %s  |  L3 %s\n" RESET,
                l1s, l2s, l3s);
     }
-    /* Physische Kerne stehen neben der Threadzahl, weil die privaten
-     * Ebenen der Zusammenfassung seit 0.7.0 mit EINEM Thread je Kern
-     * laufen - ohne diese Zahl waere die Fusszeile der Zusammenfassung
-     * ("aggregated over N cores") nicht nachvollziehbar. */
+    /* Physical cores are shown alongside the thread count because the
+     * summary's private levels have run with ONE thread per core since
+     * 0.7.0 - without this number, the summary's footer line
+     * ("aggregated over N cores") wouldn't make sense. */
     if (topo && topo->valid && topo->phys_cores != threads)
         printf(GRAY "  +- " RESET "Threads     " CYAN "%d%s" RESET
                GRAY "  (%d physical core%s)\n" RESET,
@@ -2678,9 +2676,9 @@ static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads,
     {
         char gov[64];
         detect_governor(gov, sizeof(gov));
-        /* "performance" ist die Voraussetzung fuer reproduzierbare
-         * Bandbreitenwerte - bei allem anderen entscheidet die
-         * Hochtaktlatenz mit. */
+        /* "performance" is the precondition for reproducible bandwidth
+         * values - with anything else, ramp-up latency also plays a
+         * role in the result. */
         if (gov[0]) {
             if (strcmp(gov, "performance") == 0)
                 printf(GRAY "  +- " RESET "Governor    " CYAN "%s\n" RESET, gov);
@@ -2690,23 +2688,21 @@ static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads,
                        gov);
         }
     }
-    /* Die Seitengroesse bestimmt die TLB-Abdeckung und damit die
-     * Latenzwerte oberhalb weniger MiB: mit 4 KiB deckt ein
-     * 4096-Eintrag-TLB nur 16 MiB ab, jenseits davon misst die Kurve
-     * Page-Walks statt Cache. Ohne diese Zeile ist ein Screenshot mit
-     * 26,7 ns L3-Latenz nicht von einem Hardwareproblem zu
-     * unterscheiden.
-     * Vor der Allokation (pages_pending=1, Menue-/-y-Anzeige) ist der
-     * Modus grundsaetzlich noch nicht bekannt - unter Linux entscheidet
-     * der Kernel erst beim tatsaechlichen Einpagen der Puffer. "pending"
-     * statt "unknown" macht den Unterschied zu einem echten
-     * Erkennungsfehlschlag klar: hier wurde noch gar nichts geprueft,
-     * das Ergebnis folgt in der Zusammenfassung. Eine Sonden-Allokation
-     * nur fuer diese Zeile waere keine verlaessliche Vorschau - eine
-     * kleine Sonde sagt nichts ueber das Schicksal der eigentlichen,
-     * viel groesseren Puffer, und eine gleich grosse Sonde wuerde genau
-     * den Speicheraufwand verursachen, den der Latency-Only-Modus
-     * eigentlich vermeiden soll. */
+    /* Page size determines TLB coverage and thus the latency values
+     * above a few MiB: at 4 KiB, a 4096-entry TLB covers only 16 MiB,
+     * beyond that the curve measures page walks instead of cache.
+     * Without this line, a screenshot showing 26.7 ns L3 latency can't
+     * be told apart from a hardware problem.
+     * Before allocation (pages_pending=1, menu/-y display), the mode is
+     * fundamentally not yet known - under Linux the kernel only
+     * decides once the buffers are actually faulted in. "pending"
+     * instead of "unknown" makes the difference from a genuine
+     * detection failure clear: nothing has been checked here yet, the
+     * result follows in the summary. A probe allocation just for this
+     * line would not be a reliable preview - a small probe says
+     * nothing about the fate of the actual, much larger buffers, and a
+     * same-sized probe would incur exactly the memory overhead that
+     * Latency-Only mode is meant to avoid in the first place. */
     if (pages_pending && g_page_mode == PAGE_UNKNOWN)
         printf(GRAY "  +- " RESET "Pages       " CYAN "pending" RESET
                GRAY "  (determined after allocation)\n" RESET);
@@ -2718,11 +2714,11 @@ static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads,
     printf(GRAY "  `- " RESET "Max Alloc   " CYAN "%zu MiB\n\n" RESET, max_mb);
 }
 
-/* Zeigt den aktuell gewaehlten Testumfang - gleicher Baum-Stil wie
- * print_sysinfo(), damit beide Bloecke optisch als zusammengehoerig
- * wahrgenommen werden. BENCH_SEC wird direkt als globale Variable
- * gelesen (bereits an mehreren Stellen im File so gehandhabt, z.B.
- * g_total/g_done), kein Parameter noetig. */
+/* Shows the currently selected test scope - same tree style as
+ * print_sysinfo(), so both blocks are perceived as visually related.
+ * BENCH_SEC is read directly as a global variable (already handled
+ * this way in several places in the file, e.g. g_total/g_done), no
+ * parameter needed. */
 static void print_testsettings(TestSet set) {
     printf(BOLD WHITE "  Actual Testsettings\n" RESET);
     printf(GRAY "  +- " RESET "Test Set    " CYAN "%s\n" RESET, set_name[set]);
@@ -2730,13 +2726,13 @@ static void print_testsettings(TestSet set) {
     printf(GRAY "  `- " RESET "Sections    " CYAN "%s\n\n" RESET, set_sections[set]);
 }
 
-/* Zeichnet die Test-Set-Auswahl (aktueller Eintrag in BOLD GREEN
- * hervorgehoben, analog zum RAMpage-Vorbild) sowie Tools- und
- * Control-Block. [8] bleibt bewusst unbelegt/unsichtbar - fuer
- * kuenftige Erweiterungen reserviert, aber noch nicht implementiert.
- * Kein Exit-Eintrag mehr (seit 0.7.6): das Fenster/Terminal einfach zu
- * schliessen erledigt dasselbe, eine eigene Menueoption dafuer war
- * ueberfluessig - Thread Count ruckt dadurch von [8] auf [9]. */
+/* Draws the test set selection (current entry highlighted in BOLD
+ * GREEN, analogous to the RAMpage template) as well as the Tools and
+ * Control blocks. [8] is deliberately left unassigned/invisible -
+ * reserved for future extensions, but not yet implemented. No more
+ * Exit entry (since 0.7.6): simply closing the window/terminal does
+ * the same thing, a dedicated menu option for that was superfluous -
+ * Thread Count thereby moves from [8] to [9]. */
 static void print_menu(TestSet set) {
     sep(0, 80);
     printf(BOLD WHITE "  Test Sets\n" RESET);
@@ -2761,24 +2757,26 @@ static void print_menu(TestSet set) {
     fflush(stdout);
 }
 
-/* Loescht Bildschirm + Scrollback und setzt den Cursor nach oben links -
- * das Menue wird bei jeder Eingabe komplett neu gezeichnet statt
- * angehaengt, sonst scrollt die Auswahl bei mehrfachem Umschalten aus
- * dem Bild. WICHTIG: darf ausschliesslich innerhalb der Menueschleife
- * aufgerufen werden. Nach [0] Start Test wird kein einziges Mal mehr
- * geloescht - sonst wuerden Testergebnisse nach Laufende weggewischt,
- * sobald man (was main() bewusst nicht tut) zurueck ins Menue ginge. */
+/* Clears the screen + scrollback and moves the cursor to the top left -
+ * the menu is completely redrawn on every input instead of being
+ * appended, otherwise the selection scrolls off screen after switching
+ * back and forth several times. IMPORTANT: must only ever be called
+ * inside the menu loop. Not a single time after [0] Start Test does it
+ * get called again - otherwise test results would be wiped once the
+ * run ends, should one (which main() deliberately does not) go back to
+ * the menu. */
 static void clear_screen(void) { printf("\033[2J\033[3J\033[H"); }
 
-/* ─── Fortschritt ────────────────────────────────────────────────── */
+/* ─── Progress ────────────────────────────────────────────────────── */
 static int g_total, g_done;
 static void progress(const char *mode, const char *op, const char *szlbl) {
     g_done++;
-    /* Label des laufenden Messpunktes festhalten - bench_note_spread()
-     * haengt es an den Streuungsrekord, damit die Warnung am Ende sagt,
-     * WO sie herkommt statt nur DASS etwas gestreut hat. */
-    /* fmt_size() richtet rechtsbuendig aus (" 16 KiB") - im Fliesstext
-     * waere das eine doppelte Luecke. */
+    /* Record the label of the currently running measurement point -
+     * bench_note_spread() attaches it to the spread record, so the
+     * warning at the end says WHERE it came from instead of just THAT
+     * something had spread. */
+    /* fmt_size() right-aligns (" 16 KiB") - in running text that would
+     * be a double gap. */
     const char *sz = szlbl;
     while (*sz == ' ') sz++;
     snprintf(g_cur_label, sizeof(g_cur_label), "%s %s @ %s", mode, op, sz);
@@ -2805,9 +2803,9 @@ static void print_bw_section(const char *title, BWRow *rows,
         double r = show_seq ? rows[i].seq_read  : rows[i].rnd_read;
         double w = show_seq ? rows[i].seq_write : rows[i].rnd_write;
         double c = show_seq ? rows[i].seq_copy  : rows[i].rnd_copy;
-        /* Farbe pro Zeile nach tatsaechlicher Cache-Ebene der Testgroesse -
-         * konsistent mit Zusammenfassung und Latenz-Kurve, statt eines
-         * pro Tabelle unabhaengigen Prozent-vom-Max-Schemas. */
+        /* Color per row follows the test size's actual cache level -
+         * consistent with the summary and latency curve, instead of an
+         * independent percent-of-max scheme per table. */
         const char *col = lvl_color[cache_level_of(TEST_SIZES[i], cache)];
         printf("  " GRAY "%-9s" RESET "  ", szlbl);
         printf("%s%8.3f     " RESET, col, r);
@@ -2819,7 +2817,7 @@ static void print_bw_section(const char *title, BWRow *rows,
 
 static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT],
                            const CacheInfo *cache, int min_idx) {
-    /* Labels passend zu LAT_SIZES[] */
+    /* Labels matching LAT_SIZES[] */
     const char *lat_labels[] = {
         " 16 KiB"," 32 KiB"," 48 KiB"," 64 KiB","128 KiB","256 KiB","512 KiB",
         "  1 MiB","  2 MiB","  4 MiB","  6 MiB","  8 MiB"," 12 MiB"," 16 MiB",
@@ -2829,15 +2827,14 @@ static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT],
     };
     double max_lat = 0;
     int measured = 0;
-    /* Groesster tatsaechlich gemessener Punkt der Kurve - LAT_SIZES ist
-     * aufsteigend sortiert, also der letzte Index, der nicht ueber
-     * max_alloc_bytes liegt. Nur an DIESEM Punkt wird der Seitenmodus
-     * verifiziert (siehe bench_latency()): im Latency-Only-Modus ist das
-     * die einzige Stelle im Programm, an der ein hinreichend grosser
-     * Puffer ueberhaupt existiert, um "grosse Seiten gewaehrt" von
-     * "nicht gewaehrt" zu unterscheiden. min_idx (DRAM Only) schneidet
-     * nur das UNTERE Ende ab, der groesste Punkt bleibt also unabhaengig
-     * davon derselbe. */
+    /* Largest actually measured point of the curve - LAT_SIZES is
+     * sorted ascending, so this is the last index not above
+     * max_alloc_bytes. The page mode is verified ONLY at THIS point
+     * (see bench_latency()): in Latency-Only mode this is the only
+     * place in the program where a large enough buffer even exists to
+     * distinguish "large pages granted" from "not granted". min_idx
+     * (DRAM Only) only cuts off the LOWER end, so the largest point
+     * stays the same regardless of it. */
     int last_idx = -1;
     for (int i = 0; i < N_LAT; i++)
         if (LAT_SIZES[i] <= max_alloc_bytes) last_idx = i;
@@ -2851,13 +2848,13 @@ static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT],
         if (out_lats[i] > max_lat) max_lat = out_lats[i];
     }
     sep(0, 80);
-    /* Bei heterogenem L3 ist der Zusatz keine Kosmetik: ohne ihn waere aus
-     * dem Screenshot nicht ersichtlich, auf welcher der beiden
-     * Cache-Domains die Kurve entstanden ist - und genau das war die
-     * Fehlerquelle, die das Pinning behebt. */
+    /* With heterogeneous L3, this addition isn't cosmetic: without it,
+     * the screenshot wouldn't show which of the two cache domains the
+     * curve came from - and that was exactly the source of error that
+     * pinning fixes. */
     if (cache->l3_min < cache->l3) {
-        /* fmt_size() padded auf feste Spaltenbreite - im Fliesstext
-         * ergaebe das doppelte Leerzeichen, daher hier abschneiden. */
+        /* fmt_size() pads to a fixed column width - in running text
+         * that would give double spaces, so it's trimmed here. */
         char big[16]; fmt_size(big, cache->l3);
         const char *bigp = big; while (*bigp == ' ') bigp++;
         printf(BOLD WHITE "  Latency Curve  " GRAY
@@ -2869,9 +2866,9 @@ static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT],
     for (int i = 0; i < N_LAT; i++) {
         if (out_lats[i] < 0) continue;
         double lat = out_lats[i];
-        /* Farbe nach tatsaechlicher Cache-Ebene der Testgroesse statt
-         * fixer ns-Schwellen - konsistent mit Bandbreitentabellen und
-         * Zusammenfassung. */
+        /* Color follows the test size's actual cache level instead of
+         * fixed ns thresholds - consistent with the bandwidth tables
+         * and the summary. */
         const char *color = lvl_color[cache_level_of(LAT_SIZES[i], cache)];
         printf("  " GRAY "%s" RESET "  %s%7.1f ns" RESET "  ", lat_labels[i], color, lat);
         bar(lat, max_lat, 32, color);
@@ -2885,24 +2882,24 @@ static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT],
     (void)measured;
 }
 
-/* ─── CSV-Export ─────────────────────────────────────────────────────
+/* ─── CSV export ──────────────────────────────────────────────────────
  *
- * Geschrieben wird ERST nach vollstaendigem Testlauf, direkt vor dem
- * Freigeben der Puffer - alle Werte liegen dann bereits in rows[],
- * lats[] und sum[] vor, es wird nichts nachgemessen. Ein
- * Schreibfehler (kein Schreibrecht im Arbeitsverzeichnis, volle Platte)
- * bricht den Lauf nicht ab: die Ergebnisse stehen zu diesem Zeitpunkt
- * schon vollstaendig im Terminal, ein Abbruch wuerde nur die
- * Bildschirmausgabe entwerten. Stattdessen Hinweiszeile.
+ * Written ONLY after the test run is fully complete, right before
+ * freeing the buffers - all values already sit in rows[], lats[], and
+ * sum[] at that point, nothing gets measured again. A write failure
+ * (no write permission in the working directory, disk full) doesn't
+ * abort the run: the results are already fully displayed in the
+ * terminal at that point, aborting would only devalue the on-screen
+ * output. A notice line is printed instead.
  *
- * Nicht gemessene Werte werden als LEERE Zelle geschrieben, nicht als
- * "n/a" oder 0: die Spaltenstruktur bleibt damit ueber alle Test-Sets
- * hinweg identisch (ein Latency-Only-Lauf hat dieselben Spalten wie ein
- * All-Tests-Lauf), und Tabellenkalkulationen ignorieren leere Zellen in
- * Diagrammen und Mittelwerten, waehrend 0 die Skalen verzerren wuerde. */
+ * Values that weren't measured are written as an EMPTY cell, not as
+ * "n/a" or 0: this keeps the column structure identical across all
+ * test sets (a Latency-Only run has the same columns as an All-Tests
+ * run), and spreadsheets ignore empty cells in charts and averages,
+ * while 0 would distort the scales. */
 
-/* ';' im Freitext (CPU-Modell, Kernel-String) wuerde die Spalten
- * verschieben - daher durch ',' ersetzt. */
+/* ';' in free text (CPU model, kernel string) would shift the
+ * columns - replaced with ',' for that reason. */
 static const char *csv_text(char *buf, size_t n, const char *s) {
     size_t i = 0;
     if (n == 0) return buf;
@@ -2911,9 +2908,9 @@ static const char *csv_text(char *buf, size_t n, const char *s) {
     return buf;
 }
 
-/* Zahl mit Dezimalkomma; negative Werte gelten als "nicht gemessen" und
- * ergeben eine leere Zelle. Die Ersetzung ist zulaessig, weil das
- * Programm die Locale nie umstellt und printf daher immer '.' liefert. */
+/* Number with a decimal comma; negative values count as "not measured"
+ * and produce an empty cell. The substitution is safe because the
+ * program never changes the locale, so printf always returns '.'. */
 static const char *csv_num(char *buf, size_t n, double v, int prec) {
     if (n == 0) return buf;
     if (v < 0) { buf[0] = '\0'; return buf; }
@@ -2922,9 +2919,9 @@ static const char *csv_num(char *buf, size_t n, double v, int prec) {
     return buf;
 }
 
-/* Groessenlabel ohne die Spaltenpolsterung von fmt_size_precise() und
- * ebenfalls mit Dezimalkomma (z.B. "1,5 GiB"). Die maschinenlesbare
- * Groesse steht ohnehin als Byte-Zahl in der Nachbarspalte. */
+/* Size label without the column padding of fmt_size_precise(), also
+ * with a decimal comma (e.g. "1,5 GiB"). The machine-readable size is
+ * already available as a byte count in the adjacent column anyway. */
 static const char *csv_size(char *buf, size_t n, size_t sz) {
     char tmp[16];
     fmt_size_precise(tmp, sz);
@@ -2935,8 +2932,8 @@ static const char *csv_size(char *buf, size_t n, size_t sz) {
     return buf;
 }
 
-/* Rueckgabe: 1 = Verzeichnis existiert danach. EEXIST ist der Normalfall
- * ab dem zweiten Lauf und kein Fehler. */
+/* Return value: 1 = directory exists afterward. EEXIST is the normal
+ * case from the second run on and not an error. */
 static int ensure_dir(const char *path) {
 #ifdef _WIN32
     if (_mkdir(path) == 0) return 1;
@@ -2946,9 +2943,10 @@ static int ensure_dir(const char *path) {
     return (errno == EEXIST);
 }
 
-/* Dateiname: RAMmler_TTMMJJ_HHMM.csv (12.08.26 15:52 -> 120826_1552).
- * Beide Zeitstempel entstehen aus EINEM time()-Aufruf, sonst koennten
- * Dateiname und Kopfzeile bei einem Minutenwechsel auseinanderlaufen. */
+/* Filename: RAMmler_DDMMYY_HHMM.csv (12.08.26 15:52 -> 120826_1552).
+ * Both timestamps come from a SINGLE time() call, otherwise the
+ * filename and header line could drift apart across a minute
+ * boundary. */
 static void log_stamps(char *fname, size_t nf, char *human, size_t nh) {
     time_t t = time(NULL);
     struct tm *tmv = localtime(&t);
@@ -2961,10 +2959,10 @@ static void log_stamps(char *fname, size_t nf, char *human, size_t nh) {
     strftime(human, nh, "%d.%m.%Y %H:%M:%S", tmv);
 }
 
-/* Zwei Laeufe innerhalb derselben Minute wuerden sonst auf denselben
- * Dateinamen fallen und der zweite den ersten ueberschreiben - genau der
- * Fall bei kurzen -fast-Vergleichslaeufen. Bei Kollision wird "_2",
- * "_3", ... angehaengt; das Grundschema bleibt unveraendert. */
+/* Two runs within the same minute would otherwise land on the same
+ * filename and the second would overwrite the first - exactly the
+ * case with short -fast comparison runs. On collision, "_2", "_3", ...
+ * is appended; the base scheme stays unchanged. */
 static void log_path(char *out, size_t n, const char *dir, const char *stamp) {
     snprintf(out, n, "%s/RAMmler_%s.csv", dir, stamp);
     for (int i = 2; i < 100; i++) {
@@ -2975,10 +2973,10 @@ static void log_path(char *out, size_t n, const char *dir, const char *stamp) {
     }
 }
 
-/* Kopfblock - in BEIDEN Dateien identisch, damit auch die reine
- * Zusammenfassung ohne die Vollversion interpretierbar bleibt (Screenshot-
- * Ersatz: CPU, Cache-Groessen, Threadzahl und ISA-Level bestimmen die
- * Zahlen mindestens so stark wie der RAM selbst). */
+/* Header block - identical in BOTH files, so the summary-only file
+ * stays interpretable without the full version too (screenshot
+ * substitute: CPU, cache sizes, thread count, and ISA level shape the
+ * numbers at least as much as the RAM itself). */
 static void csv_write_meta(FILE *f, const CacheInfo *c, const Topology *topo,
                             int threads, int threads_manual, TestSet set,
                             size_t max_mb, const char *stamp_human) {
@@ -2997,9 +2995,9 @@ static void csv_write_meta(FILE *f, const CacheInfo *c, const Topology *topo,
     fprintf(f, "Kernel;%s\n", csv_text(t1, sizeof(t1), t2));
     fprintf(f, "Cache L1;%s\n", csv_size(s1, sizeof(s1), c->l1));
     fprintf(f, "Cache L2;%s\n", csv_size(s2, sizeof(s2), c->l2));
-    /* Bei heterogenen CCDs beide Werte, analog zum System-Block auf dem
-     * Bildschirm - ohne den Zusatz waere aus der Datei nicht ersichtlich,
-     * dass nur ein Teil der Kerne den grossen L3 sieht. */
+    /* Both values for heterogeneous CCDs, analogous to the system
+     * block on screen - without this addition, the file wouldn't show
+     * that only part of the cores see the large L3. */
     if (c->l3_min < c->l3) {
         char s4[32];
         fprintf(f, "Cache L3;%s + %s\n",
@@ -3010,10 +3008,10 @@ static void csv_write_meta(FILE *f, const CacheInfo *c, const Topology *topo,
     fprintf(f, "Cache L3 total;%s\n", csv_size(s1, sizeof(s1), c->l3_total));
     fprintf(f, "Threads;%d (%s)\n", threads,
             threads_manual ? "manual" : "auto-detected");
-    /* Physische Kerne und Seitenmodus gehoeren in den Kopf, weil beide
-     * die Zahlen darunter direkt bestimmen: die Kernzahl die Aggregation
-     * der privaten Ebenen, der Seitenmodus die Latenz oberhalb der
-     * TLB-Abdeckung. */
+    /* Physical cores and page mode belong in the header because both
+     * directly determine the numbers below: core count the aggregation
+     * of the private levels, page mode the latency above TLB
+     * coverage. */
     if (topo)
         fprintf(f, "Physical cores;%d%s\n", topo->phys_cores,
                 topo->valid ? "" : " (topology not detected)");
@@ -3029,15 +3027,16 @@ static void csv_write_meta(FILE *f, const CacheInfo *c, const Topology *topo,
     fprintf(f, "Test Set;%s\n", set_name[set]);
     fprintf(f, "Time/Test;%s s\n", csv_num(num, sizeof(num), BENCH_SEC, 1));
     fprintf(f, "Max Alloc;%llu MiB\n", (unsigned long long)max_mb);
-    /* Guetemass des Laufs. Gehoert in den Kopf, damit beim spaeteren
-     * Vergleich zweier Dateien sofort ersichtlich ist, ob beide gleich
-     * belastbar sind. Zwei Zeilen: der typische Punkt entscheidet ueber
-     * die Belastbarkeit, der schlechteste sagt, wo es unruhig war.
+    /* Quality metric of the run. Belongs in the header so that when
+     * two files are compared later, it's immediately clear whether
+     * both are equally trustworthy. Two lines: the typical point
+     * decides trustworthiness, the worst one says where things got
+     * noisy.
      *
-     * Die Schluessel nennen das Verfahren und wechseln mit ihm - 0.7.3
-     * von Spannweite auf IQR, 0.7.5 vom Einzelthread auf das
-     * Thread-Aggregat. Aeltere Dateien haben dadurch andere Schluessel
-     * und werden nicht versehentlich gegen die neuen Werte gestellt. */
+     * The keys name the method and change along with it - 0.7.3 from
+     * spread to IQR, 0.7.5 from single thread to thread aggregate.
+     * Older files thus have different keys and don't accidentally get
+     * compared against the new values. */
     {
         char where[80];
         int typ = spread_typical();
@@ -3049,8 +3048,8 @@ static void csv_write_meta(FILE *f, const CacheInfo *c, const Topology *topo,
     fprintf(f, "\n");
 }
 
-/* Zusammenfassung - steht in beiden Dateien, in summary_logs als
- * einziger Datenblock. */
+/* Summary - present in both files, the only data block in
+ * summary_logs. */
 static void csv_write_summary(FILE *f, const SumRow *sum) {
     char sz[32], n1[32], n2[32], n3[32], n4[32], n5[32], n6[32], n7[32];
     fprintf(f, "Summary (bandwidth in GB/s, latency in ns)\n");
@@ -3066,8 +3065,9 @@ static void csv_write_summary(FILE *f, const SumRow *sum) {
         if (bw) fprintf(f, "%d;", sum[l].threads);
         else    fprintf(f, ";");
         fprintf(f, "%s;", sum[l].priv ? "private" : "shared");
-        /* Einzelne Felder statt der ganzen Gruppe pruefen: die NT-Zeile
-         * hat nur Write und Copy, alles andere bleibt leer. */
+        /* Check individual fields instead of the whole group: the
+         * NT row only has Write and Copy, everything else stays
+         * empty. */
         fprintf(f, "%s;%s;%s;%s;%s;%s;%s\n",
                 csv_num(n1, sizeof(n1), bw ? b->seq_read  : -1.0, 3),
                 csv_num(n2, sizeof(n2), bw ? b->seq_write : -1.0, 3),
@@ -3077,9 +3077,9 @@ static void csv_write_summary(FILE *f, const SumRow *sum) {
                 csv_num(n6, sizeof(n6), bw ? b->rnd_copy  : -1.0, 3),
                 csv_num(n7, sizeof(n7), sum[l].lat, 2));
     }
-    /* Ohne diese Hinweise waeren zwei Spalten missverstaendlich: bei
-     * L1/L2 steht in Size die Groesse JE KERN, und die Copy-Werte zaehlen
-     * beide Richtungen. */
+    /* Without these notes, two columns would be misleading: for L1/L2,
+     * Size holds the size PER CORE, and the Copy values count both
+     * directions. */
     fprintf(f, "Note;L1/L2 size is per core (private buffer), "
                "aggregate = sum over cores\n");
     fprintf(f, "Note;levels measured at %d%% of cache size; "
@@ -3089,9 +3089,9 @@ static void csv_write_summary(FILE *f, const SumRow *sum) {
                "write/copy only\n");
 }
 
-/* Vollstaendige Sweep-Tabelle. Sequential und Random stehen in EINER
- * Tabelle nebeneinander statt in zwei Bloecken - beide teilen sich die
- * Groessenachse, so laesst sich je Zeile direkt vergleichen. */
+/* Complete sweep table. Sequential and random sit side by side in ONE
+ * table instead of two blocks - both share the size axis, so each row
+ * can be compared directly. */
 static void csv_write_bandwidth(FILE *f, const BWRow *rows, const CacheInfo *c) {
     char sz[32], n1[32], n2[32], n3[32], n4[32], n5[32], n6[32];
     fprintf(f, "Bandwidth sweep (GB/s)\n");
@@ -3110,11 +3110,10 @@ static void csv_write_bandwidth(FILE *f, const BWRow *rows, const CacheInfo *c) 
                 csv_num(n5, sizeof(n5), rows[i].rnd_write, 3),
                 csv_num(n6, sizeof(n6), rows[i].rnd_copy,  3));
     }
-    /* Die Zeilenbeschriftung nennt die GESAMTgroesse; welche Cache-Ebene
-     * ein Thread tatsaechlich trifft, bestimmt Groesse/Threads. Ohne den
-     * Hinweis wuerde die Level-Spalte in der Datei ueberinterpretiert -
-     * genau der Punkt, weswegen die Zusammenfassung seit v6.0
-     * eigenstaendig misst. */
+    /* The row label states the TOTAL size; which cache level a thread
+     * actually hits is determined by size/threads. Without this note,
+     * the Level column in the file would be over-interpreted - exactly
+     * the reason the summary has measured independently since v6.0. */
     fprintf(f, "Note;Level refers to total size; each thread works on "
                "size/threads (see summary for per-level measurements)\n");
 }
@@ -3133,8 +3132,8 @@ static void csv_write_latency(FILE *f, const double *lats, const CacheInfo *c) {
     }
 }
 
-/* Schreibt beide Dateien. Rueckgabe: 1 = beide geschrieben, 0 = mindestens
- * eine nicht (Pfade in out_* sind dann nur teilweise gefuellt). */
+/* Writes both files. Return value: 1 = both written, 0 = at least one
+ * wasn't (the paths in out_* are then only partially filled in). */
 static int csv_write_logs(const BWRow *rows, const double *lats,
                            const SumRow *sum, const CacheInfo *cache,
                            const Topology *topo,
@@ -3163,13 +3162,13 @@ static int csv_write_logs(const BWRow *rows, const double *lats,
         FILE *f = fopen(out_full, "w");
         if (f) {
             csv_write_meta(f, cache, topo, threads, threads_manual, set, max_mb, human);
-            /* Bloecke, zu denen es keine Messung gab, entfallen ganz -
-             * eine Kopfzeile ohne Datenzeilen darunter waere in einer
-             * Tabellenkalkulation nur irrefuehrend. Summary Only laesst
-             * run_seq/run_rnd/run_lat absichtlich gesetzt (die
-             * Zusammenfassung braucht alle drei), overspringt aber die
-             * Sweep-Tabelle und Latenzkurve selbst - run_sweep faengt
-             * genau diesen Fall zusaetzlich ab. */
+            /* Blocks with no corresponding measurement are omitted
+             * entirely - a header line with no data rows beneath it
+             * would only be misleading in a spreadsheet. Summary Only
+             * deliberately leaves run_seq/run_rnd/run_lat set (the
+             * summary needs all three), but skips the sweep table and
+             * latency curve themselves - run_sweep additionally
+             * catches exactly this case. */
             if ((run_seq || run_rnd) && run_sweep) {
                 csv_write_bandwidth(f, rows, cache);
                 fprintf(f, "\n");
@@ -3187,12 +3186,13 @@ static int csv_write_logs(const BWRow *rows, const double *lats,
 }
 
 #ifdef _WIN32
-/* Windows-Konsolen unterstuetzen ANSI-Escape-Codes erst nach explizitem
- * Opt-in (Windows 10+) - ohne das erscheinen die Farbcodes als Rohtext.
- * Zusaetzlich steht die Ausgabe-Codepage standardmaessig NICHT auf UTF-8
- * (meist 850/1252) -> die UTF-8-kodierten Box-/Balkenzeichen (─═█░ etc.)
- * im Programm wuerden sonst als Mojibake fehlinterpretiert. CP_UTF8 behebt
- * das. Gleiches Muster wie schon in RAMpage (ram_enable_ansi_console). */
+/* Windows consoles only support ANSI escape codes after an explicit
+ * opt-in (Windows 10+) - without it, the color codes show up as raw
+ * text. Additionally, the output codepage does NOT default to UTF-8
+ * (usually 850/1252) -> the program's UTF-8-encoded box/bar characters
+ * (─═█░ etc.) would otherwise be misrendered as mojibake. CP_UTF8 fixes
+ * that. Same pattern already used in RAMpage
+ * (ram_enable_ansi_console). */
 static void enable_ansi_console(void) {
     SetConsoleOutputCP(CP_UTF8);
     HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -3202,31 +3202,31 @@ static void enable_ansi_console(void) {
     SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
 }
 
-/* Senkt das Risiko, dass der Windows-Scheduler waehrend eines
- * Messfensters einen Hintergrundprozess vorzieht. ABOVE_NORMAL statt
- * HIGH/REALTIME: laeuft ohne Admin-Rechte und ohne UAC-Prompt, betrifft
- * nur den eigenen Prozess und endet automatisch mit ihm - kein
- * Registry-Eintrag, kein manuelles Zuruecksetzen noetig.
+/* Lowers the risk of the Windows scheduler preferring a background
+ * process during a measurement window. ABOVE_NORMAL instead of
+ * HIGH/REALTIME: runs without admin rights and without a UAC prompt,
+ * only affects our own process, and ends automatically with it - no
+ * registry entry, no manual reset needed.
  *
- * Bewusst NICHT als Image-File-Execution-Options-Eintrag (Idee aus
- * debug/IFEO Test.bat, verworfen): IFEO-Schluessel haengen am
- * Programmnamen, nicht am Pfad - bei einer versionierten Datei
- * (RAMmler_<version>.exe) wuerde jeder Versionssprung den Eintrag
- * verwaisen lassen. Der In-Prozess-Aufruf hat dieses Problem nicht.
+ * Deliberately NOT an Image File Execution Options entry (idea from
+ * debug/IFEO Test.bat, rejected): IFEO keys are tied to the program
+ * name, not the path - with a versioned file
+ * (RAMmler_<version>.exe), every version bump would orphan the entry.
+ * The in-process call doesn't have this problem.
  *
- * Fehlschlag wird ignoriert: Normalprioritaet ist ein voellig
- * brauchbarer Fallback, keine Fehlermeldung noetig. */
+ * A failure is ignored: normal priority is a perfectly usable
+ * fallback, no error message needed. */
 static void raise_process_priority(void) {
     SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
 }
 #endif
 
 #ifdef _WIN32
-/* Ohne das schliesst sich das Konsolenfenster bei Doppelklick-Start sofort
- * nach Programmende - der Nutzer sieht das Ergebnis nie. Wird an jedem
- * Exit-Pfad in main() aufgerufen (frueher Abbruch, Allokationsfehler,
- * regulaeres Ende). Unter Linux nicht noetig, da dort ueblicherweise aus
- * einem bereits offenen Terminal heraus gestartet wird. */
+/* Without this, the console window closes immediately after the
+ * program ends when started by double-click - the user never sees the
+ * result. Called at every exit path in main() (early abort, allocation
+ * failure, regular end). Not needed under Linux, since it's usually
+ * started from an already-open terminal there. */
 static void win_pause_exit(void) {
     printf(GRAY "\n  Press any key to exit..." RESET);
     fflush(stdout);
@@ -3234,21 +3234,20 @@ static void win_pause_exit(void) {
 }
 #endif
 
-/* Interaktives Menue (loest die alte "Start test? [y/N]"-Abfrage ab) -
- * zeichnet bei jeder Eingabe komplett neu, erlaubt Umschalten des
- * Test-Sets per [1]-[4], startet per [0], beendet per [9]. Rueckgabe:
- * 1 = Start Test, 0 = Exit oder EOF.
- * EOF-Behandlung ist kein Nice-to-have: ohne sie wuerde fgets() bei
- * geschlossenem/umgeleitetem stdin (z.B. `./RAMmler < /dev/null`, Pipes,
- * CI-Laeufe ohne TTY) dauerhaft 0 Bytes liefern - die Schleife wuerde
- * endlos drehen und eine CPU voll auslasten, statt sauber zu beenden. */
-/* Menuepunkt [8] - die Threadzahl war bisher nur ueber -t erreichbar.
- * Seit v6.0 bestimmt sie mit, welche Cache-Ebene die Sweep-Tabelle je
- * Zeile trifft (Chunk = Groesse/Threads) und wie breit die
- * L1/L2-Zusammenfassung aggregiert - damit wird sie zur zentralen
- * Stellschraube und gehoert erreichbar, ohne die Kommandozeile zu
- * kennen. Rueckgabe: neue Threadzahl, oder die alte bei ungueltiger
- * bzw. leerer Eingabe. */
+/* Interactive menu (replaces the old "Start test? [y/N]" prompt) -
+ * fully redraws on every input, allows switching the test set via
+ * [1]-[4], starts via [0], quits via [9]. Return value: 1 = start
+ * test, 0 = exit or EOF.
+ * EOF handling isn't a nice-to-have: without it, fgets() would return
+ * 0 bytes indefinitely with closed/redirected stdin (e.g.
+ * `./RAMmler < /dev/null`, pipes, CI runs without a TTY) - the loop
+ * would spin forever and max out a CPU instead of exiting cleanly. */
+/* Menu item [8] - the thread count used to only be reachable via -t.
+ * Since v6.0 it also determines which cache level each row of the
+ * sweep table hits (chunk = size/threads) and how broadly the L1/L2
+ * summary aggregates - making it a central knob that should be
+ * reachable without knowing the command line. Return value: the new
+ * thread count, or the old one on invalid or empty input. */
 static int prompt_thread_count(int current, int hw_threads) {
     char line[64];
     printf("\n");
@@ -3293,16 +3292,16 @@ static int menu_loop(size_t max_mb, const CacheInfo *cache, const Topology *topo
             case '7': *set = SET_SUM5; break;
             case '9': {
                 int nt = prompt_thread_count(*threads, hw_threads);
-                /* Nur als "manual" markieren, wenn sich der Wert
-                 * tatsaechlich von der Erkennung unterscheidet - sonst
-                 * behauptet der System-Block eine manuelle Wahl, wo der
-                 * Nutzer nur bestaetigt hat. */
+                /* Only mark as "manual" if the value actually differs
+                 * from detection - otherwise the system block would
+                 * claim a manual choice where the user just
+                 * confirmed. */
                 *threads = nt;
                 *threads_manual = (nt != hw_threads);
                 break;
             }
             case '0': return 1;
-            default:  break;  /* ungueltige Eingabe - Menue wird neu gezeichnet */
+            default:  break;  /* invalid input - menu gets redrawn */
         }
     }
 }
@@ -3314,17 +3313,16 @@ int main(int argc, char *argv[]) {
     enable_ansi_console();
     raise_process_priority();
 #endif
-    /* Default folgt der groessten Testgroesse (seit v6.1 2 GiB statt
-     * 4 GiB) - ein hoeheres Limit wuerde nur eine groessere Zahl im
-     * System-Block anzeigen, ohne dass eine Testgroesse davon Gebrauch
-     * macht. */
+    /* Default follows the largest test size (2 GiB instead of 4 GiB
+     * since v6.1) - a higher limit would only show a bigger number in
+     * the system block without any test size making use of it. */
     size_t  max_mb          = 2048;
     int     fast            = 0;
     int     skip_menu       = 0;
     int     threads_override = 0;
-    /* CSV-Protokoll ist Standardverhalten - --nolog fuer Laeufe, die
-     * nichts im Dateisystem hinterlassen sollen (schreibgeschuetztes
-     * Verzeichnis, wiederholte Skript-Laeufe, Fremdrechner). */
+    /* CSV logging is the default behavior - --nolog for runs that
+     * shouldn't leave anything on the filesystem (read-only directory,
+     * repeated script runs, someone else's machine). */
     int     write_logs      = 1;
     TestSet set             = SET_ALL;
     for (int i = 1; i < argc; i++) {
@@ -3361,16 +3359,17 @@ int main(int argc, char *argv[]) {
             max_mb = (size_t)atoi(argv[i]);
     }
     if (fast) BENCH_SEC = 0.5;
-    /* Kein srand() mehr: seit 0.7.0 nutzen sowohl die Latenzkette als
-     * auch die Random-Zeigerketten splitmix64 mit festem, lokalem Seed.
-     * Damit sind die Permutationen weiterhin ueber Laeufe hinweg
-     * reproduzierbar (Regressionsvergleiche bleiben moeglich), aber
-     * unabhaengig vom globalen libc-Zustand und threadsicher - mehrere
-     * Worker bauen ihre Ketten gleichzeitig auf. */
+    /* No more srand(): since 0.7.0 both the latency chain and the
+     * random pointer chains use splitmix64 with a fixed, local seed.
+     * This keeps the permutations reproducible across runs (regression
+     * comparisons remain possible), but independent of global libc
+     * state and thread-safe - several workers build their chains at
+     * the same time. */
 
-    /* Kernanzahl: -t/--threads override, sonst automatische Erkennung.
-     * Obergrenze 256 als Sicherheitsnetz gegen die VLA-basierten Thread-
-     * Arrays in run_*_mt() bei versehentlicher Fehleingabe. */
+    /* Core count: -t/--threads override, otherwise automatic
+     * detection. Upper bound of 256 as a safety net against the
+     * VLA-based thread arrays in run_*_mt() in case of accidental
+     * bad input. */
     int threads = (threads_override > 0) ? threads_override : detect_core_count();
     if (threads < 1)   threads = 1;
     if (threads > MAX_THREADS) threads = MAX_THREADS;
@@ -3390,52 +3389,51 @@ int main(int argc, char *argv[]) {
     }
 
     CacheInfo cache = detect_cache_sizes();
-    /* Die Topologie wird VOR jeder Messung ermittelt: sie bestimmt die
-     * Threadzahl der privaten Ebenen, die Kernzuordnung aller Worker und
-     * die L3-Domain-Aufteilung. Bei unvollstaendiger Erkennung
-     * (topo.valid == 0) faellt alles auf "ein Kern je Thread, eine
-     * Domain" zurueck, was dem Verhalten bis v6.1 entspricht - der
-     * System-Block weist das aus. */
+    /* Topology is determined BEFORE any measurement: it dictates the
+     * thread count of the private levels, the core assignment of all
+     * workers, and the L3 domain split. With incomplete detection
+     * (topo.valid == 0), everything falls back to "one core per
+     * thread, one domain", matching behavior up to v6.1 - the system
+     * block reports that. */
     Topology  topo  = detect_topology(&cache, detect_core_count());
 
-    /* Fairness-Punkt fuer den DRAM-Vergleich: 8x L3-Groesse. Damit
-     * bekommen unterschiedliche L3-Groessen (z.B. 96 MiB beim 9800X3D
-     * vs. 16 MiB beim 8700F) einen proportional vergleichbaren
-     * Messpunkt in der Zusammenfassung, statt einfach "die groesste
-     * verfuegbare Test-Size" zu nehmen. Bewusst 8x statt 16x: bei 16x
-     * liegen die resultierenden Latenzwerte spuerbar hoeher als das, was
-     * Tools wie AIDA64 fuer denselben RAM anzeigen (dort meist naeher an
-     * echten JEDEC-Timings statt sehr tief im DRAM-Bereich gemessen) -
-     * ein weniger informierter Nutzer koennte faelschlich denken, die
-     * eigene Konfiguration sei schlechter als sie ist. 8x liegt immer
-     * noch sicher jenseits der L3-Grenze (also echt im DRAM-Bereich),
-     * aber naeher an vergleichbaren Referenzwerten. */
-    /* Bezugsgroesse ist die AGGREGIERTE L3-Menge, nicht die groesste
-     * einzelne Domain: auf Mehr-CCD-CPUs verteilt sich ein geteilter
-     * Puffer ueber alle CCDs, es steht also die Summe aller L3-Caches
-     * als Fangnetz zur Verfuegung. Beim 9950X3D (96 + 32 MiB) ergab der
-     * alte Bezug auf 96 MiB einen Puffer von 768 MiB, von dem je CCD nur
-     * 384 MiB gegen 96 bzw. 32 MiB L3 standen - zu wenig Ueberzeichnung.
-     * Sichtbare Folge: der DRAM-SeqRead lag mit 105,3 GB/s ueber dem
-     * theoretischen Maximum von 102,4 GB/s fuer DDR5-6400 Dual-Channel,
-     * war also nachweislich noch teilweise cache-resident. Mit 8 x
-     * 128 MiB = 1 GiB stimmt das Verhaeltnis. */
+    /* Fairness point for the DRAM comparison: 8x L3 size. This gives
+     * different L3 sizes (e.g. 96 MiB on the 9800X3D vs. 16 MiB on the
+     * 8700F) a proportionally comparable measurement point in the
+     * summary, instead of simply taking "the largest available test
+     * size". Deliberately 8x instead of 16x: at 16x the resulting
+     * latency values come in noticeably higher than what tools like
+     * AIDA64 show for the same RAM (which usually measure closer to
+     * real JEDEC timings rather than very deep in the DRAM range) - a
+     * less informed user could mistakenly think their own
+     * configuration is worse than it is. 8x still lies safely beyond
+     * the L3 boundary (i.e. genuinely in the DRAM range), but closer to
+     * comparable reference values. */
+    /* The reference size is the AGGREGATE L3 amount, not the largest
+     * single domain: on multi-CCD CPUs, a shared buffer spreads across
+     * all CCDs, so the sum of all L3 caches is available as a safety
+     * net. On the 9950X3D (96 + 32 MiB), the old reference to 96 MiB
+     * produced a 768-MiB buffer, of which each CCD only had 384 MiB
+     * against 96 or 32 MiB of L3 respectively - too little overshoot.
+     * Visible consequence: DRAM SeqRead came in at 105.3 GB/s, above
+     * the theoretical maximum of 102.4 GB/s for DDR5-6400 dual-channel,
+     * so it was demonstrably still partly cache-resident. With
+     * 8 x 128 MiB = 1 GiB the ratio is correct. */
     size_t dram_target = cache.l3_total * 8;
     if (dram_target > max_size) dram_target = max_size;
     int dram_valid = (dram_target > cache.l3_total);
 
-    /* Menue vs. Skriptbetrieb: -y ueberspringt das interaktive Menue und
-     * startet direkt mit dem per -s gewaehlten (oder per Default:
-     * SET_ALL) Test-Set - z.B. "-y -s rnd" fuer einen vollautomatischen
-     * Random-Only-Lauf ohne Interaktion. Ohne -y entscheidet menu_loop()
-     * sowohl ueber das Set als auch darueber, ob ueberhaupt gestartet
-     * wird (EOF, z.B. Strg+D, beendet hier sauber, ohne dass ueberhaupt
-     * ein Puffer alloziert wurde - seit 0.7.6 der einzige Weg aus dem
-     * Menue ohne [0] Start Test, ein eigener Exit-Menuepunkt entfiel).
-     * Da menu_loop() Header+Sysinfo selbst zeichnet, werden sie im
-     * Skriptbetrieb (-y) hier manuell einmal ausgegeben - sonst fehlt
-     * bei automatisierten Laeufen jeglicher Hardware-Kontext im
-     * Output. */
+    /* Menu vs. scripted operation: -y skips the interactive menu and
+     * starts directly with the test set chosen via -s (or SET_ALL by
+     * default) - e.g. "-y -s rnd" for a fully automated Random-Only run
+     * with no interaction. Without -y, menu_loop() decides both the
+     * set and whether to start at all (EOF, e.g. Ctrl+D, exits cleanly
+     * here without any buffer ever being allocated - since 0.7.6 the
+     * only way out of the menu besides [0] Start Test, since a
+     * dedicated Exit menu item was removed). Since menu_loop() draws
+     * the header+sysinfo itself, they're printed manually once here in
+     * scripted mode (-y) - otherwise automated runs would have no
+     * hardware context in the output at all. */
     if (skip_menu) {
         print_header();
         print_sysinfo(max_mb, &cache, threads, threads_manual, &topo, 1);
@@ -3459,36 +3457,34 @@ int main(int argc, char *argv[]) {
                    || set == SET_SUM || set == SET_SUM5);
     int run_lat = (set == SET_ALL || set == SET_LAT || set == SET_DRAM
                    || set == SET_SUM || set == SET_SUM5);
-    /* DRAM Only beschraenkt Sweep-Tabelle UND Latenzkurve auf den
-     * letzten noch als L1/L2/L3 klassifizierten Punkt plus alle
-     * folgenden DRAM-Punkte (dram_range_start()), und die
-     * Zusammenfassung auf die DRAM-/DRAM-NT-Zeile - L1/L2/L3 werden dort
-     * uebersprungen. run_seq/run_rnd/run_lat bleiben alle drei gesetzt,
-     * denn im DRAM-Bereich soll wie bei All Tests jede Metrik laufen,
-     * nur eben nicht ueber den vollen Groessenbereich. */
+    /* DRAM Only restricts both the sweep table AND the latency curve
+     * to the last point still classified as L1/L2/L3 plus all
+     * following DRAM points (dram_range_start()), and the summary to
+     * the DRAM/DRAM-NT row - L1/L2/L3 are skipped there.
+     * run_seq/run_rnd/run_lat all stay set, since every metric should
+     * still run in the DRAM range just like in All Tests, just not
+     * over the full size range. */
     int dram_only = (set == SET_DRAM);
-    /* Summary Only und Summary x5 ueberspringen Sweep-Tabelle und
-     * Latenzkurve komplett - gemessen wird ausschliesslich die
-     * Zusammenfassung (bei x5 fuenfmal hintereinander, siehe
-     * repeat_count weiter unten). run_seq/run_rnd/run_lat bleiben
-     * gesetzt, weil die Zusammenfassung alle drei Metriktypen braucht;
-     * run_sweep steuert separat, ob die TEST_SIZES/LAT_SIZES-Schleifen
-     * ueberhaupt laufen. */
+    /* Summary Only and Summary x5 skip the sweep table and latency
+     * curve entirely - only the summary is measured (five times back
+     * to back for x5, see repeat_count below). run_seq/run_rnd/run_lat
+     * stay set because the summary needs all three metric types;
+     * run_sweep separately controls whether the TEST_SIZES/LAT_SIZES
+     * loops run at all. */
     int run_sweep = (set != SET_SUM && set != SET_SUM5);
-    /* [7] Summary x5: misst denselben Summary-Block mehrfach
-     * hintereinander im selben Prozess statt den Nutzer das Programm
-     * fuenfmal manuell neu starten zu lassen - z.B. um zu sehen, wie
-     * stark einzelne Laeufe auf einer vermeintlich ruhigen Maschine
-     * noch schwanken. Alle anderen Testsets messen genau einmal. */
+    /* [7] Summary x5: measures the same summary block multiple times
+     * back to back in the same process instead of making the user
+     * manually restart the program five times - e.g. to see how much
+     * individual runs still vary on a supposedly quiet machine. All
+     * other test sets measure exactly once. */
     int repeat_count = (set == SET_SUM5) ? SUM_REPEAT_COUNT : 1;
 
-    /* Puffer werden nur alloziert, wenn Sequential- oder Random-Tests
-     * ueberhaupt laufen - im Latency-Only-Modus alloziert
-     * bench_latency() ihren Speicher selbst, die hier sonst reservierten
-     * 2x Puffergroesse (Default: 2x 2 GiB) waeren komplett ungenutzt und
-     * wuerden den Modus auf RAM-knappen Systemen unnoetig einschraenken.
-     * free(NULL) ist unproblematisch, daher kein Sonderfall am Ende
-     * noetig. */
+    /* Buffers are only allocated if Sequential or Random tests run at
+     * all - in Latency-Only mode, bench_latency() allocates its own
+     * memory; the 2x buffer size otherwise reserved here (default: 2x
+     * 2 GiB) would go completely unused and would needlessly restrict
+     * that mode on RAM-constrained systems. free(NULL) is harmless, so
+     * no special case is needed at the end. */
     char *buf_a = NULL, *buf_b = NULL;
     if (run_seq || run_rnd) {
         buf_a = (char *)mem_alloc(max_size);
@@ -3504,27 +3500,26 @@ int main(int argc, char *argv[]) {
         }
         memset(buf_a, 0xAA, max_size);
         memset(buf_b, 0x55, max_size);
-        /* Erst nach dem Befuellen: unter Linux entscheidet der Kernel
-         * beim Einpagen, ob eine Region grosse Seiten bekommt. */
+        /* Only after filling: under Linux the kernel decides whether a
+         * region gets large pages when it's actually faulted in. */
         page_mode_verify(2 * max_size);
     } else {
-        /* Im Latency-Only-Modus alloziert bench_latency() selbst - hier
-         * gibt es also gar keinen Puffer, den page_mode_verify() pruefen
-         * koennte. Ein fruehe Aufruf mit expect_bytes=0 wuerde die
-         * Vergleichsformel in page_mode_verify() trivial erfuellen und
-         * IMMER "large pages" melden, unabhaengig davon, ob der Kernel
-         * tatsaechlich welche gewaehrt hat (0 >= 0 gilt immer). Die
-         * Verifikation passiert deshalb seit 0.7.0 stattdessen innerhalb
-         * von print_latency(), am groessten tatsaechlich gemessenen
-         * Punkt der Kurve - das ist der einzige Moment im
-         * Latency-Only-Modus, an dem ein hinreichend grosser Puffer
-         * ueberhaupt existiert. */
+        /* In Latency-Only mode, bench_latency() allocates its own
+         * memory - so there's no buffer here for page_mode_verify() to
+         * check. An early call with expect_bytes=0 would trivially
+         * satisfy the comparison formula in page_mode_verify() and
+         * ALWAYS report "large pages", regardless of whether the
+         * kernel actually granted any (0 >= 0 always holds).
+         * Verification therefore happens instead, since 0.7.0, inside
+         * print_latency(), at the largest actually measured point of
+         * the curve - that's the only moment in Latency-Only mode
+         * where a sufficiently large buffer exists at all. */
     }
 
-    /* DRAM Only: Sweep-Tabelle und Latenzkurve beginnen erst am letzten
-     * noch als L1/L2/L3 klassifizierten Punkt (Referenz fuer den
-     * Uebergang), danach folgen alle DRAM-Punkte. In jedem anderen
-     * Modus ist der Startindex 0 - keine Einschraenkung. */
+    /* DRAM Only: the sweep table and latency curve only start at the
+     * last point still classified as L1/L2/L3 (reference for the
+     * transition), followed by all DRAM points. In every other mode
+     * the start index is 0 - no restriction. */
     int dram_start     = dram_only ? dram_range_start(TEST_SIZES, N_SIZES, &cache) : 0;
     int lat_dram_start = dram_only ? dram_range_start(LAT_SIZES,  N_LAT,   &cache) : 0;
 
@@ -3533,36 +3528,35 @@ int main(int argc, char *argv[]) {
         for (int i = 0; i < N_SIZES; i++)
             if (TEST_SIZES[i] <= max_mb*MB && i >= dram_start) n_valid++;
 
-    /* Anzahl der tatsaechlich gemessenen Latenz-Groessen - print_latency()
-     * ueberspringt LAT_SIZES-Eintraege oberhalb max_size (und, seit
-     * 0.7.4, unterhalb lat_dram_start) stillschweigend (kein
-     * progress()-Aufruf), ein pauschales N_LAT wuerde den Zaehler daher
-     * nie ganz auf [N/N] auflaufen lassen. */
+    /* Number of latency sizes actually measured - print_latency()
+     * silently skips LAT_SIZES entries above max_size (and, since
+     * 0.7.4, below lat_dram_start) with no progress() call, so a flat
+     * N_LAT would keep the counter from ever fully reaching [N/N]. */
     int n_lat_valid = 0;
     if (run_sweep)
         for (int i = 0; i < N_LAT; i++)
             if (LAT_SIZES[i] <= max_size && i >= lat_dram_start) n_lat_valid++;
 
     int per_size = (run_seq ? 3 : 0) + (run_rnd ? 3 : 0);
-    /* sum_progress_steps() spiegelt die Ebenen-Logik der Messschleife
-     * exakt wider (siehe dort) - bis 0.7.3 nahm eine pauschale Formel
-     * vier gleich teure Ebenen an und uebersah dabei die DRAM-NT-Zeile
-     * als fuenfte, teilweise gemessene Ebene. */
+    /* sum_progress_steps() exactly mirrors the level logic of the
+     * measurement loop (see there) - up to 0.7.3 a flat formula
+     * assumed four equally costly levels and thereby overlooked the
+     * DRAM-NT row as a fifth, partially measured level. */
     int sum_steps = sum_progress_steps(&cache, &topo, threads, max_size,
                                        dram_target, dram_valid,
                                        run_seq, run_rnd, run_lat, dram_only);
     g_total = n_valid * per_size + (run_lat ? n_lat_valid : 0) + sum_steps;
 
-    /* Umschliesst Messung, Ausgabe und CSV-Protokollierung eines
-     * kompletten Laufs - fuer alle Testsets ausser Summary x5 genau ein
-     * Durchlauf. g_done und die Streuungsbuchfuehrung (spread_reset())
-     * muessen JE DURCHLAUF neu beginnen, sonst waeren Fortschrittszaehler
-     * und Stabilitaetsmeldung ab dem zweiten Lauf verfaelscht - Ersterer
-     * liefe ueber g_total hinaus, Letztere zeigte kumulierte statt
-     * lauf-eigene Werte. buf_a/buf_b, Cache-/Topologie-Erkennung und
-     * die oben berechneten dram_target/n_valid/g_total bleiben ueber
-     * alle Durchlaeufe hinweg unveraendert - nur echt neu zu messende
-     * Werte muessen zurueckgesetzt werden. */
+    /* Encloses measurement, output, and CSV logging of one complete
+     * run - exactly one pass for every test set except Summary x5.
+     * g_done and the spread bookkeeping (spread_reset()) must restart
+     * PER PASS, otherwise the progress counter and stability message
+     * would be skewed from the second run on - the former would run
+     * past g_total, the latter would show cumulative instead of
+     * per-run values. buf_a/buf_b, cache/topology detection, and the
+     * dram_target/n_valid/g_total computed above stay unchanged across
+     * all passes - only values that genuinely need to be remeasured
+     * get reset. */
     for (int rep = 0; rep < repeat_count; rep++) {
         g_done = 0;
         spread_reset();
@@ -3574,10 +3568,11 @@ int main(int argc, char *argv[]) {
         for (int i = 0; i < N_SIZES; i++) {
             size_t sz = TEST_SIZES[i];
             rows[i].valid = 0;
-            /* Alle Metrikfelder explizit auf -1.0, nicht uninitialisiert
-             * lassen - die Zusammenfassung liest diese Felder unabhaengig
-             * vom Test-Set und muss "nicht gemessen" sauber erkennen
-             * koennen (siehe BWRow-Definition weiter oben). */
+            /* All metric fields explicitly set to -1.0, not left
+             * uninitialized - the summary reads these fields
+             * regardless of the test set and must be able to cleanly
+             * recognize "not measured" (see the BWRow definition
+             * above). */
             rows[i].seq_read = rows[i].seq_write = rows[i].seq_copy = -1.0;
             rows[i].rnd_read = rows[i].rnd_write = rows[i].rnd_copy = -1.0;
             if (!run_sweep) continue;
@@ -3586,12 +3581,12 @@ int main(int argc, char *argv[]) {
             rows[i].valid = 1;
             char szlbl[16]; fmt_size(szlbl, sz);
 
-            /* Multi-Threading gilt fuer alle Cache-Ebenen inkl. L1/L2 (seit
-             * v4.6 Standardverhalten, zuvor nur oberhalb L2 mit optionalem
-             * -a-Flag). L1/L2 sind zwar pro-Kern-private Ressourcen, aber ein
-             * aggregierter Multi-Core-Wert ("N Kerne liefern gleichzeitig
-             * L1-resident Durchsatz") ist ein eigenstaendiges, valides Mass -
-             * nur eben ein anderes als "Durchsatz eines einzelnen Kerns". */
+            /* Multi-threading applies to all cache levels including L1/L2
+             * (default behavior since v4.6, previously only above L2 with
+             * an optional -a flag). L1/L2 are per-core private resources,
+             * but an aggregate multi-core value ("N cores simultaneously
+             * deliver L1-resident throughput") is its own valid metric -
+             * just a different one from "throughput of a single core". */
             int t = (threads > 1) ? threads : 1;
             WorkPlan plan;
             plan_split(&plan, sz, t, &topo);
@@ -3602,43 +3597,43 @@ int main(int argc, char *argv[]) {
                 progress("Sequential","Copy",  szlbl); rows[i].seq_copy  = run_copy_plan (&plan, seq_copy_bench,  NULL, buf_b, buf_a);
             }
             if (run_rnd) {
-                /* rnd_prepare baut die Zeigerketten vor der Start-Barriere -
-                 * der Aufbau ist Vorbereitung, nicht Messung. */
+                /* rnd_prepare builds the pointer chains before the start
+                 * barrier - the build is preparation, not measurement. */
                 progress("Random",    "Read",  szlbl); rows[i].rnd_read  = run_read_plan (&plan, rnd_read_bench,  rnd_prepare, buf_a);
                 progress("Random",    "Write", szlbl); rows[i].rnd_write = run_write_plan(&plan, rnd_write_bench, rnd_prepare, buf_a);
                 progress("Random",    "Copy",  szlbl); rows[i].rnd_copy  = run_copy_plan (&plan, rnd_copy_bench,  rnd_prepare, buf_b, buf_a);
             }
         }
 
-        /* ─── Zusammenfassung: ebenen-spezifische Messung ────────────────
+        /* ─── Summary: level-specific measurement ─────────────────────────
          *
-         * Die Sweep-Tabelle oben teilt eine Gesamtgroesse S auf T Threads
-         * auf, jeder bekommt S/T. Fuer DRAM ist das richtig, fuer L1 und L2
-         * grundsaetzlich nicht: beide Caches sind privat pro Kern, also
-         * bestimmt S/T und nicht S, welche Ebene gemessen wird. Deshalb
-         * misst die Zusammenfassung seit v6.0 eigenstaendig.
+         * The sweep table above splits a total size S across T threads,
+         * each getting S/T. That's correct for DRAM, but fundamentally
+         * wrong for L1 and L2: both caches are private per core, so S/T
+         * and not S determines which level gets measured. That's why the
+         * summary has measured independently since v6.0.
          *
-         * 0.7.0 korrigiert daran drei Punkte:
-         *   1. Die privaten Ebenen laufen mit einem Thread je PHYSISCHEM
-         *      Kern statt je logischem. Zwei SMT-Geschwister mit je einem
-         *      cache-grossen Puffer ueberbuchen L1/L2 um Faktor zwei und
-         *      messen dadurch die naechsthoehere Ebene - auf dem 9950X3D lag
-         *      die L2-Zeile deshalb UNTER der L3-Zeile.
-         *   2. Gemessen wird bei 75 % der Ebenengroesse statt bei 100 %,
-         *      also unterhalb des Kapazitaetslimits (siehe LEVEL_FILL_*).
-         *   3. L3 wird proportional auf die Domains verteilt, jede bei 75 %
-         *      ihrer eigenen Groesse (siehe plan_l3).
+         * 0.7.0 fixes three things about this:
+         *   1. The private levels run with one thread per PHYSICAL core
+         *      instead of per logical one. Two SMT siblings each with a
+         *      cache-sized buffer overbook L1/L2 by a factor of two and
+         *      thereby measure the next level up - on the 9950X3D this is
+         *      why the L2 row came in BELOW the L3 row.
+         *   2. The measurement is taken at 75% of the level size instead of
+         *      100%, i.e. below the capacity limit (see LEVEL_FILL_*).
+         *   3. L3 is distributed proportionally across the domains, each
+         *      at 75% of its own size (see plan_l3).
          *
-         * Strategie je Ebene:
-         *   L1, L2   privater Puffer je physischem Kern, Aggregat = Summe
-         *            (Modell von AIDA64 und Intel MLC)
-         *   L3       je Domain 75 % ihres eigenen L3, auf deren Kerne
-         *            verteilt - L3 ist real pro CCD geteilt
-         *   DRAM     geteilter Puffer bei 8x aggregierter L3-Groesse
-         *   DRAM NT  derselbe Punkt mit non-temporalen Stores, nur Write
-         *            und Copy */
-        /* Seit 0.7.0 fuenf statt vier Zeilen: DRAM-NT kommt als eigener
-         * Messpunkt hinzu (Erlaeuterung bei seq_write_nt_pass). */
+         * Strategy per level:
+         *   L1, L2   private buffer per physical core, aggregate = sum
+         *            (the model used by AIDA64 and Intel MLC)
+         *   L3       75% of each domain's own L3, distributed across that
+         *            domain's cores - L3 is genuinely split per CCD
+         *   DRAM     shared buffer at 8x aggregate L3 size
+         *   DRAM NT  the same point with non-temporal stores, write and
+         *            copy only */
+        /* Five rows instead of four since 0.7.0: DRAM-NT is added as its
+         * own measurement point (explained at seq_write_nt_pass). */
         SumRow sum[SUM_ROWS];
         for (int l = 0; l < SUM_ROWS; l++) {
             sum[l].bw.valid = 0;
@@ -3647,11 +3642,11 @@ int main(int argc, char *argv[]) {
             sum[l].lat = -1.0; sum[l].size = 0; sum[l].threads = 0;
             sum[l].priv = (l < 2); sum[l].valid = 0;
         }
-        /* 75 % der Ebenengroesse statt exakt 100 % (siehe LEVEL_FILL_*).
-         * L1/L2 sind Groessen JE THREAD, L3/DRAM Gesamtgroessen. */
+        /* 75% of the level size instead of exactly 100% (see
+         * LEVEL_FILL_*). L1/L2 are sizes PER THREAD, L3/DRAM total sizes. */
         sum[0].size = level_target(cache.l1);
         sum[1].size = level_target(cache.l2);
-        sum[2].size = 0;              /* von plan_l3() bestimmt */
+        sum[2].size = 0;              /* determined by plan_l3() */
         sum[3].size = dram_target;
         sum[4].size = dram_target;
 
@@ -3665,16 +3660,16 @@ int main(int argc, char *argv[]) {
             if (l3_ok) sum[2].size = l3plan.total;
 
             for (int l = 0; l < SUM_ROWS; l++) {
-                /* DRAM Only zeigt in der Zusammenfassung ausschliesslich die
-                 * DRAM-/DRAM-NT-Zeile - muss exakt dieselbe Bedingung sein
-                 * wie in sum_progress_steps(), sonst laeuft der
-                 * Fortschrittszaehler wieder auseinander. */
+                /* DRAM Only shows only the DRAM/DRAM-NT row in the
+                 * summary - must be exactly the same condition as in
+                 * sum_progress_steps(), otherwise the progress counter
+                 * drifts apart again. */
                 if (dram_only && l < 3) continue;
                 if (l >= 3 && !dram_valid) continue;
                 if (l == 2 && !l3_ok && !run_lat) continue;
-                /* Ohne gueltigen L3-Plan bleibt fuer die Latenz die
-                 * 75-%-Groesse der groessten Domain - die Latenzmessung ist
-                 * single-threaded und braucht keine Aufteilung. */
+                /* Without a valid L3 plan, latency falls back to the
+                 * 75% size of the largest domain - the latency
+                 * measurement is single-threaded and needs no split. */
                 if (l == 2 && !l3_ok) sum[2].size = level_target(cache.l3);
                 size_t sz = sum[l].size;
                 if (sz == 0) continue;
@@ -3701,11 +3696,10 @@ int main(int argc, char *argv[]) {
                 sum[l].bw.valid = bw_ok;
 
                 char szlbl[16]; fmt_size_precise(szlbl, sz);
-                /* Die NT-Zeile misst ausschliesslich Write und Copy: es gibt
-                 * keinen sinnvollen non-temporalen Load auf normal
-                 * gecachtem Speicher (movntdqa wirkt nur auf
-                 * Write-Combining-Seiten), und Random/Latenz sind von der
-                 * Store-Semantik unberuehrt. */
+                /* The NT row measures only Write and Copy: there's no
+                 * meaningful non-temporal load on normally cached memory
+                 * (movntdqa only affects write-combining pages), and
+                 * random/latency are unaffected by store semantics. */
                 if (run_seq && bw_ok && l == 4) {
                     progress(lvlname[l], "Write", szlbl);
                     sum[l].bw.seq_write = run_write_plan(&plan, seq_write_nt_bench, NULL, buf_a);
@@ -3728,12 +3722,12 @@ int main(int argc, char *argv[]) {
                     sum[l].bw.rnd_copy  = run_copy_plan (&plan, rnd_copy_bench,  rnd_prepare, buf_b, buf_a);
                 }
                 if (run_lat && l != 4) {
-                    /* Latenz ist per Definition single-threaded und wird auf
-                     * die groesste L3-Domain gepinnt. Bei L1/L2 entspricht
-                     * die Groesse dem privaten Puffer EINES Threads, die
-                     * Zeile bleibt also in sich konsistent; bei L3 wird die
-                     * Groesse einer Domain verwendet, nicht die Summe ueber
-                     * alle - ein einzelner Thread sieht nur seine eigene. */
+                    /* Latency is single-threaded by definition and gets
+                     * pinned to the largest L3 domain. For L1/L2, the size
+                     * matches the private buffer of ONE thread, so the row
+                     * stays internally consistent; for L3, the size of one
+                     * domain is used, not the sum over all of them - a
+                     * single thread only sees its own. */
                     size_t latsz = sz;
                     if (l == 2) latsz = level_target(cache.l3);
                     progress(lvlname[l], "Latency", szlbl);
@@ -3750,17 +3744,16 @@ int main(int argc, char *argv[]) {
         if (run_lat && run_sweep) {
             print_latency(max_size, lats, &cache, lat_dram_start);
         } else {
-            /* Von der Zusammenfassung unabhaengig vom Test-Set gelesen -
-             * explizit auf -1.0 setzen statt uninitialisiert zu lassen,
-             * sonst wuerde zufaelliger Stack-Inhalt als Latenzwert
-             * interpretiert. */
+            /* Read by the summary regardless of the test set -
+             * explicitly set to -1.0 instead of left uninitialized,
+             * otherwise random stack contents would get interpreted as
+             * a latency value. */
             for (int i = 0; i < N_LAT; i++) lats[i] = -1.0;
         }
 
-        /* Zusammenfassung - Systeminfo hier nochmal ausgegeben, damit ein
-         * Screenshot von nur diesem unteren Teil (ohne zum Programmanfang
-         * hochscrollen zu muessen) trotzdem vollstaendigen Hardware-Kontext
-         * zeigt. */
+        /* Summary - system info is printed again here, so a screenshot of
+         * just this lower part (without having to scroll back up to the
+         * program start) still shows full hardware context. */
         sep(1, 80);
         print_sysinfo(max_mb, &cache, threads, threads_manual, &topo, 0);
         printf(BOLD WHITE "  Summary  " GRAY
@@ -3769,17 +3762,17 @@ int main(int argc, char *argv[]) {
                100 * LEVEL_FILL_NUM / LEVEL_FILL_DEN);
         sep(0, 80);
 
-        /* have_bw/have_lat bleiben getrennt, weil im Latency-Only-Modus
-         * keine Bandbreitenwerte vorliegen, die Ebene aber trotzdem
-         * erscheinen soll - und umgekehrt. */
+        /* have_bw/have_lat stay separate because in Latency-Only mode
+         * there are no bandwidth values, but the level should still
+         * appear - and vice versa. */
         int have_bw[SUM_ROWS], have_lat[SUM_ROWS], have[SUM_ROWS];
         for (int l = 0; l < SUM_ROWS; l++) {
             have_bw[l]  = sum[l].valid && sum[l].bw.valid && (run_seq || run_rnd);
             have_lat[l] = sum[l].valid && (sum[l].lat >= 0);
             have[l]     = have_bw[l] || have_lat[l];
         }
-        /* Die NT-Zeile misst ausschliesslich Sequential Write und Copy -
-         * ohne Sequential-Tests hat sie keinen Inhalt. */
+        /* The NT row measures only Sequential Write and Copy - without
+         * sequential tests it has no content. */
         if (!run_seq) have[4] = have_bw[4] = have_lat[4] = 0;
 
         char used[SUM_ROWS][16];
@@ -3788,10 +3781,10 @@ int main(int argc, char *argv[]) {
             if (have[l]) fmt_size_precise(used[l], sum[l].size);
         }
 
-        /* Kopf- UND Datenzeilen nutzen dieselbe run_seq/run_rnd/run_lat-
-         * Bedingung fuer die Spaltenauswahl, sonst verrutschen die Spalten
-         * gegeneinander. Nicht gemessene Spaltengruppen werden komplett
-         * weggelassen statt mit "n/a" aufgefuellt. */
+        /* Both header AND data rows use the same run_seq/run_rnd/run_lat
+         * condition for column selection, otherwise the columns would
+         * shift against each other. Unmeasured column groups are
+         * omitted entirely instead of being padded with "n/a". */
         printf(GRAY "  %-9s%-9s" RESET BOLD, "", "@Size");
         if (run_seq) printf("%-10s%-10s%-10s", "SeqRead", "SeqWrite", "SeqCopy");
         if (run_rnd) printf("%-10s%-10s%-10s", "RndRead", "RndWrite", "RndCopy");
@@ -3805,8 +3798,8 @@ int main(int argc, char *argv[]) {
             double lat = sum[l].lat;
             printf("  %s%-9s" RESET GRAY "%-9s" RESET, col, sum_name[l], used[l]);
             if (run_seq) {
-                /* Einzelne Felder statt der ganzen Gruppe pruefen: die
-                 * NT-Zeile hat Write und Copy, aber kein Read. */
+                /* Check individual fields instead of the whole group: the
+                 * NT row has Write and Copy, but no Read. */
                 if (r && r->seq_read  >= 0) printf("%s%7.1f   " RESET, col, r->seq_read);
                 else                        printf(GRAY "%7s   " RESET, "-");
                 if (r && r->seq_write >= 0) printf("%s%7.1f   " RESET, col, r->seq_write);
@@ -3830,8 +3823,9 @@ int main(int argc, char *argv[]) {
             }
         }
         if (run_seq || run_rnd) {
-            /* DRAM Only misst L1/L2 gar nicht - "aggregated over 0 cores"
-             * waere irrefuehrend, der Zusatz entfaellt dann komplett. */
+            /* DRAM Only doesn't measure L1/L2 at all - "aggregated over
+             * 0 cores" would be misleading, so the addition is omitted
+             * entirely in that case. */
             if (have[0] || have[1]) {
                 int priv_t = sum[0].threads > 0 ? sum[0].threads : sum[1].threads;
                 printf(GRAY "  (Bandwidth in GB/s, copy counted as read+write  |  "
@@ -3846,14 +3840,14 @@ int main(int argc, char *argv[]) {
             if (have[4])
                 printf(GRAY "  (DRAM NT: non-temporal stores, no "
                        "read-for-ownership - the figure AIDA64 reports)\n" RESET);
-            /* Streuung der Messfenster, ueber alle Punkte zusammengefasst
-             * (Quartilsabstand des Thread-Aggregats, siehe
-             * bench_note_spread). Der Median liegt auf einer ruhigen
-             * Maschine bei 1 bis 2 %; ab SPREAD_WARN_PCT lief waehrend der
-             * Messung etwas, das sich zeitlich veraendert hat - wechselnde
-             * Fremdlast, Taktwechsel, thermische Drosselung. Der
-             * schlechteste Punkt steht als Fundstelle dabei, denn die
-             * Warnung ist ohne ihn nicht nachverfolgbar. */
+            /* Spread of the measurement windows, summarized across all
+             * points (interquartile range of the thread aggregate, see
+             * bench_note_spread). The median sits at 1 to 2% on a quiet
+             * machine; from SPREAD_WARN_PCT on, something changed over
+             * time during the measurement - varying external load,
+             * clock changes, thermal throttling. The worst point is
+             * included as its location, since the warning isn't
+             * traceable without it. */
             {
                 int sp = spread_typical();
                 if (sp >= SPREAD_WARN_PCT)
@@ -3869,10 +3863,10 @@ int main(int argc, char *argv[]) {
         }
 
 
-        /* Protokollierung erst hier: alle Werte liegen vor, die
-         * Bildschirmausgabe ist vollstaendig. Ein Fehlschlag wird gemeldet,
-         * beendet den Lauf aber nicht mit Fehlercode - die Messung selbst war
-         * erfolgreich und steht im Terminal. */
+        /* Logging happens only here: all values are available, the
+         * on-screen output is complete. A failure is reported but doesn't
+         * end the run with an error code - the measurement itself
+         * succeeded and is shown in the terminal. */
         if (write_logs) {
             char p_sum[512], p_full[512];
             int ok = csv_write_logs(rows, lats, sum, &cache, &topo, threads,
