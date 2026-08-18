@@ -1,5 +1,5 @@
 /*
- * RAMmler 0.7.7 - RAM Bandwidth & Latency Benchmark
+ * RAMmler 0.8.0 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy across all test sizes
  *
  * Both build flags affect measured behavior and must be set,
@@ -47,7 +47,7 @@
  * as a literal in three places (header, CSV); a version bump that
  * misses one spot would otherwise only surface later, when comparing
  * two runs, not at build time. */
-#define RAMMLER_VERSION "0.7.7"
+#define RAMMLER_VERSION "0.8.0"
 #define BENCH_SEC_DEFAULT  1.5
 static double BENCH_SEC = 1.5;
 #define KB              (1024ULL)
@@ -747,9 +747,11 @@ typedef enum {
     SET_LAT,
     SET_DRAM,
     SET_SUM,
-    SET_SUM5
+    SET_SUM5,
+    SET_LOADLAT,   /* [8] Loaded Latency - pointer chasing under background load */
+    SET_RWMIX      /* [9] R/W Ratio Sweep - mixed read/write DRAM bandwidth */
 } TestSet;
-#define N_SETS 7
+#define N_SETS 9
 /* How many times [7] Summary x5 measures the summary block back to
  * back - a dedicated constant instead of a literal, because main()
  * needs it in two places (the repeat loop; the progress display would
@@ -758,7 +760,8 @@ typedef enum {
 
 static const char *set_name[N_SETS] = {
     "All Tests", "Sequential Only", "Random Only", "Latency Only",
-    "DRAM Only", "Summary Only", "Summary x5"
+    "DRAM Only", "Summary Only", "Summary x5",
+    "Loaded Latency", "R/W Ratio Sweep"
 };
 static const char *set_desc[N_SETS] = {
     "Sequential + Random bandwidth + latency curve",
@@ -767,11 +770,14 @@ static const char *set_desc[N_SETS] = {
     "Pointer-chasing latency curve",
     "Sequential + Random + latency, DRAM range only",
     "Summary block only (no sweep table, no latency curve)",
-    "Summary block, repeated 5x back-to-back"
+    "Summary block, repeated 5x back-to-back",
+    "Latency under background memory load (DRAM + L3)",
+    "Sequential bandwidth at fixed read/write ratios (DRAM)"
 };
 static const char *set_sections[N_SETS] = {
     "Sequential + Random + Latency", "Sequential", "Random", "Latency",
-    "Sequential + Random + Latency (DRAM range)", "Summary", "Summary"
+    "Sequential + Random + Latency (DRAM range)", "Summary", "Summary",
+    "Loaded Latency", "R/W Ratio Sweep"
 };
 
 /* ─── Core count detection ───────────────────────────────────────────
@@ -1230,7 +1236,7 @@ static int cmp_double(const void *a, const void *b) {
  *     become the measured object for tiny buffers: an L1 pass takes
  *     under a microsecond, a timer call about 25 ns.
  */
-#define MAX_THREADS     256      /* upper bound for -t and menu item [8] */
+#define MAX_THREADS     256      /* upper bound for -t and menu item [10] */
 /* The warmup runs adaptively: it ends as soon as throughput stops
  * improving over several blocks - i.e. once the cores have reached
  * their target clock and the cache is warm. A FIXED value would either
@@ -1798,6 +1804,61 @@ static double seq_copy_nt_bench(char *dst, char *src, size_t size) {
     size_t n = size / 8;
     SEQ_BENCH(seq_copy_nt_pass(d, s, n), 2 * size)
 }
+
+/* ─── R/W ratio mix (since 0.7.8, menu [9]) ────────────────────────────
+ *
+ * A pure Read or Write kernel never has to change bus direction; real
+ * traffic mostly does. Interleaving is done per 64-byte CACHELINE, not
+ * per 8-byte element: a finer interleave would put a store and the next
+ * load on the SAME line within one pass, which the core can satisfy via
+ * store-to-load forwarding out of the store buffer instead of a real
+ * round trip - that would hide exactly the read/write turnaround effect
+ * this kernel exists to expose (same category of pitfall as the
+ * quarter-buffer split in seq_read_pass() above). A line is either
+ * wholly written or wholly read-and-folded into sink, decided by
+ * line_index % write_den < write_num - deterministic and reproducible,
+ * not randomized.
+ *
+ * Bytes counted per pass: size, NOT 2*size like Copy. Every byte is
+ * touched exactly once, either read or written - this partitions the
+ * buffer, it doesn't read AND write the same data the way Copy does. */
+static inline uint64_t rwmix_pass(uint64_t *p, size_t n, uint64_t sink,
+                                  unsigned write_num, unsigned write_den) {
+    size_t lines = n / 8;   /* 8 x uint64 = 64 B cacheline */
+    for (size_t L = 0; L < lines; L++) {
+        uint64_t *cl = p + L * 8;
+        if (L % write_den < write_num) {
+            for (int k = 0; k < 8; k++) cl[k] = SEQ_PATTERN;
+        } else {
+            uint64_t a = 0;
+            for (int k = 0; k < 8; k++) a ^= cl[k];
+            sink ^= a;
+        }
+    }
+    for (size_t i = lines * 8; i < n; i++) sink ^= p[i];  /* tail below one line */
+    return sink;
+}
+
+/* Five fixed ratio points instead of a runtime parameter: WriteFn is
+ * double(*)(char*,size_t) with no room for a ratio argument, and a
+ * function pointer in the measurement path would reintroduce the
+ * inlining barrier NO_LOOP_PATTERNS was meant to remove (see the
+ * SEQ_BENCH_CORE comment). Each wrapper matches WriteFn exactly and
+ * plugs into run_write_plan()/WorkPlan/job_thread() unmodified. */
+#define RWMIX_BENCH_FN(NAME, WNUM, WDEN)                                   \
+static double NAME(char *buf, size_t size) {                               \
+    volatile uint64_t sink = 0;                                            \
+    uint64_t *p = (uint64_t *)buf;                                         \
+    size_t n = size / 8;                                                   \
+    SEQ_BENCH_CORE(sink = rwmix_pass(p, n, sink, WNUM, WDEN), size);        \
+    (void)sink;                                                            \
+    return samples[runs/2];                                                \
+}
+RWMIX_BENCH_FN(rwmix_bench_100r,   0, 4)
+RWMIX_BENCH_FN(rwmix_bench_75r25w, 1, 4)
+RWMIX_BENCH_FN(rwmix_bench_50r50w, 2, 4)
+RWMIX_BENCH_FN(rwmix_bench_25r75w, 3, 4)
+RWMIX_BENCH_FN(rwmix_bench_0r100w, 4, 4)
 
 /* ─── Random benchmarks: multi-chain pointer chasing (since 0.7.0) ────
  *
@@ -2472,6 +2533,169 @@ static double bench_latency_pinned(size_t size_bytes, const CacheInfo *cache,
     return r;
 }
 
+/* ─── Loaded latency support (since 0.7.8, menu [8]) ───────────────────
+ *
+ * Intel MLC's established methodology: measure the same pointer-chasing
+ * latency, but with background threads generating concurrent traffic on
+ * the same shared resource, swept from idle to full injection. RAMmler
+ * previously only ever measured latency idle.
+ *
+ * This is a DIFFERENT concurrency shape from the rest of the file: the
+ * background threads must run for an UNKNOWN duration (however long the
+ * latency measurement takes), not a fixed number of passes - so it
+ * deliberately does NOT use job_thread()/run_plan() (windowed, bound to
+ * g_bench_bar/g_bench_done, and that machinery assumes only one plan is
+ * ever active - a concurrent, differently-shaped run here would violate
+ * that). Its own private stop flag and thread bookkeeping instead. */
+
+#define LOADLAT_LEVELS 5
+static const int loadlat_pct[LOADLAT_LEVELS] = { 0, 25, 50, 75, 100 };
+
+/* Physical-core index for a logical CPU id (the inverse of
+ * topo->core_cpu[]) - needed to exclude the latency thread's own core
+ * (cache->l3_cpu, a LOGICAL id) from the background load's candidate
+ * list. Linear scan, same style as the inline lookup in plan_l3().
+ *
+ * topo->core_cpu[] always holds the SMT REPRESENTATIVE (lowest sibling
+ * id, see detect_topology()) of each physical core. On Windows,
+ * detect_cache_sizes() picks l3_cpu the same way (lowest set bit of the
+ * L3 ProcessorMask), so the two always agree and the exact match below
+ * succeeds directly. On Linux, max_cache_bytes_for_level() instead
+ * takes whichever CPU readdir() over /sys/devices/system/cpu happens to
+ * visit first for the largest cache - sysfs gives no ordering guarantee
+ * there, so l3_cpu can legitimately be a NON-representative sibling
+ * (observed in practice: an SMT sibling whose id never appears in
+ * core_cpu[] at all). The fallback resolves it to its representative
+ * via the same thread_siblings_list sysfs_first_cpu() already uses in
+ * detect_topology(), before giving up. */
+static int topo_phys_of_cpu(const Topology *topo, int cpu) {
+    if (!topo || cpu < 0) return -1;
+    for (int i = 0; i < topo->phys_cores; i++)
+        if (topo->core_cpu[i] == cpu) return i;
+#ifndef _WIN32
+    char p[320];
+    snprintf(p, sizeof(p),
+             "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", cpu);
+    int rep = sysfs_first_cpu(p);
+    if (rep >= 0 && rep != cpu)
+        for (int i = 0; i < topo->phys_cores; i++)
+            if (topo->core_cpu[i] == rep) return i;
+#endif
+    return -1;
+}
+
+/* Turns the fixed {0,25,50,75,100}% targets into background-thread
+ * counts against `available` candidate cores, rounded to the nearest
+ * integer and deduplicated (ascending input, so "skip if equal to the
+ * previous value" suffices). Always yields at least the 0-thread
+ * baseline, even for available <= 0 (single-core machine, or a single-
+ * core L3 domain) - callers must not assume LOADLAT_LEVELS entries. */
+static int loadlat_injection_counts(int available, int *out_counts) {
+    if (available < 0) available = 0;
+    int n = 0, last = -1;
+    for (int i = 0; i < LOADLAT_LEVELS; i++) {
+        int c = (loadlat_pct[i] * available + 50) / 100;
+        if (c < 0) c = 0;
+        if (c > available) c = available;
+        if (n > 0 && c == last) continue;
+        out_counts[n++] = c;
+        last = c;
+    }
+    return n;
+}
+
+/* Even split of `size` bytes across the first `n` entries of
+ * `cpu_list` (logical CPU ids). Deliberately NOT plan_split(): that
+ * function pins via topo->pin_order[i % topo->n_pin], which has no way
+ * to exclude one specific core (the one the latency thread is pinned
+ * to). WorkPlan is reused purely as an (offset,len,cpu) container, no
+ * WorkPlan-operating function is called on the result. */
+static void loadlat_plan_build(WorkPlan *p, size_t size, int n,
+                               const int *cpu_list, int cpu_list_n) {
+    p->n = 0; p->total = 0;
+    if (n > cpu_list_n) n = cpu_list_n;
+    if (n > MAX_THREADS) n = MAX_THREADS;
+    if (n < 1 || size == 0) return;
+    size_t chunk = (size / (size_t)n) & ~(size_t)63;
+    if (chunk == 0) { n = 1; chunk = size; }
+    for (int i = 0; i < n; i++) {
+        size_t off = (size_t)i * chunk;
+        p->off[i] = off;
+        p->len[i] = (i == n - 1) ? (size - off) : chunk;
+        p->cpu[i] = cpu_list[i];
+        p->total += p->len[i];
+    }
+    p->n = n;
+}
+
+typedef struct {
+    char         *buf;
+    size_t        len;
+    int           cpu;
+    volatile int *stop;
+} LoadJob;
+
+/* Background load worker: loops seq_write_pass() until told to stop.
+ * Write, not Read or Copy: a temporal store triggers a read-for-
+ * ownership fetch before it retires (see the DRAM-NT comment above),
+ * so a pure write kernel already occupies BOTH directions of the
+ * memory bus from a single shared buffer - Copy would need a second,
+ * equally large buffer purely for background noise. */
+static void *loadgen_thread(void *arg) {
+    LoadJob *j = (LoadJob *)arg;
+    PinState pin = pin_to_cpu(j->cpu);
+    uint64_t *p = (uint64_t *)j->buf;
+    size_t n = j->len / 8;
+    while (!__atomic_load_n(j->stop, __ATOMIC_RELAXED)) {
+        seq_write_pass(p, n);
+        __asm__ __volatile__("" ::: "memory");
+    }
+    pin_restore(&pin);
+    return NULL;
+}
+
+static int loadgen_start(const WorkPlan *lp, char *base, volatile int *stop,
+                         LoadJob *jobs, pthread_t *tid) {
+    __atomic_store_n(stop, 0, __ATOMIC_RELAXED);
+    int started = 0;
+    for (int i = 0; i < lp->n; i++) {
+        jobs[i].buf  = base + lp->off[i];
+        jobs[i].len  = lp->len[i];
+        jobs[i].cpu  = lp->cpu[i];
+        jobs[i].stop = stop;
+        if (pthread_create(&tid[i], NULL, loadgen_thread, &jobs[i]) != 0) break;
+        started++;
+    }
+    return started;
+}
+
+static void loadgen_stop(volatile int *stop, pthread_t *tid, int n) {
+    __atomic_store_n(stop, 1, __ATOMIC_RELAXED);
+    for (int i = 0; i < n; i++) pthread_join(tid[i], NULL);
+}
+
+/* One measurement point: starts background load (if bg_threads > 0),
+ * runs the UNCHANGED bench_latency_pinned() while it's running, stops
+ * the load. Background threads start BEFORE the latency call so the
+ * chain build, warmup, and the timed loop inside bench_latency() all
+ * run under sustained load, not just the timed portion. */
+static double loadlat_measure(int bg_threads, size_t buf_bytes, char *buf,
+                              const int *cpu_list, int cpu_list_n,
+                              size_t lat_size, const CacheInfo *cache) {
+    LoadJob jobs[MAX_THREADS];
+    pthread_t tid[MAX_THREADS];
+    volatile int stop = 0;
+    int started = 0;
+    if (bg_threads > 0) {
+        WorkPlan lp;
+        loadlat_plan_build(&lp, buf_bytes, bg_threads, cpu_list, cpu_list_n);
+        started = loadgen_start(&lp, buf, &stop, jobs, tid);
+    }
+    double ns = bench_latency_pinned(lat_size, cache, 0);
+    if (started > 0) loadgen_stop(&stop, tid, started);
+    return ns;
+}
+
 /* ─── Output helpers ─────────────────────────────────────────────── */
 
 static void bar(double val, double max, int width, const char *color) {
@@ -2728,11 +2952,11 @@ static void print_testsettings(TestSet set) {
 
 /* Draws the test set selection (current entry highlighted in BOLD
  * GREEN, analogous to the RAMpage template) as well as the Tools and
- * Control blocks. [8] is deliberately left unassigned/invisible -
- * reserved for future extensions, but not yet implemented. No more
- * Exit entry (since 0.7.6): simply closing the window/terminal does
- * the same thing, a dedicated menu option for that was superfluous -
- * Thread Count thereby moves from [8] to [9]. */
+ * Control blocks. No Exit entry (since 0.7.6): simply closing the
+ * window/terminal does the same thing, a dedicated menu option for
+ * that was superfluous. Since 0.7.8, [8]/[9] hold two new test sets
+ * (Loaded Latency, R/W Ratio Sweep - [8] used to be reserved/unused),
+ * so Thread Count moved from [9] to [10]. */
 static void print_menu(TestSet set) {
     sep(0, 80);
     printf(BOLD WHITE "  Test Sets\n" RESET);
@@ -2748,8 +2972,8 @@ static void print_menu(TestSet set) {
     printf("\n");
     printf(BOLD WHITE "  Tools\n" RESET);
     sep(0, 80);
-    printf(GRAY "  [9] " RESET "%-20s" GRAY " %s\n\n" RESET,
-           "Thread Count", "Change worker thread count for this run");
+    printf(GRAY "  [%d] " RESET "%-20s" GRAY " %s\n\n" RESET,
+           N_SETS + 1, "Thread Count", "Change worker thread count for this run");
     printf(BOLD WHITE "  Control\n" RESET);
     sep(0, 80);
     printf(GRAY "  [0] " RESET "Start Test\n\n");
@@ -2880,6 +3104,210 @@ static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT],
            YELLOW " # " RESET "L3   "
            ORANGE " # " RESET "DRAM\n");
     (void)measured;
+}
+
+/* ─── Loaded Latency mode (since 0.7.8, menu [8]) ──────────────────────
+ *
+ * Standalone mode: skips the classic sweep table / 5-row summary /
+ * sum_progress_steps() entirely - that machinery is shaped for the
+ * run_seq/run_rnd/run_lat + SUM_ROWS model and doesn't fit an
+ * injection-level sweep. Own progress accounting, no spread/IQR
+ * tracking (consistent with the existing idle Latency curve above,
+ * which also doesn't feed bench_note_spread() - that's specific to the
+ * windowed SEQ_BENCH_CORE path this mode never uses). No CSV output. */
+typedef struct {
+    int    bg_threads;
+    int    bg_avail;
+    double lat_ns;
+} LoadLatPoint;
+
+static void print_loaded_latency(const LoadLatPoint *dram_pts, int n_dram,
+                                 size_t dram_bytes, int dram_valid,
+                                 const LoadLatPoint *l3_pts, int n_l3,
+                                 size_t l3_bytes, int l3_available) {
+    sep(0, 80);
+    printf(BOLD WHITE "  Loaded Latency  " GRAY
+           "(pointer chasing under background sequential write load)\n" RESET);
+    sep(0, 80);
+    printf(GRAY "  %-6s  %-9s  %-20s  " RESET BOLD WHITE "%s\n" RESET,
+           "Scope", "Size", "Background", "Latency");
+    sep(0, 80);
+
+    char szlbl[16];
+    if (!dram_valid || n_dram == 0) {
+        printf(GRAY "  DRAM    (skipped - configured size limit too close to L3)\n" RESET);
+    } else {
+        fmt_size_precise(szlbl, dram_bytes);
+        for (int i = 0; i < n_dram; i++) {
+            const LoadLatPoint *pt = &dram_pts[i];
+            int pct = (pt->bg_avail > 0) ? (100 * pt->bg_threads / pt->bg_avail) : 0;
+            printf("  " GRAY "%-6s  %-9s  " RESET "%s%2d/%-2d cores (%3d%%)" RESET
+                   "     %7.1f ns\n",
+                   "DRAM", szlbl, lvl_color[3], pt->bg_threads, pt->bg_avail, pct, pt->lat_ns);
+        }
+    }
+    if (!l3_available || n_l3 == 0) {
+        printf(GRAY "  L3      (skipped - no sibling cores found in the latency core's L3 domain)\n" RESET);
+    } else {
+        fmt_size_precise(szlbl, l3_bytes);
+        for (int i = 0; i < n_l3; i++) {
+            const LoadLatPoint *pt = &l3_pts[i];
+            int pct = (pt->bg_avail > 0) ? (100 * pt->bg_threads / pt->bg_avail) : 0;
+            printf("  " GRAY "%-6s  %-9s  " RESET "%s%2d/%-2d cores (%3d%%)" RESET
+                   "     %7.1f ns\n",
+                   "L3", szlbl, lvl_color[2], pt->bg_threads, pt->bg_avail, pct, pt->lat_ns);
+        }
+    }
+    printf(GRAY "\n  (Background load: sequential write, one thread per physical\n"
+           "   core, excludes the core the latency measurement is pinned to.\n"
+           "   Shown %% is the actual thread/core ratio achieved after\n"
+           "   rounding, not the nominal 0/25/50/75/100%% target.)\n" RESET);
+}
+
+static void run_loaded_latency_mode(const CacheInfo *cache, const Topology *topo,
+                                    size_t dram_target, int dram_valid) {
+    int l3_phys = topo_phys_of_cpu(topo, cache->l3_cpu);
+
+    int dram_cpus[MAX_THREADS], n_dram_cpus = 0;
+    for (int i = 0; i < topo->phys_cores && n_dram_cpus < MAX_THREADS; i++) {
+        if (i == l3_phys) continue;
+        dram_cpus[n_dram_cpus++] = topo->core_cpu[i];
+    }
+
+    int l3_cpus[MAX_THREADS], n_l3_cpus = 0;
+    if (l3_phys >= 0) {
+        int dom = topo->core_domain[l3_phys];
+        for (int i = 0; i < topo->phys_cores && n_l3_cpus < MAX_THREADS; i++) {
+            if (i == l3_phys || topo->core_domain[i] != dom) continue;
+            l3_cpus[n_l3_cpus++] = topo->core_cpu[i];
+        }
+    }
+    size_t l3_bytes = level_target(cache->l3);
+    int l3_available = (l3_phys >= 0 && l3_bytes > 0);
+
+    int dram_counts[LOADLAT_LEVELS], l3_counts[LOADLAT_LEVELS];
+    int n_dram_pts = dram_valid   ? loadlat_injection_counts(n_dram_cpus, dram_counts) : 0;
+    int n_l3_pts   = l3_available ? loadlat_injection_counts(n_l3_cpus,   l3_counts)   : 0;
+
+    g_total = n_dram_pts + n_l3_pts;
+    g_done  = 0;
+
+    char *dram_buf = NULL, *l3_buf = NULL;
+    if (n_dram_pts > 0) {
+        dram_buf = (char *)mem_alloc(dram_target);
+        if (dram_buf) memset(dram_buf, 0xAA, dram_target);
+        else n_dram_pts = 0;   /* allocation failed - skip the scope, don't crash */
+    }
+    if (n_l3_pts > 0) {
+        l3_buf = (char *)mem_alloc(l3_bytes);
+        if (l3_buf) memset(l3_buf, 0xAA, l3_bytes);
+        else n_l3_pts = 0;
+    }
+
+    LoadLatPoint dram_pts[LOADLAT_LEVELS], l3_pts[LOADLAT_LEVELS];
+    char szlbl[16];
+
+    fmt_size_precise(szlbl, dram_target);
+    for (int i = 0; i < n_dram_pts; i++) {
+        progress("Loaded Lat", "DRAM", szlbl);
+        dram_pts[i].bg_threads = dram_counts[i];
+        dram_pts[i].bg_avail   = n_dram_cpus;
+        dram_pts[i].lat_ns     = loadlat_measure(dram_counts[i], dram_target, dram_buf,
+                                                 dram_cpus, n_dram_cpus,
+                                                 dram_target, cache);
+    }
+    fmt_size_precise(szlbl, l3_bytes);
+    for (int i = 0; i < n_l3_pts; i++) {
+        progress("Loaded Lat", "L3", szlbl);
+        l3_pts[i].bg_threads = l3_counts[i];
+        l3_pts[i].bg_avail   = n_l3_cpus;
+        l3_pts[i].lat_ns     = loadlat_measure(l3_counts[i], l3_bytes, l3_buf,
+                                               l3_cpus, n_l3_cpus,
+                                               l3_bytes, cache);
+    }
+
+    printf("\033[2K\r");
+    print_loaded_latency(dram_pts, n_dram_pts, dram_target, dram_valid,
+                         l3_pts, n_l3_pts, l3_bytes, l3_available);
+
+    mem_free(dram_buf, dram_target);
+    mem_free(l3_buf, l3_bytes);
+}
+
+/* ─── R/W Ratio Sweep mode (since 0.7.8, menu [9]) ──────────────────────
+ *
+ * Standalone mode, same reasoning as Loaded Latency above: doesn't fit
+ * the classic SUM_ROWS shape, gets its own progress accounting and its
+ * own output. UNLIKE Loaded Latency, this DOES run through the existing
+ * windowed SEQ_BENCH_CORE path (via run_write_plan()), so it genuinely
+ * feeds bench_note_spread()/g_spread_* - spread_reset() is called first
+ * so this run's IQR figures start clean; no classic mode ever runs
+ * concurrently in the same process, so reading those globals afterward
+ * is safe. No CSV output. */
+#define RWMIX_LEVELS 5
+static const char *rwmix_label[RWMIX_LEVELS] = {
+    "100R/0W", "75R/25W", "50R/50W", "25R/75W", "0R/100W"
+};
+static WriteFn rwmix_fn[RWMIX_LEVELS] = {
+    rwmix_bench_100r, rwmix_bench_75r25w, rwmix_bench_50r50w,
+    rwmix_bench_25r75w, rwmix_bench_0r100w
+};
+
+static void print_rw_ratio_sweep(const double *gbps, size_t dram_bytes) {
+    char szlbl[16]; fmt_size_precise(szlbl, dram_bytes);
+    sep(0, 80);
+    printf(BOLD WHITE "  R/W Ratio Sweep  " GRAY
+           "(DRAM, %s, per-cacheline interleave)\n" RESET, szlbl);
+    sep(0, 80);
+    printf(GRAY "  %-10s  " RESET BOLD ORANGE "%s\n" RESET, "Ratio", "GB/s");
+    sep(0, 80);
+    for (int i = 0; i < RWMIX_LEVELS; i++)
+        printf("  " GRAY "%-10s" RESET "  " ORANGE "%8.3f\n" RESET,
+               rwmix_label[i], gbps[i]);
+    printf(GRAY "\n  (Bytes counted once per touched byte, not 2x like Copy -\n"
+           "   this partitions the buffer into a read portion and a write\n"
+           "   portion, the same bytes are never touched twice.)\n" RESET);
+    int typ = spread_typical();
+    if (typ >= SPREAD_WARN_PCT)
+        printf(GRAY "  Run stability: typical window spread %d%% (IQR, aggregate)"
+               " - worst %d%% at %s\n" RESET, typ, g_spread_max_pct, g_spread_where);
+}
+
+static void run_rw_ratio_mode(const Topology *topo, int threads,
+                              size_t dram_target, int dram_valid) {
+    if (!dram_valid) {
+        sep(0, 80);
+        printf(GRAY "  R/W Ratio Sweep: skipped - configured size limit too\n"
+               "  close to L3, no reliable DRAM point available.\n" RESET);
+        return;
+    }
+    g_total = RWMIX_LEVELS;
+    g_done  = 0;
+    spread_reset();
+
+    char *buf = (char *)mem_alloc(dram_target);
+    if (!buf) {
+        fprintf(stderr, "Allocation failed for R/W Ratio Sweep.\n");
+        return;
+    }
+    memset(buf, 0xAA, dram_target);
+    page_mode_verify(dram_target);
+
+    int t = (threads > 1) ? threads : 1;
+    WorkPlan plan;
+    plan_split(&plan, dram_target, t, topo);
+
+    char szlbl[16]; fmt_size_precise(szlbl, dram_target);
+    double gbps[RWMIX_LEVELS];
+    for (int i = 0; i < RWMIX_LEVELS; i++) {
+        progress("RW Ratio", rwmix_label[i], szlbl);
+        gbps[i] = run_write_plan(&plan, rwmix_fn[i], NULL, buf);
+    }
+
+    printf("\033[2K\r");
+    print_rw_ratio_sweep(gbps, dram_target);
+
+    mem_free(buf, dram_target);
 }
 
 /* ─── CSV export ──────────────────────────────────────────────────────
@@ -3236,13 +3664,13 @@ static void win_pause_exit(void) {
 
 /* Interactive menu (replaces the old "Start test? [y/N]" prompt) -
  * fully redraws on every input, allows switching the test set via
- * [1]-[4], starts via [0], quits via [9]. Return value: 1 = start
- * test, 0 = exit or EOF.
+ * [1]-[N_SETS], Thread Count via [N_SETS+1], starts via [0]. Return
+ * value: 1 = start test, 0 = exit or EOF.
  * EOF handling isn't a nice-to-have: without it, fgets() would return
  * 0 bytes indefinitely with closed/redirected stdin (e.g.
  * `./RAMmler < /dev/null`, pipes, CI runs without a TTY) - the loop
  * would spin forever and max out a CPU instead of exiting cleanly. */
-/* Menu item [8] - the thread count used to only be reachable via -t.
+/* Thread count - used to only be reachable via -t.
  * Since v6.0 it also determines which cache level each row of the
  * sweep table hits (chunk = size/threads) and how broadly the L1/L2
  * summary aggregates - making it a central knob that should be
@@ -3282,27 +3710,30 @@ static int menu_loop(size_t max_mb, const CacheInfo *cache, const Topology *topo
 
         if (!fgets(line, sizeof(line), stdin)) return 0;  /* EOF */
 
-        switch (line[0]) {
-            case '1': *set = SET_ALL;  break;
-            case '2': *set = SET_SEQ;  break;
-            case '3': *set = SET_RND;  break;
-            case '4': *set = SET_LAT;  break;
-            case '5': *set = SET_DRAM; break;
-            case '6': *set = SET_SUM;  break;
-            case '7': *set = SET_SUM5; break;
-            case '9': {
-                int nt = prompt_thread_count(*threads, hw_threads);
-                /* Only mark as "manual" if the value actually differs
-                 * from detection - otherwise the system block would
-                 * claim a manual choice where the user just
-                 * confirmed. */
-                *threads = nt;
-                *threads_manual = (nt != hw_threads);
-                break;
-            }
-            case '0': return 1;
-            default:  break;  /* invalid input - menu gets redrawn */
+        /* A plain switch(line[0]) only covers single-digit selection -
+         * N_SETS grew to 9 in 0.7.8, pushing Thread Count to [10], which
+         * a single character can no longer represent. strtol() over the
+         * whole line handles both single- and multi-digit input alike;
+         * blank/non-numeric input (end == line) falls through to the
+         * same "redraw, ignore" behavior the old default case had. */
+        char *end;
+        long sel = strtol(line, &end, 10);
+        if (end == line) {
+            /* blank or non-numeric - ignored, menu redraws */
+        } else if (sel >= 1 && sel <= N_SETS) {
+            *set = (TestSet)(sel - 1);
+        } else if (sel == N_SETS + 1) {
+            int nt = prompt_thread_count(*threads, hw_threads);
+            /* Only mark as "manual" if the value actually differs
+             * from detection - otherwise the system block would
+             * claim a manual choice where the user just
+             * confirmed. */
+            *threads = nt;
+            *threads_manual = (nt != hw_threads);
+        } else if (sel == 0) {
+            return 1;
         }
+        /* else: out-of-range digit - ignored, menu redraws */
     }
 }
 
@@ -3347,8 +3778,10 @@ int main(int argc, char *argv[]) {
             else if (strcmp(s, "dram") == 0) set = SET_DRAM;
             else if (strcmp(s, "sum")  == 0) set = SET_SUM;
             else if (strcmp(s, "sum5") == 0) set = SET_SUM5;
+            else if (strcmp(s, "loadlat") == 0) set = SET_LOADLAT;
+            else if (strcmp(s, "rwmix")   == 0) set = SET_RWMIX;
             else {
-                fprintf(stderr, "Unknown test set '%s' (use all/seq/rnd/lat/dram/sum/sum5).\n", s);
+                fprintf(stderr, "Unknown test set '%s' (use all/seq/rnd/lat/dram/sum/sum5/loadlat/rwmix).\n", s);
 #ifdef _WIN32
                 win_pause_exit();
 #endif
@@ -3449,6 +3882,28 @@ int main(int argc, char *argv[]) {
             return 0;
         }
         printf("\n");
+    }
+
+    /* Loaded Latency and R/W Ratio Sweep are standalone modes: they
+     * skip the classic sweep table / 5-row summary / sum_progress_steps()
+     * entirely (that machinery is shaped for run_seq/run_rnd/run_lat +
+     * SUM_ROWS and doesn't fit an injection-level or ratio sweep), and
+     * allocate/free their own buffers instead of the buf_a/buf_b pair
+     * below. Dispatched here, before any of that classic-mode state is
+     * built. */
+    if (set == SET_LOADLAT) {
+        run_loaded_latency_mode(&cache, &topo, dram_target, dram_valid);
+#ifdef _WIN32
+        win_pause_exit();
+#endif
+        return 0;
+    }
+    if (set == SET_RWMIX) {
+        run_rw_ratio_mode(&topo, threads, dram_target, dram_valid);
+#ifdef _WIN32
+        win_pause_exit();
+#endif
+        return 0;
     }
 
     int run_seq = (set == SET_ALL || set == SET_SEQ || set == SET_DRAM

@@ -92,16 +92,18 @@ make clean             # Aufräumen (RAMmler, RAMmler.exe, RAMmler_res.o)
 ## Verwendung
 
 ```bash
-./RAMmler                  # interaktives Menue, max. 2048 MiB Puffer, alle Kerne
+./RAMmler                   # interaktives Menue
 ./RAMmler 1024              # max. 1 GiB Puffer (z.B. bei wenig freiem RAM)
 ./RAMmler -fast             # schneller Durchlauf, 0.5s statt 1.5s pro Test
 ./RAMmler -fast 1024        # beides kombiniert
 ./RAMmler -y                # Menue ueberspringen, direkt starten (fuer Skripte)
-./RAMmler -s rnd            # Test-Set vorwaehlen (all/seq/rnd/lat/dram/sum/sum5), Menue erscheint trotzdem
+./RAMmler -s rnd            # Test-Set vorwaehlen (all/seq/rnd/lat/dram/sum/sum5/loadlat/rwmix), Menue erscheint trotzdem
 ./RAMmler -y -s rnd         # vollautomatischer Random-Only-Lauf ohne Interaktion
 ./RAMmler -s dram           # nur DRAM-Bereich: letzter L3-Punkt + alle DRAM-Groessen
 ./RAMmler -s sum            # nur Zusammenfassung, keine Sweep-Tabelle/Latenzkurve
 ./RAMmler -s sum5           # Zusammenfassung, 5x hintereinander
+./RAMmler -s loadlat        # Pointer-Chasing-Latenz unter Hintergrundlast (DRAM + L3)
+./RAMmler -s rwmix          # sequentielle DRAM-Bandbreite bei festen Lese/Schreib-Verhaeltnissen
 ./RAMmler -t 1              # single-threaded (Vergleich/Referenz)
 ./RAMmler -t 8              # feste Thread-Anzahl statt Auto-Erkennung
 ./RAMmler --nolog           # keine CSV-Logdateien schreiben
@@ -130,10 +132,12 @@ der Testumfang wählen lässt:
   [5] DRAM Only         Sequential + Random + latency, DRAM range only
   [6] Summary Only      Summary block only (no sweep table, no latency curve)
   [7] Summary x5        Summary block, repeated 5x back-to-back
+  [8] Loaded Latency    Latency under background memory load (DRAM + L3)
+  [9] R/W Ratio Sweep   Sequential bandwidth at fixed read/write ratios (DRAM)
 
   Tools
   --------------------------------------------------------------------------
-  [9] Thread Count         Change worker thread count for this run
+  [10] Thread Count        Change worker thread count for this run
 
   Control
   --------------------------------------------------------------------------
@@ -142,8 +146,8 @@ der Testumfang wählen lässt:
   Selection:
 ```
 
-`[1]`-`[7]` wechseln das Test-Set (aktuelle Auswahl wird grün hervorgehoben
-und im `Actual Testsettings`-Block oben gespiegelt), `[9]` ändert die
+`[1]`-`[9]` wechseln das Test-Set (aktuelle Auswahl wird grün hervorgehoben
+und im `Actual Testsettings`-Block oben gespiegelt), `[10]` ändert die
 Threadzahl interaktiv, `[0]` startet den gewählten Testlauf. Eine eigene
 Exit-Option gibt es nicht - das Fenster oder Terminal zu schließen
 erledigt dasselbe. Alle Kommandozeilen-Flags stehen bereits oben unter
@@ -155,9 +159,6 @@ per Default: `all`) Test-Set. Unter Windows bleibt das Konsolenfenster
 nach Programmende zusätzlich offen ("Press any key to exit...") - sonst
 würde es bei Doppelklick-Start sofort wieder verschwinden, bevor das
 Ergebnis lesbar wäre.
-
-`[8]` ist aktuell nicht belegt - die Nummer ist für eine künftige
-Erweiterung reserviert.
 
 **Summary x5** wiederholt die Zusammenfassungsmessung 5x hintereinander
 im selben Prozess, jeweils mit eigenem Fortschrittszähler, eigenem
@@ -206,6 +207,9 @@ interpretierbar bleibt. Nicht gemessene Werte stehen als leere Zelle,
 nicht als `n/a` oder `0`, damit die Spaltenstruktur über alle Test-Sets
 identisch bleibt. `--nolog` schaltet das Schreiben der Dateien komplett ab.
 
+Loaded Latency und R/W Ratio Sweep (`[8]`/`[9]`) schreiben noch kein CSV -
+beides neue, noch unkalibrierte Modi, vorerst nur Konsolenausgabe.
+
 ## Multi-Threading und Kern-Pinning
 
 Bandbreitentests (Sequential + Random) laufen standardmäßig Multi-Threaded -
@@ -229,7 +233,8 @@ das Pinning komplett ab, für Umgebungen, in denen das Setzen von
 Thread-Affinität nicht erlaubt ist (z.B. bestimmte
 Container-Konfigurationen) oder nicht gewünscht wird. Die Latenz-Kurve
 bleibt immer single-threaded, da sie bewusst unbelastete Zugriffslatenz
-misst ("Loaded Latency" wäre eine andere, hier nicht abgebildete Metrik).
+misst - Latenz unter gleichzeitiger Hintergrundlast liefert der
+Loaded-Latency-Modus oben.
 
 ## Was gemessen wird
 
@@ -294,6 +299,24 @@ misst ("Loaded Latency" wäre eine andere, hier nicht abgebildete Metrik).
   L2 cyan, L3 gelb, DRAM orange). Der System-Info-Block wird zusätzlich
   direkt vor der Zusammenfassung wiederholt, damit ein Screenshot von nur
   dem unteren Teil trotzdem vollständigen Hardware-Kontext zeigt.
+- **Loaded Latency** (Menü `[8]`, `-s loadlat`): derselbe
+  Pointer-Chasing-Latenzkernel wie die Kurve oben, aber gemessen während
+  Hintergrund-Threads (alle physischen Kerne außer dem der
+  Latenzmessung) sequentielle Writes erzeugen, gestaffelt über
+  0/25/50/75/100 % der verfügbaren Kerne - je einmal für DRAM und für
+  die L3-Domain der Latenzmessung. Methodik angelehnt an Intel MLCs
+  Loaded Latency. Eigenständiger Modus, keine Sweep-Tabelle/Summary,
+  nur Konsolenausgabe (noch kein CSV).
+- **R/W Ratio Sweep** (Menü `[9]`, `-s rwmix`): sequentielle
+  DRAM-Bandbreite bei fünf festen Lese/Schreib-Verhältnissen (100/0,
+  75/25, 50/50, 25/75, 0/100), Cacheline-weise (64 Byte) interleaved,
+  damit die Messung tatsächlich die Busrichtung wechselt statt über
+  Store-to-Load-Forwarding bedient zu werden - macht den
+  Lese/Schreib-Turnaround-Overhead sichtbar, den isoliertes Read oder
+  Write nicht zeigt. Byte-Zählung: einmal pro berührtem Byte, nicht
+  `2 x Größe` wie bei Copy, da jedes Byte entweder gelesen oder
+  geschrieben wird, nie beides. Eigenständiger Modus, nur
+  Konsolenausgabe (noch kein CSV).
 
 ## Messstabilität
 

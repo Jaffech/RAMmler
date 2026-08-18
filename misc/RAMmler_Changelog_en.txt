@@ -3,6 +3,34 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.8.0  -  Loaded Latency and R/W Ratio Sweep
+--------------------------------------------------------------------------------
+  - Two new, standalone test sets: [8] Loaded Latency and [9] R/W Ratio
+    Sweep. Both bypass the classic sweep/summary framework entirely
+    (sum_progress_steps() & co.), have their own console output, and
+    don't write CSV yet.
+  - Loaded Latency measures pointer-chasing latency while background
+    threads (all physical cores except the one the latency measurement
+    is pinned to) generate sequential write traffic, swept across
+    0/25/50/75/100% of the available cores, once for DRAM and once for
+    the latency core's own L3 domain - methodology modeled on Intel
+    MLC's loaded latency.
+  - R/W Ratio Sweep measures sequential DRAM bandwidth at five fixed
+    read/write ratios (100/0, 75/25, ..., 0/100), interleaved per cacheline to
+    surface the bus turnaround overhead that isolated Read/Write never
+    shows. Byte counting: once per touched byte, not 2x like Copy.
+  - Menu: [8]/[9] now occupied (previously unassigned / Thread Count),
+    Thread Count moved to [10] - menu input now parses the whole line
+    via strtol() instead of just the first character, to allow
+    two-digit selection.
+  - Fixed: on Linux, cache.l3_cpu (the logical CPU the latency
+    measurement pins to) could be a non-representative SMT sibling,
+    because readdir() over /sys/devices/system/cpu gives no ordering
+    guarantee - broke the physical-core lookup for Loaded Latency's new
+    background-load exclusion. Resolved via the same
+    thread_siblings_list lookup detect_topology() already uses.
+
+--------------------------------------------------------------------------------
 0.7.7  -  Switched code comments to English
 --------------------------------------------------------------------------------
   - Translated all code comments in RAMmler.c from German to English -

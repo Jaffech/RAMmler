@@ -3,6 +3,35 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.8.0  -  Loaded Latency und R/W Ratio Sweep
+--------------------------------------------------------------------------------
+  - Zwei neue, eigenstaendige Testsets: [8] Loaded Latency und [9] R/W
+    Ratio Sweep. Beide laufen komplett am klassischen Sweep-/Summary-
+    Rahmen (sum_progress_steps() & Co.) vorbei, haben eigene Konsolen-
+    ausgabe und schreiben (noch) kein CSV.
+  - Loaded Latency misst Pointer-Chasing-Latenz waehrend Hintergrund-
+    Threads (alle physischen Kerne ausser dem der Latenzmessung)
+    sequentielle Writes erzeugen, gestaffelt ueber 0/25/50/75/100 % der
+    verfuegbaren Kerne, je einmal fuer DRAM und die L3-Domain der
+    Latenzmessung - Methodik analog Intel MLCs Loaded Latency.
+  - R/W Ratio Sweep misst sequentielle DRAM-Bandbreite bei fuenf festen
+    Lese/Schreib-Verhaeltnissen (100/0 .. 0/100), Cacheline-weise
+    interleaved, um den Bus-Turnaround-Overhead sichtbar zu machen, den
+    isoliertes Read/Write nicht zeigt. Byte-Zaehlung: einmal pro
+    beruehrtem Byte, nicht 2x wie bei Copy.
+  - Menue: [8]/[9] jetzt belegt (zuvor unbelegt/Thread Count), Thread
+    Count auf [10] verschoben - Menue-Eingabe liest jetzt die ganze
+    Zeile per strtol() statt nur das erste Zeichen, damit zweistellige
+    Eingaben moeglich sind.
+  - Fix: unter Linux konnte cache.l3_cpu (die fuer die Latenzmessung
+    gepinnte logische CPU) ein nicht-repraesentativer SMT-Sibling sein,
+    weil das readdir() ueber /sys/devices/system/cpu keine Sortierung
+    garantiert - brach die Zuordnung zum physischen Kern fuer den neuen
+    Loaded-Latency-Hintergrundlast-Ausschluss. Behoben ueber dieselbe
+    thread_siblings_list-Aufloesung, die detect_topology() bereits
+    nutzt.
+
+--------------------------------------------------------------------------------
 0.7.7  -  Code-Kommentare auf Englisch umgestellt
 --------------------------------------------------------------------------------
   - Alle Code-Kommentare in RAMmler.c von Deutsch auf Englisch
