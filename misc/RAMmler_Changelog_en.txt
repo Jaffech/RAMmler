@@ -3,6 +3,44 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.7.5  -  Quality measure rates the thread aggregate, not single threads
+--------------------------------------------------------------------------------
+  - The interquartile range is now taken over the SUM of the per-thread
+    values in each window instead of over the windows of a single
+    thread - the same mistake as in 0.7.3, one level up: the aggregate
+    is what gets reported, a single summand is what got rated. Close to
+    cache capacity the threads swap cache residency several times during
+    one measurement, so an individual thread varies by a factor of 5
+    (measured at Sequential Copy @ 64 MiB: 9 to 53 GB/s) while the sum
+    stays flat, because the bottleneck is shared. That point reported
+    382 % where it should have reported 7 %.
+  - The figure shown is the typical measurement point (median over all
+    points of the run) instead of the worst one. The maximum is an
+    extreme-value statistic over some 75 points and is decided by the
+    one or two physically bistable points just above L3 capacity: 16 to
+    60 % on an idle machine against 23 to 29 % under background load -
+    it did not separate the two cases at all. The median does (1 %
+    against 3 to 4 %). The warning threshold moves from 10 to 5 %
+    accordingly.
+  - Window boundaries now follow an absolute schedule starting at the
+    barrier instead of "ten milliseconds from now" each time. A window
+    only ends after the next COMPLETE batch and therefore overshoots its
+    nominal length; computed relatively that overshoot accumulated and
+    let the threads drift apart by up to 60 ms. The window count is now
+    fixed once per point by run_plan() - both are prerequisites for
+    windows of equal index describing the same stretch of time.
+  - Rejected: a longer clock ramp-up. The ramp-up demonstrably ends too
+    early at some points (47 ms, while the measurement kept climbing for
+    another 50 ms), but a time-based exit criterion doubled the runtime
+    of the sequential set from 15 to 28 s without a gain that exceeded
+    the spread between two runs.
+  - CSV: new row "Typical spread (IQR, aggregate)"; "Worst spread (IQR)"
+    is now "Worst spread (IQR, aggregate)" - the key changes with the
+    method so that older files are not compared against the new values.
+  - The summary header now reads "75% of cache size" instead of "75% of
+    level size" - the fill ratio applies to cache levels only.
+
+--------------------------------------------------------------------------------
 0.7.4  -  DRAM Only and Summary Only, progress counter corrected
 --------------------------------------------------------------------------------
   - Two new test sets: [5] DRAM Only measures sequential/random/latency

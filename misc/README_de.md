@@ -310,13 +310,24 @@ Bedingungen selbst:
   `powersave`/`schedutil` bestimmt die Hochtaktlatenz das Ergebnis mit,
   `performance` nimmt diese Variable heraus:
   `sudo cpupower frequency-set -g performance`
-- Die **größte Streuung** innerhalb eines Messpunktes wird mitgeführt und
-  in den CSV-Kopf geschrieben, seit 0.7.3 als Quartilsabstand (IQR) statt
-  Spannweite - robust gegen genau den einzelnen Ausreißer, gegen den auch
-  der ausgegebene Median schon robust ist. Ab 10 % erscheint eine Warnung
-  mit Fundstelle (Testart, Operation, Größe): in diesem Lauf steckten
-  Fremdlast, ein Taktwechsel oder thermische Drosselung, er taugt nicht
-  als Referenz.
+- Die **Fensterstreuung** wird als Quartilsabstand (IQR) des Aggregats
+  über alle Threads mitgeführt (seit 0.7.5; seit 0.7.3 als IQR statt
+  Spannweite). Beides mit Absicht: der ausgegebene Wert ist ein Median
+  über Fenster und eine Summe über Threads, also muss das Maß, das ihn
+  bewertet, gegen einzelne Fenster robust sein und auf die Summe schauen.
+  Ein einzelner Thread schwankt an Punkten nahe der Cache-Kapazität um
+  Faktor 5, weil die Threads dort die Cache-Residenz tauschen, während
+  das Aggregat konstant bleibt - die Bewertung einzelner Threads meldete
+  deshalb auf einer völlig ruhigen Maschine dreistellige Prozentwerte.
+- Der CSV-Kopf führt zwei Zeilen: **Typical spread** (Median über alle
+  Messpunkte) entscheidet über die Belastbarkeit des Laufs, **Worst
+  spread** nennt den unruhigsten Einzelpunkt mit Fundstelle (Testart,
+  Operation, Größe). Ab 5 % typischer Streuung erscheint eine Warnung:
+  in diesem Lauf hat sich etwas über die Zeit verändert - kommende und
+  gehende Fremdlast, ein Taktwechsel, thermische Drosselung. Was kein
+  Streuungsmaß sehen kann: *gleichmäßige* Fremdlast senkt das Niveau,
+  ohne die Fenster ungleicher zu machen. Dafür sind die Governor-Zeile
+  und der Vergleich der Werte selbst zuständig.
 
 ## Systemanforderungen
 

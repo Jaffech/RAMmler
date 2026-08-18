@@ -304,13 +304,24 @@ conditions, so the tool measures and reports the conditions themselves:
   `powersave`/`schedutil` the clock ramp-up latency co-determines the
   result; `performance` removes that variable:
   `sudo cpupower frequency-set -g performance`
-- The **worst spread** within a single measurement point is tracked and
-  written to the CSV header, since 0.7.3 as the interquartile range (IQR)
-  rather than the full range - robust against the same single outlier
-  the reported median is already robust against. Anything from 10 %
-  upwards produces a warning naming where it occurred (test type,
-  operation, size): that run had background load, a clock change or
-  thermal throttling in it and should not be used as a reference.
+- The **window spread** is tracked as the interquartile range (IQR) of
+  the aggregate over all threads (since 0.7.5; since 0.7.3 as IQR rather
+  than the full range). Both are deliberate: the reported figure is a
+  median over windows and a sum over threads, so the measure that grades
+  it has to be robust against single windows and has to look at the sum.
+  An individual thread swings by a factor of 5 at points near cache
+  capacity, where threads keep trading cache residency, while the
+  aggregate stays flat - rating single threads therefore reported
+  several hundred percent on a perfectly idle machine.
+- The CSV header carries two rows: **Typical spread** (median over all
+  measurement points) decides whether the run is trustworthy, **Worst
+  spread** names the single most restless point (test type, operation,
+  size). From 5 % typical spread upwards a warning is printed: something
+  varied over time during that run - background load coming and going, a
+  clock change, thermal throttling. Note what no spread measure can see:
+  *steady* background load lowers the level without making the windows
+  any less equal. The Governor line and the figures themselves are the
+  check for that.
 
 ## System Requirements
 

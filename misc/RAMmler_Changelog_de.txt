@@ -3,6 +3,46 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.7.5  -  Guetemass bewertet das Thread-Aggregat statt einzelner Threads
+--------------------------------------------------------------------------------
+  - Der Quartilsabstand wird jetzt ueber die SUMME der Threadwerte je
+    Fenster gebildet, nicht mehr ueber die Fenster eines einzelnen
+    Threads - derselbe Denkfehler wie in 0.7.3, eine Ebene hoeher:
+    ausgegeben wird das Aggregat, bewertet wurde ein Summand. Nahe der
+    Cache-Kapazitaet tauschen die Threads die Cache-Residenz mehrfach
+    waehrend einer Messung, der einzelne Thread schwankt dabei um Faktor
+    5 (gemessen bei Sequential Copy @ 64 MiB: 9 bis 53 GB/s), waehrend
+    die Summe konstant bleibt, weil der Engpass geteilt ist. Derselbe
+    Punkt meldete damit 382 % statt 7 %.
+  - Ausgewiesen wird der typische Messpunkt (Median ueber alle Punkte
+    des Laufs) statt des schlechtesten. Der Hoechstwert ist eine
+    Extremwertstatistik ueber rund 75 Punkte und haengt an den ein bis
+    zwei physikalisch bistabilen Punkten knapp oberhalb der
+    L3-Kapazitaet: im Leerlauf 16 bis 60 %, unter Fremdlast 23 bis 29 % -
+    er trennte die beiden Faelle also gar nicht. Der Median trennt sie
+    (1 % gegen 3 bis 4 %). Meldeschwelle entsprechend von 10 auf 5 %.
+  - Die Fenstergrenzen folgen einem absoluten Fahrplan ab der
+    Startbarriere statt jeweils "zehn Millisekunden ab jetzt". Ein
+    Fenster endet erst nach dem naechsten vollstaendigen Batch, laeuft
+    also ueber die Sollzeit hinaus; relativ gerechnet summierte sich das
+    auf und liess die Threads um bis zu 60 ms auseinanderlaufen. Die
+    Fensterzahl legt seither run_plan() einmal fuer den ganzen Punkt
+    fest - beides Voraussetzung dafuer, dass Fenster gleichen Index
+    ueberhaupt denselben Zeitraum beschreiben.
+  - Verworfen: ein laengerer Taktvorlauf. Der Vorlauf endet an einigen
+    Punkten nachweislich zu frueh (47 ms, waehrend die Messung noch
+    50 ms weiter anstieg), ein zeitbasiertes Abbruchkriterium verdoppelte
+    aber die Laufzeit des Sequential-Sets von 15 auf 28 s, ohne dass der
+    Gewinn die Streuung zwischen zwei Laeufen ueberstieg.
+  - CSV: neue Zeile "Typical spread (IQR, aggregate)", "Worst spread
+    (IQR)" heisst jetzt "Worst spread (IQR, aggregate)" - der Schluessel
+    wechselt mit dem Verfahren, damit aeltere Dateien nicht gegen die
+    neuen Werte gestellt werden.
+  - Kopfzeile der Zusammenfassung nennt "75% of cache size" statt
+    "75% of level size" - der Fuellgrad bezieht sich ausschliesslich auf
+    Cache-Ebenen.
+
+--------------------------------------------------------------------------------
 0.7.4  -  DRAM Only und Summary Only, Fortschrittszaehler korrigiert
 --------------------------------------------------------------------------------
   - Zwei neue Testsets: [5] DRAM Only misst Sequential/Random/Latenz nur

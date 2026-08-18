@@ -1,5 +1,5 @@
 /*
- * RAMmler 0.7.4 - RAM Bandwidth & Latency Benchmark
+ * RAMmler 0.7.5 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy ueber alle Testgroessen
  *
  * Beide Buildflags sind verhaltensrelevant und muessen gesetzt sein,
@@ -1129,8 +1129,16 @@ static void sep(int style, int w) {
  * Ausreisser. Bei den groessten Groessen weniger Fenster, weil dort
  * schon ein einzelner Durchlauf zweistellige Millisekunden dauert und
  * die Fensterlaenge ohnehin von der Durchlaufdauer bestimmt wird. */
+/* Seit 0.7.5 bestimmt run_plan() die Fensterzahl EINMAL fuer den ganzen
+ * Messpunkt (aus der groessten Teilaufgabe) und gibt sie ueber
+ * g_bench_runs an alle Threads weiter, statt sie jeder Thread aus seiner
+ * eigenen Teilgroesse ableiten zu lassen. Grund: das Guetemass wird
+ * seither ueber das THREAD-AGGREGAT je Fenster gebildet, und dafuer
+ * muessen alle Threads gleich viele Fenster haben. SEQ_MAX_RUNS ist die
+ * Obergrenze und begrenzt die Zeilenlaenge von g_bench_win. */
+#define SEQ_MAX_RUNS 11
 static int seq_runs_for(size_t size) {
-    if (size <=   4*MB) return 11;
+    if (size <=   4*MB) return SEQ_MAX_RUNS;
     if (size <= 256*MB) return 9;
     return 7;
 }
@@ -1354,11 +1362,37 @@ static int bench_done_all(void) {
            __atomic_load_n(&g_bench_done->target,  __ATOMIC_RELAXED);
 }
 
-/* Groesste relative Streuung, die waehrend des Laufs in einem Messpunkt
- * aufgetreten ist. Ein hoher Wert heisst, dass die Fenster desselben
- * Punktes auseinanderlagen - also Fremdlast, Taktwechsel oder thermische
- * Effekte im Spiel waren. Wird am Ende ausgewiesen, damit ein
- * verrauschter Lauf nicht als belastbares Ergebnis missverstanden wird.
+/* ─── Fensterprotokoll je Messpunkt (seit 0.7.5) ─────────────────────
+ *
+ * Jeder Thread legt seine Fensterwerte in seiner eigenen Zeile ab; nach
+ * dem Join bildet run_plan() daraus das Aggregat je Fenster (Summe ueber
+ * die Threads) und bewertet erst dieses. Der Grund steht bei
+ * bench_note_spread().
+ *
+ * g_bench_slot ist thread-lokal, weil die Kernel-Signaturen (buf, size)
+ * keinen Platz fuer eine Thread-Nummer haben und nur ueber run_plan()
+ * erreicht werden; g_bench_win_n zaehlt, wie viele Threads tatsaechlich
+ * abgelegt haben - die Random-Kernel messen ohne Fenster und liefern
+ * nichts, ihr Punkt wird dadurch automatisch uebersprungen. */
+#define SEQ_MAX_THREAD_ROWS  MAX_THREADS
+static double g_bench_win[SEQ_MAX_THREAD_ROWS][SEQ_MAX_RUNS];
+static volatile int g_bench_win_n = 0;
+static int g_bench_runs = 0;
+static __thread int g_bench_slot = 0;
+
+static void bench_win_publish(const double *vals, int n) {
+    int slot = g_bench_slot;
+    if (slot < 0 || slot >= SEQ_MAX_THREAD_ROWS) return;
+    if (n > SEQ_MAX_RUNS) n = SEQ_MAX_RUNS;
+    for (int i = 0; i < n; i++) g_bench_win[slot][i] = vals[i];
+    __atomic_add_fetch(&g_bench_win_n, 1, __ATOMIC_RELEASE);
+}
+
+/* Relative Streuung der Messfenster eines Punktes. Ein hoher Wert
+ * heisst, dass der Durchsatz waehrend der Messung nicht konstant war -
+ * also Fremdlast, Taktwechsel oder thermische Effekte im Spiel waren.
+ * Wird am Ende ausgewiesen, damit ein verrauschter Lauf nicht als
+ * belastbares Ergebnis missverstanden wird.
  *
  * Seit 0.7.3 der QUARTILSABSTAND (q3-q1) statt der Spannweite
  * (max-min). Die Spannweite wird von einem einzigen Fenster bestimmt,
@@ -1369,17 +1403,52 @@ static int bench_done_all(void) {
  * -t 1). Der Quartilsabstand beschreibt die mittlere Haelfte der
  * Fenster und bleibt von einzelnen Ausreissern unberuehrt.
  *
- * Zusaetzlich wird die FUNDSTELLE festgehalten. Ohne sie ist die Zeile
- * nicht handlungsfaehig: sie sagt, dass etwas gestreut hat, aber nicht
- * wo. g_cur_label fuellt progress() vor jedem Messpunkt.
+ * Seit 0.7.5 bewertet es das THREAD-AGGREGAT je Fenster statt der
+ * Fenster eines einzelnen Threads - derselbe Denkfehler wie 0.7.3, eine
+ * Ebene hoeher: ausgegeben wird die SUMME ueber alle Threads, bewertet
+ * wurde ein einzelner Summand. An Messpunkten nahe der Cache-Kapazitaet
+ * konkurrieren die Threads um Cache-Plaetze und tauschen die Rollen
+ * mehrfach waehrend der Messung: ein Thread laeuft ein Fenster lang
+ * cache-resident, das naechste aus dem DRAM. Die Summe bleibt dabei
+ * konstant, weil der Engpass geteilt ist - der einzelne Thread schwankt
+ * um Faktor 5 (gemessen bei Sequential Copy @ 64 MiB, 9800X3D: einzelne
+ * Threads 9 bis 53 GB/s, Aggregat ueber die gesamte Messung 480 bis
+ * 550 GB/s). Das alte Mass meldete dafuer 382 %, das neue 7 %; ueber
+ * alle 74 Messpunkte eines Laufs sank der Hoechstwert von 382 auf 31 %,
+ * der Median von 18 auf 1 %.
  *
- * Die Zuordnung passiert bewusst NICHT im Worker, sondern in run_plan()
- * nach dem Join (spread_label_if_new): mehrere Threads desselben Punktes
- * koennen den Rekord gleichzeitig setzen, und zwei parallele snprintf()
- * auf denselben Puffer sind ein Data Race - auch wenn beide dieselbe
- * Zeichenkette schreiben wollen. Nach dem Join laeuft nur noch der
- * Hauptthread, und der weiss ohnehin, welcher Punkt gerade lief. */
-static volatile int g_spread_max_pct = 0;
+ * Ausgewiesen wird seit 0.7.5 der TYPISCHE Punkt (Median ueber alle
+ * Messpunkte des Laufs), nicht mehr der schlechteste. Der Hoechstwert
+ * ist eine Extremwertstatistik ueber rund 75 Messpunkte und wird von den
+ * ein bis zwei Punkten knapp oberhalb der L3-Kapazitaet bestimmt, die
+ * physikalisch bistabil sind - er schwankte auf einer leerlaufenden
+ * Maschine ueber zehn Laeufe zwischen 16 und 60 % und unterschied sich
+ * damit nicht von Laeufen UNTER Fremdlast (23 bis 29 %). Der Median
+ * trennt beides sauber: 1 % im Leerlauf gegen 3 % (stress-ng, 4 CPU +
+ * 4 VM) und 4 % (16 CPU + 8 VM). Der Hoechstwert bleibt samt Fundstelle
+ * erhalten, aber als Hinweis auf den betroffenen Punkt, nicht als
+ * Guetemass des Laufs.
+ *
+ * Was dieses Mass NICHT sieht: gleichmaessige Fremdlast. Sie senkt das
+ * Niveau, ohne die Fenster untereinander ungleicher zu machen - kein
+ * Streuungsmass kann sie erkennen. Dafuer sind der Governor-Hinweis und
+ * der Vergleich der Werte selbst zustaendig.
+ *
+ * Die Fundstelle stammt aus g_cur_label, das progress() vor jedem
+ * Messpunkt fuellt. Seit 0.7.5 laeuft die gesamte Buchfuehrung im
+ * Hauptthread nach dem Join (bench_rate_spread() wird nur aus
+ * run_plan() gerufen), deshalb ohne Atomics und ohne den frueheren
+ * Umweg ueber spread_snapshot()/spread_label_if_new(). */
+#define SPREAD_MAX_POINTS 512
+/* Schwelle der Stabilitaetsmeldung. Gemessen auf einem leerlaufenden
+ * 9800X3D: Median 1 % ueber vier Laeufe, 3 % unter stress-ng mit 4 CPU-
+ * und 4 VM-Workern, 4 % mit 16+8. 5 % laesst dem Leerlauf bewusst reichlich
+ * Abstand - eine Warnung, die auf ruhigen Maschinen regelmaessig
+ * erscheint, wird ignoriert und ist damit wertlos. */
+#define SPREAD_WARN_PCT 5
+static int  g_spread_pct[SPREAD_MAX_POINTS];
+static int  g_spread_n       = 0;
+static int  g_spread_max_pct = 0;
 static char g_spread_where[64] = "";
 static char g_cur_label[64]    = "";
 
@@ -1391,19 +1460,47 @@ static void bench_note_spread(const double *sorted, int n) {
      * n=11 -> [2],[8]   n=9 -> [2],[6]   n=7 -> [1],[5]. */
     int k = n / 4;
     int pct = (int)((sorted[n-1-k] - sorted[k]) / med * 100.0 + 0.5);
-    int cur = __atomic_load_n(&g_spread_max_pct, __ATOMIC_RELAXED);
-    while (pct > cur &&
-           !__atomic_compare_exchange_n(&g_spread_max_pct, &cur, pct, 0,
-                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED))
-        ; /* cur wurde bei Fehlschlag aktualisiert */
+    if (g_spread_n < SPREAD_MAX_POINTS) g_spread_pct[g_spread_n++] = pct;
+    if (pct > g_spread_max_pct) {
+        g_spread_max_pct = pct;
+        snprintf(g_spread_where, sizeof(g_spread_where), "%s", g_cur_label);
+    }
 }
 
-static int spread_snapshot(void) {
-    return __atomic_load_n(&g_spread_max_pct, __ATOMIC_RELAXED);
+/* Median ueber alle bewerteten Messpunkte - die Kennzahl des Laufs.
+ * -1, solange kein Punkt bewertet wurde (Latency Only, Random Only). */
+static int spread_typical(void) {
+    if (g_spread_n <= 0) return -1;
+    int tmp[SPREAD_MAX_POINTS];
+    memcpy(tmp, g_spread_pct, (size_t)g_spread_n * sizeof(int));
+    for (int i = 1; i < g_spread_n; i++) {      /* Insertion Sort: n <= 512 */
+        int v = tmp[i], j = i - 1;
+        while (j >= 0 && tmp[j] > v) { tmp[j+1] = tmp[j]; j--; }
+        tmp[j+1] = v;
+    }
+    return tmp[g_spread_n / 2];
 }
-static void spread_label_if_new(int before) {
-    if (__atomic_load_n(&g_spread_max_pct, __ATOMIC_RELAXED) > before)
-        snprintf(g_spread_where, sizeof(g_spread_where), "%s", g_cur_label);
+
+/* Bewertet einen abgeschlossenen Messpunkt: Summe der Threadwerte je
+ * Fensterindex, davon der Quartilsabstand. Wird nur vom Hauptthread nach
+ * dem Join aufgerufen.
+ *
+ * Haben nicht alle Threads Fenster abgelegt, gehoerte der Punkt keinem
+ * Sequential-Kernel (die Random-Kernel messen in EINEM langen Fenster
+ * ohne Zwischenwerte) - dann gibt es nichts zu bewerten. */
+static void bench_rate_spread(int nthreads) {
+    int runs = g_bench_runs;
+    if (nthreads <= 0 || runs < 5 || runs > SEQ_MAX_RUNS) return;
+    if (nthreads > SEQ_MAX_THREAD_ROWS) return;
+    if (__atomic_load_n(&g_bench_win_n, __ATOMIC_ACQUIRE) != nthreads) return;
+    double agg[SEQ_MAX_RUNS];
+    for (int r = 0; r < runs; r++) {
+        double s = 0;
+        for (int i = 0; i < nthreads; i++) s += g_bench_win[i][r];
+        agg[r] = s;
+    }
+    qsort(agg, (size_t)runs, sizeof(double), cmp_double);
+    bench_note_spread(agg, runs);
 }
 
 /* ─── Eigene Kernel statt memset()/memcpy() ──────────────────────────
@@ -1548,7 +1645,7 @@ static inline void seq_copy_nt_pass(uint64_t *__restrict d,
  * Elimination, bei Write per Dead-Store-Elimination); die
  * Vektorisierung INNERHALB eines Passes bleibt davon unberuehrt. */
 #define SEQ_BENCH_CORE(PASS, BYTES_PER_PASS)                                \
-    int runs = seq_runs_for(size);                                          \
+    int runs = (g_bench_runs > 0) ? g_bench_runs : seq_runs_for(size);      \
     double *samples = (double *)alloca(runs * sizeof(double));              \
     uint64_t batch = 1;                                                     \
     /* Vorlauf: bringt die Kerne auf stabilen Takt, waermt den Cache und    \
@@ -1585,18 +1682,35 @@ static inline void seq_copy_nt_pass(uint64_t *__restrict d,
      * Durchlaeufe muss ueber alle Threads identisch sein, sonst haengt der \
      * Lauf. Deshalb keine Barriere zwischen den Fenstern. */               \
     bench_sync();                                                           \
+    /* Fenstergrenzen als ABSOLUTER Fahrplan ab der Barriere, nicht als    \
+     * "10 ms ab jetzt" je Fenster (seit 0.7.5). Ein Fenster endet erst    \
+     * nach dem naechsten VOLLSTAENDIGEN Batch, laeuft also regelmaessig   \
+     * ueber die Sollzeit hinaus; mit relativer Rechnung addierte sich     \
+     * dieser Ueberhang ueber die Fenster auf, und da batch je Thread      \
+     * getrennt kalibriert wird, drifteten die Threads gegeneinander (bis  \
+     * zu 60 ms ueber neun Fenster gemessen). Das Aggregat je Fensterindex \
+     * verglich dann Zeitraeume, die sich kaum noch ueberlappen. Der       \
+     * Fahrplan holt den Ueberhang im naechsten Fenster wieder ein; ist    \
+     * ein einzelner Batch laenger als die Fensterlaenge (groesste         \
+     * Testgroessen), bleibt es wie bisher bei einem Batch je Fenster. */  \
+    uint64_t win_base = ns_now(), t0 = win_base;                            \
     for (int r = 0; r < runs; r++) {                                        \
-        uint64_t passes = 0, t0 = ns_now(), t1;                             \
+        uint64_t passes = 0, t1;                                            \
+        uint64_t deadline = win_base + (uint64_t)(r + 1) * SEQ_WINDOW_NS;   \
         do {                                                                \
             for (uint64_t k = 0; k < batch; k++) {                          \
                 PASS; __asm__ __volatile__("" ::: "memory");                \
             }                                                               \
             passes += batch;                                                \
             t1 = ns_now();                                                  \
-        } while (t1 - t0 < SEQ_WINDOW_NS);                                  \
+        } while (t1 < deadline);                                            \
         samples[r] = (double)(BYTES_PER_PASS) * (double)passes              \
                      / ((double)(t1 - t0) / 1e9) / 1e9;                     \
+        t0 = t1;                                                            \
     }                                                                       \
+    /* Rohwerte in Fensterreihenfolge ablegen, bevor sortiert wird -        \
+     * run_plan() bildet daraus nach dem Join das Aggregat je Fenster. */   \
+    bench_win_publish(samples, runs);                                       \
     /* Nachlauf: weiterarbeiten, bis der letzte Thread durch ist - sonst  \
      * misst genau dieser seine letzten Fenster bei fallender Konkurrenz. \
      * Ungemessen, nur als Last (siehe bench_done_mark). */               \
@@ -1604,8 +1718,7 @@ static inline void seq_copy_nt_pass(uint64_t *__restrict d,
     while (!bench_done_all()) {                                             \
         PASS; __asm__ __volatile__("" ::: "memory");                        \
     }                                                                       \
-    qsort(samples, runs, sizeof(double), cmp_double);                       \
-    bench_note_spread(samples, runs)
+    qsort(samples, runs, sizeof(double), cmp_double)
 
 /* SEQ_BENCH_CORE ohne das abschliessende return: seq_read_bench() haengt
  * dazwischen (void)sink; ein, um den volatile-Akkumulator als "gelesen"
@@ -2139,6 +2252,7 @@ typedef struct {
     char   *buf; char *src;
     size_t  size; double result;
     int     cpu;
+    int     slot;              /* Zeile in g_bench_win (Fensterprotokoll) */
     StartBarrier *bar;
 } Job;
 
@@ -2151,6 +2265,7 @@ typedef struct {
  *    bereits messen, waehrend andere noch Ketten bauen. */
 static void *job_thread(void *arg) {
     Job *j = (Job *)arg;
+    g_bench_slot = j->slot;
     PinState pin = pin_to_cpu(j->cpu);
     /* Die Kette liegt in dem Puffer, aus dem die Adressfolge stammt -
      * bei Copy ist das src, sonst buf. */
@@ -2169,16 +2284,24 @@ static void *job_thread(void *arg) {
 static double run_plan(const WorkPlan *p, ReadFn rfn, WriteFn wfn, CopyFn cfn,
                        PrepFn prep, char *buf, char *src) {
     if (p->n <= 0) return -1.0;
-    /* Stand des Streuungsrekords vor diesem Punkt - liegt er danach
-     * hoeher, stammt der Rekord von hier und bekommt dessen Label. */
-    int spread_before = spread_snapshot();
+    /* Fensterzahl EINMAL fuer den ganzen Punkt festlegen, aus der
+     * groessten Teilaufgabe: das Aggregat je Fenster (unten) setzt
+     * voraus, dass alle Threads gleich viele Fenster fuellen. Die
+     * groesste Teilaufgabe gibt dabei die kleinste Fensterzahl vor -
+     * seq_runs_for() faellt mit der Groesse -, sodass kein Thread mehr
+     * Fenster misst, als seine eigene Groesse rechtfertigt. */
+    size_t maxlen = 0;
+    for (int i = 0; i < p->n; i++) if (p->len[i] > maxlen) maxlen = p->len[i];
+    g_bench_runs = seq_runs_for(maxlen);
+    __atomic_store_n(&g_bench_win_n, 0, __ATOMIC_RELAXED);
     if (p->n == 1 && p->cpu[0] < 0) {
         double r;
+        g_bench_slot = 0;
         if (prep) prep((cfn ? src : buf) + p->off[0], p->len[0]);
         if      (rfn) r = rfn(buf + p->off[0], p->len[0]);
         else if (wfn) r = wfn(buf + p->off[0], p->len[0]);
         else          r = cfn(buf + p->off[0], src + p->off[0], p->len[0]);
-        spread_label_if_new(spread_before);
+        bench_rate_spread(1);
         return r;
     }
     pthread_t tid[MAX_THREADS];
@@ -2200,6 +2323,7 @@ static double run_plan(const WorkPlan *p, ReadFn rfn, WriteFn wfn, CopyFn cfn,
         jobs[i].size = p->len[i];
         jobs[i].cpu  = p->cpu[i];
         jobs[i].bar  = &bar;
+        jobs[i].slot = i;
         jobs[i].result = 0;
         if (pthread_create(&tid[i], NULL, job_thread, &jobs[i]) != 0) break;
         started++;
@@ -2217,7 +2341,7 @@ static double run_plan(const WorkPlan *p, ReadFn rfn, WriteFn wfn, CopyFn cfn,
         if (jobs[i].result > 0) total += jobs[i].result;
     }
     g_bench_bar = NULL; g_bench_done = NULL;
-    spread_label_if_new(spread_before);
+    bench_rate_spread(started);
     return (started > 0) ? total : -1.0;
 }
 
@@ -2359,7 +2483,7 @@ static void fmt_size_precise(char *out, size_t sz) {
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
-        "  RAMmler 0.7.4" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
+        "  RAMmler 0.7.5" RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  16 KiB --> 2 GiB\n" RESET);
     sep(1, 80);
 }
@@ -2833,7 +2957,7 @@ static void csv_write_meta(FILE *f, const CacheInfo *c, const Topology *topo,
     double ram_gib = detect_ram_gib();
     char t1[192], t2[192], s1[32], s2[32], s3[32], num[32];
 
-    fprintf(f, "RAMmler;0.7.4\n");
+    fprintf(f, "RAMmler;0.7.5\n");
     fprintf(f, "Timestamp;%s\n", stamp_human);
     fprintf(f, "CPU;%s\n", csv_text(t1, sizeof(t1), cpu_model));
     if (ram_gib > 0) fprintf(f, "RAM;%s GiB\n", csv_num(num, sizeof(num), ram_gib, 0));
@@ -2874,16 +2998,21 @@ static void csv_write_meta(FILE *f, const CacheInfo *c, const Topology *topo,
     fprintf(f, "Test Set;%s\n", set_name[set]);
     fprintf(f, "Time/Test;%s s\n", csv_num(num, sizeof(num), BENCH_SEC, 1));
     fprintf(f, "Max Alloc;%llu MiB\n", (unsigned long long)max_mb);
-    /* Guetemass des Laufs: groesste relative Streuung innerhalb eines
-     * Messpunktes. Gehoert in den Kopf, damit beim spaeteren Vergleich
-     * zweier Dateien sofort ersichtlich ist, ob beide gleich belastbar
-     * sind. Der Schluessel nennt seit 0.7.3 das Verfahren (IQR), damit
-     * aeltere Dateien mit Spannweiten-Werten nicht versehentlich damit
-     * verglichen werden; die Fundstelle steht in einer eigenen Spalte. */
+    /* Guetemass des Laufs. Gehoert in den Kopf, damit beim spaeteren
+     * Vergleich zweier Dateien sofort ersichtlich ist, ob beide gleich
+     * belastbar sind. Zwei Zeilen: der typische Punkt entscheidet ueber
+     * die Belastbarkeit, der schlechteste sagt, wo es unruhig war.
+     *
+     * Die Schluessel nennen das Verfahren und wechseln mit ihm - 0.7.3
+     * von Spannweite auf IQR, 0.7.5 vom Einzelthread auf das
+     * Thread-Aggregat. Aeltere Dateien haben dadurch andere Schluessel
+     * und werden nicht versehentlich gegen die neuen Werte gestellt. */
     {
         char where[80];
-        fprintf(f, "Worst spread (IQR);%d %%;%s\n",
-                __atomic_load_n(&g_spread_max_pct, __ATOMIC_RELAXED),
+        int typ = spread_typical();
+        fprintf(f, "Typical spread (IQR, aggregate);%d %%\n", typ < 0 ? 0 : typ);
+        fprintf(f, "Worst spread (IQR, aggregate);%d %%;%s\n",
+                g_spread_max_pct,
                 csv_text(where, sizeof(where), g_spread_where));
     }
     fprintf(f, "\n");
@@ -3557,7 +3686,7 @@ int main(int argc, char *argv[]) {
     print_sysinfo(max_mb, &cache, threads, threads_manual, &topo, 0);
     printf(BOLD WHITE "  Summary  " GRAY
            "(L1/L2: private buffer per core, L3/DRAM: shared, "
-           "%d%% of level size)\n" RESET,
+           "%d%% of cache size)\n" RESET,
            100 * LEVEL_FILL_NUM / LEVEL_FILL_DEN);
     sep(0, 80);
 
@@ -3638,19 +3767,22 @@ int main(int argc, char *argv[]) {
         if (have[4])
             printf(GRAY "  (DRAM NT: non-temporal stores, no "
                    "read-for-ownership - the figure AIDA64 reports)\n" RESET);
-        /* Streuung eines einzelnen Messpunktes ueber seine Fenster
-         * (Quartilsabstand, siehe bench_note_spread). Unter 10 % ist
-         * unauffaellig; darueber lag Fremdlast, ein Taktwechsel oder
-         * thermische Drosselung im Spiel, und der Lauf sollte nicht als
-         * Referenz verwendet werden. Die Fundstelle steht dabei, weil
-         * die Warnung sonst nicht handlungsfaehig ist. */
+        /* Streuung der Messfenster, ueber alle Punkte zusammengefasst
+         * (Quartilsabstand des Thread-Aggregats, siehe
+         * bench_note_spread). Der Median liegt auf einer ruhigen
+         * Maschine bei 1 bis 2 %; ab SPREAD_WARN_PCT lief waehrend der
+         * Messung etwas, das sich zeitlich veraendert hat - wechselnde
+         * Fremdlast, Taktwechsel, thermische Drosselung. Der
+         * schlechteste Punkt steht als Fundstelle dabei, denn die
+         * Warnung ist ohne ihn nicht nachverfolgbar. */
         {
-            int sp = __atomic_load_n(&g_spread_max_pct, __ATOMIC_RELAXED);
-            if (sp >= 10)
-                printf(YELLOW "  (Run stability: worst window spread %d%% (IQR) "
-                       "at %s - close background load and re-run before using "
-                       "these figures)\n" RESET,
-                       sp, g_spread_where[0] ? g_spread_where : "an unnamed point");
+            int sp = spread_typical();
+            if (sp >= SPREAD_WARN_PCT)
+                printf(YELLOW "  (Run stability: typical window spread %d%% (IQR "
+                       "over %d points), worst %d%% at %s - something varied "
+                       "during the run, re-run before using these figures)\n" RESET,
+                       sp, g_spread_n, g_spread_max_pct,
+                       g_spread_where[0] ? g_spread_where : "an unnamed point");
         }
     } else {
         printf(GRAY "  (Latency in ns  |  DRAM point = 8x total L3 = %s)\n" RESET,
