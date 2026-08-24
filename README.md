@@ -16,7 +16,7 @@ hardcoded) - so the tool delivers meaningful measurement points on
 different hardware, whether that's e.g. 32 KiB or 48 KiB L1 cache, 8 or
 24 cores, or a heterogeneous multi-CCD design.
 
-> **Status: 0.7.3, pre-1.0.** The project follows semantic versioning
+> **Status: 0.8.1, pre-1.0.** The project follows semantic versioning
 > with a leading zero - it is not yet functionally complete, and a minor
 > version bump can still change measurement semantics (see `CHANGELOG`
 > for what changed and why). Figures are **not** comparable across a
@@ -364,9 +364,13 @@ conditions, so the tool measures and reports the conditions themselves:
 - Windows: Windows 10 or newer recommended (for ANSI color output in the
   console via `ENABLE_VIRTUAL_TERMINAL_PROCESSING`) - also runs on older
   versions, then possibly without colors/with raw escape codes. Large
-  pages require running as administrator with the "Lock pages in
-  memory" policy granted to the user; without it the tool falls back to
-  ordinary 4 KiB pages automatically (see Known Limitations).
+  pages require administrator rights plus the "Lock pages in memory"
+  policy granted to the user; since 0.8.1 the executable carries a
+  manifest that requests elevation automatically (Windows shows the UAC
+  prompt at every start, no more manual "Run as administrator"), but the
+  "Lock pages in memory" policy still has to be granted once via local
+  security policy. Without it, the tool falls back to ordinary 4 KiB
+  pages automatically (see Known Limitations).
 - Enough free RAM for the desired buffer (default 2048 MiB, reducible
   via the size argument).
 
@@ -444,8 +448,9 @@ RAMmler 0.7.4  -  RAM Bandwidth & Latency Benchmark
   comparable percentage.
 - **Windows latency figures depend on whether large pages were granted**
   (see the `Pages` line in the system block). Without the
-  `SeLockMemoryPrivilege` (administrator rights plus the "Lock pages in
-  memory" local policy), the tool falls back to ordinary 4 KiB pages,
+  `SeLockMemoryPrivilege` (administrator rights - requested automatically
+  via UAC since 0.8.1 - plus the "Lock pages in memory" local policy),
+  the tool falls back to ordinary 4 KiB pages,
   and the L2 TLB of current CPUs - typically 4096 entries - then covers
   only about 16 MiB; every access beyond that additionally costs a page
   walk. With large pages granted, Windows and Linux latency curves
@@ -468,3 +473,7 @@ RAMmler 0.7.4  -  RAM Bandwidth & Latency Benchmark
   miss-buffer count and stop improving throughput. If DRAM random
   figures look lower than expected on a given CPU, this is the first
   parameter to revisit.
+
+---
+
+*Developed with the support of Claude (Anthropic).*

@@ -3,6 +3,22 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.8.1  -  Automatic admin elevation on Windows
+--------------------------------------------------------------------------------
+  - The Windows executable now carries an embedded application manifest
+    (`requireAdministrator`) - Windows shows the UAC prompt automatically
+    at startup, no more manual "Run as administrator" via right-click.
+    Large pages already required SeLockMemoryPrivilege and thus admin
+    rights; before this, reaching them meant elevating by hand every
+    time.
+  - assets/RAMmler.rc now embeds assets/RAMmler.manifest alongside the
+    icon (resource type 24/RT_MANIFEST); the "windows" Makefile target
+    gained a new dependency (WIN_MANIFEST) for it.
+  - German changelog and README switched from ASCII-substitute spelling
+    (ae/oe/ue/ss) to proper umlauts/ß - pure language cleanup, no
+    behavior change.
+
+--------------------------------------------------------------------------------
 0.8.0  -  Loaded Latency and R/W Ratio Sweep
 --------------------------------------------------------------------------------
   - Two new, standalone test sets: [8] Loaded Latency and [9] R/W Ratio

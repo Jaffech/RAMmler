@@ -16,7 +16,7 @@ Cache-Größen und CPU-Topologie werden zur Laufzeit automatisch erkannt
 Hardware sinnvolle Messpunkte, egal ob z.B. 32 KiB oder 48 KiB
 L1-Cache, 8 oder 24 Kerne, oder ein heterogenes Mehr-CCD-Design.
 
-> **Status: 0.7.3, vor 1.0.** Das Projekt folgt Semantic Versioning mit
+> **Status: 0.8.1, vor 1.0.** Das Projekt folgt Semantic Versioning mit
 > führender Null - es ist funktional noch nicht abgeschlossen, und ein
 > Minor-Versionssprung kann weiterhin die Mess-Semantik ändern (siehe
 > Changelog für was sich geändert hat und warum). Werte sind über eine
@@ -30,7 +30,7 @@ L1-Cache, 8 oder 24 Kerne, oder ein heterogenes Mehr-CCD-Design.
 make                  # gcc -O3 -march=x86-64-v3 -fno-tree-loop-distribute-patterns \
                        #     -Wall -Wextra -o RAMmler RAMmler.c -lm -lpthread
 make native           # optional: -march=native, siehe Hinweis unten
-make verify            # objdump-Pruefung: keine memset/memcpy-Rueckfaltung, NT-Stores vorhanden
+make verify            # objdump-Prüfung: keine memset/memcpy-Rückfaltung, NT-Stores vorhanden
 ```
 
 ### Windows (Cross-Compile via MinGW)
@@ -92,18 +92,18 @@ make clean             # Aufräumen (RAMmler, RAMmler.exe, RAMmler_res.o)
 ## Verwendung
 
 ```bash
-./RAMmler                   # interaktives Menue
+./RAMmler                   # interaktives Menü
 ./RAMmler 1024              # max. 1 GiB Puffer (z.B. bei wenig freiem RAM)
 ./RAMmler -fast             # schneller Durchlauf, 0.5s statt 1.5s pro Test
 ./RAMmler -fast 1024        # beides kombiniert
-./RAMmler -y                # Menue ueberspringen, direkt starten (fuer Skripte)
-./RAMmler -s rnd            # Test-Set vorwaehlen (all/seq/rnd/lat/dram/sum/sum5/loadlat/rwmix), Menue erscheint trotzdem
+./RAMmler -y                # Menü überspringen, direkt starten (für Skripte)
+./RAMmler -s rnd            # Test-Set vorwählen (all/seq/rnd/lat/dram/sum/sum5/loadlat/rwmix), Menü erscheint trotzdem
 ./RAMmler -y -s rnd         # vollautomatischer Random-Only-Lauf ohne Interaktion
-./RAMmler -s dram           # nur DRAM-Bereich: letzter L3-Punkt + alle DRAM-Groessen
+./RAMmler -s dram           # nur DRAM-Bereich: letzter L3-Punkt + alle DRAM-Größen
 ./RAMmler -s sum            # nur Zusammenfassung, keine Sweep-Tabelle/Latenzkurve
 ./RAMmler -s sum5           # Zusammenfassung, 5x hintereinander
 ./RAMmler -s loadlat        # Pointer-Chasing-Latenz unter Hintergrundlast (DRAM + L3)
-./RAMmler -s rwmix          # sequentielle DRAM-Bandbreite bei festen Lese/Schreib-Verhaeltnissen
+./RAMmler -s rwmix          # sequentielle DRAM-Bandbreite bei festen Lese/Schreib-Verhältnissen
 ./RAMmler -t 1              # single-threaded (Vergleich/Referenz)
 ./RAMmler -t 8              # feste Thread-Anzahl statt Auto-Erkennung
 ./RAMmler --nolog           # keine CSV-Logdateien schreiben
@@ -113,7 +113,7 @@ make clean             # Aufräumen (RAMmler, RAMmler.exe, RAMmler_res.o)
 Unter Windows entsprechend `RAMmler.exe` statt `./RAMmler` - auch per
 Doppelklick startbar.
 
-Nach der System-Info-Ausgabe erscheint ein zahlengesteuertes Menue (Vorbild:
+Nach der System-Info-Ausgabe erscheint ein zahlengesteuertes Menü (Vorbild:
 das eigene Schwesterprojekt RAMpage im gleichen Stil), über das sich
 der Testumfang wählen lässt:
 
@@ -378,7 +378,12 @@ Bedingungen selbst:
   Konsole via `ENABLE_VIRTUAL_TERMINAL_PROCESSING`) - läuft auch auf
   älteren Versionen, dann ggf. ohne Farben/mit rohen Escape-Codes. Große
   Seiten brauchen Administratorrechte plus die dem Nutzer zugewiesene
-  Richtlinie "Sperren von Seiten im Speicher"; ohne sie fällt das Tool
+  Richtlinie "Sperren von Seiten im Speicher"; seit 0.8.1 trägt die
+  Executable ein Manifest, das die Rechteerhöhung automatisch anfordert
+  (Windows zeigt bei jedem Start den UAC-Dialog, kein manuelles "Als
+  Administrator ausführen" mehr nötig) - die Richtlinie "Sperren von
+  Seiten im Speicher" muss aber weiterhin einmalig über die lokale
+  Sicherheitsrichtlinie vergeben werden. Ohne sie fällt das Tool
   automatisch auf gewöhnliche 4-KiB-Seiten zurück (siehe Bekannte
   Einschränkungen).
 - Ausreichend freier RAM für den gewünschten Puffer (Default 2048 MiB,
@@ -459,8 +464,9 @@ RAMmler 0.7.4  -  RAM Bandwidth & Latency Benchmark
   Prozentwerts vergleichen.
 - **Windows-Latenzwerte hängen davon ab, ob große Seiten gewährt wurden**
   (siehe die `Pages`-Zeile im System-Block). Ohne
-  `SeLockMemoryPrivilege` (Administratorrechte plus die lokale Richtlinie
-  "Sperren von Seiten im Speicher") fällt das Tool auf gewöhnliche
+  `SeLockMemoryPrivilege` (Administratorrechte - seit 0.8.1 automatisch
+  per UAC angefordert - plus die lokale Richtlinie "Sperren von Seiten
+  im Speicher") fällt das Tool auf gewöhnliche
   4-KiB-Seiten zurück, und der L2-TLB aktueller CPUs - typischerweise
   4096 Einträge - deckt dann nur etwa 16 MiB ab; jeder Zugriff darüber
   hinaus kostet zusätzlich einen Page-Walk. Mit gewährten großen Seiten
@@ -486,3 +492,7 @@ RAMmler 0.7.4  -  RAM Bandwidth & Latency Benchmark
   je Kern übersteigen, ohne den Durchsatz weiter zu verbessern. Falls
   DRAM-Random-Werte auf einer bestimmten CPU niedriger ausfallen als
   erwartet, ist das der erste Parameter, den man sich ansehen sollte.
+
+---
+
+*Entwickelt mit Unterstützung von Claude (Anthropic).*

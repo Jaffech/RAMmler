@@ -55,10 +55,11 @@ WIN_TARGET  := RAMmler_$(VERSION).exe
 WIN_CFLAGS  := -O3 $(ISA) $(KERNEL) -Wall -Wextra -static
 # advapi32 fuer OpenProcessToken/AdjustTokenPrivileges (Large Pages)
 WIN_LDLIBS  := -lm -lpthread -ladvapi32
-ASSETS_DIR  := assets
-WIN_RC      := $(ASSETS_DIR)/RAMmler.rc
-WIN_ICO     := $(ASSETS_DIR)/RAMmler.ico
-WIN_RES     := RAMmler_res.o
+ASSETS_DIR   := assets
+WIN_RC       := $(ASSETS_DIR)/RAMmler.rc
+WIN_ICO      := $(ASSETS_DIR)/RAMmler.ico
+WIN_MANIFEST := $(ASSETS_DIR)/RAMmler.manifest
+WIN_RES      := RAMmler_res.o
 
 .PHONY: all clean debug native windows verify
 
@@ -87,7 +88,7 @@ verify: $(TARGET)
 	  && echo "  OK - vmovntdq vorhanden" \
 	  || { echo "  FEHLT - NT-Kernel nicht vektorisiert"; exit 1; }
 
-$(WIN_RES): $(WIN_RC) $(WIN_ICO)
+$(WIN_RES): $(WIN_RC) $(WIN_ICO) $(WIN_MANIFEST)
 	$(WIN_WINDRES) $(WIN_RC) -O coff -o $(WIN_RES)
 
 windows: $(SRC) $(WIN_RES)
