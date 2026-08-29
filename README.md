@@ -474,6 +474,12 @@ RAMmler 0.7.4  -  RAM Bandwidth & Latency Benchmark
   figures look lower than expected on a given CPU, this is the first
   parameter to revisit.
 
+## License
+
+RAMmler is released under the Apache License 2.0. The full text is in
+[`LICENSE`](LICENSE); the copyright and attribution notice is in
+[`NOTICE`](NOTICE). The source tree bundles no third-party code.
+
 ---
 
 *Developed with the support of Claude (Anthropic).*

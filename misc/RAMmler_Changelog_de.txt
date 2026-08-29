@@ -3,6 +3,17 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.8.2  -  Apache-2.0-Lizenz
+--------------------------------------------------------------------------------
+  - Das Projekt steht jetzt unter der Apache-Lizenz 2.0. Neue Dateien
+    LICENSE (vollständiger Text) und NOTICE (Copyright, Hinweis auf den
+    fremdcodefreien Single-File-Baum und die statisch gelinkte
+    MinGW-w64-Runtime des Windows-Builds).
+  - Lizenzabschnitt in beide READMEs (DE+EN) aufgenommen.
+  - Versionskonstante auf 0.8.2 gezogen (Programmkopf, CSV-Kopf,
+    Zusammenfassung), sonst keine Code-Änderung.
+
+--------------------------------------------------------------------------------
 0.8.1  -  Automatische Admin-Erhöhung unter Windows
 --------------------------------------------------------------------------------
   - Die Windows-Executable trägt jetzt ein eingebettetes Anwendungs-

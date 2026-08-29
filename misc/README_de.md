@@ -493,6 +493,13 @@ RAMmler 0.7.4  -  RAM Bandwidth & Latency Benchmark
   DRAM-Random-Werte auf einer bestimmten CPU niedriger ausfallen als
   erwartet, ist das der erste Parameter, den man sich ansehen sollte.
 
+## Lizenz
+
+RAMmler steht unter der Apache-Lizenz 2.0. Der vollständige Text liegt im
+Repository-Wurzelverzeichnis in `LICENSE`, der Copyright- und
+Attributionshinweis in `NOTICE`. Der Quellbaum bindet keinen
+Fremdcode ein.
+
 ---
 
 *Entwickelt mit Unterstützung von Claude (Anthropic).*

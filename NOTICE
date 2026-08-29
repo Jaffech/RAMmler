@@ -1,0 +1,17 @@
+RAMmler
+Copyright 2026 Jaffech
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The source tree consists of a single translation unit (RAMmler.c) and bundles
+no third-party code. It links only against the platform C library, the POSIX
+threads library and libm; the Windows build additionally links advapi32 for
+the privilege calls used to acquire large pages (OpenProcessToken /
+AdjustTokenPrivileges) and is statically linked against the MinGW-w64 runtime,
+which is distributed under its own permissive terms (mostly public domain and
+BSD-style, with the MinGW-w64 winpthreads component under the zlib/libpng
+licence).
+
+The Windows executable additionally embeds an application icon
+(assets/RAMmler.ico) and a side-by-side manifest (assets/RAMmler.manifest),
+both original to this project and covered by the same license.
