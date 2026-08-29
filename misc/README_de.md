@@ -29,9 +29,18 @@ L1-Cache, 8 oder 24 Kerne, oder ein heterogenes Mehr-CCD-Design.
 ```bash
 make                  # gcc -O3 -march=x86-64-v3 -fno-tree-loop-distribute-patterns \
                        #     -Wall -Wextra -o RAMmler RAMmler.c -lm -lpthread
+make static           # ein voll statisches Binary RAMmler_<version>_linux-x86_64,
+                       #   ohne Laufzeitabhängigkeit - das Gegenstück zur mitgelieferten .exe
+make install          # user-lokal (kein sudo): statisches Binary -> ~/.local/bin/RAMmler,
+                       #   .desktop-Starter + Icon -> ~/.local/share; RAMmler erscheint
+                       #   im Anwendungsmenü, Doppelklick öffnet es in einem Terminal
+make uninstall        # diese drei Dateien wieder entfernen
 make native           # optional: -march=native, siehe Hinweis unten
 make verify            # objdump-Prüfung: keine memset/memcpy-Rückfaltung, NT-Stores vorhanden
 ```
+
+`PREFIX` überschreibt das Installationsziel (`make install PREFIX=/usr/local`
+mit `sudo` für eine systemweite Installation).
 
 ### Windows (Cross-Compile via MinGW)
 ```bash
@@ -83,10 +92,32 @@ x86_64-w64-mingw32-gcc -O3 -march=x86-64-v3 -fno-tree-loop-distribute-patterns \
     -Wall -Wextra -static -o RAMmler.exe RAMmler.c RAMmler_res.o -lm -lpthread -ladvapi32
 ```
 
+Unter Linux gibt es keinen Einzeldatei-Konsolenstarter wie unter
+Windows, wo der Explorer für eine `.exe` ein Fenster öffnet:
+Dateimanager starten ein Executable ohne angehängtes Terminal, ein
+doppelgeklicktes Binary (oder eine AppImage) einer CLI-Anwendung zeigt
+also einfach nichts. Am nächsten kommen dem zwei Bausteine:
+
+- **`make static`** erzeugt `RAMmler_<version>_linux-x86_64`, eine voll
+  statische Einzeldatei ohne Bibliotheksabhängigkeit - herunterladen,
+  `chmod +x`, aus einem Terminal starten. Das ist das direkte
+  Gegenstück zur mitgelieferten `.exe` und die an jedes Release
+  angehängte Datei. `assets/RAMmler_logo.png` (512 px) dient zugleich
+  als Linux-Icon.
+- **`make install`** füllt `assets/RAMmler.desktop` (`Terminal=true`)
+  mit einem absoluten Pfad und legt es zusammen mit Binary und Icon
+  unter `~/.local` ab - danach steht RAMmler im Anwendungsmenü, ein
+  Doppelklick bzw. Menüstart öffnet es in einem Terminal.
+  `make uninstall` macht das rückgängig. Die `.desktop`-Datei erwartet
+  das Binary als `RAMmler` im `PATH`; von Hand heißt das: Binary nach
+  `~/.local/bin` und die `.desktop` nach
+  `~/.local/share/applications/` kopieren.
+
 Weitere Targets:
 ```bash
 make debug            # -O0 -g Debug-Build
-make clean             # Aufräumen (RAMmler, RAMmler.exe, RAMmler_res.o)
+make clean             # Aufräumen (RAMmler, RAMmler_<version>_linux-x86_64,
+                        #           RAMmler_<version>.exe, RAMmler_res.o)
 ```
 
 ## Verwendung
@@ -111,7 +142,9 @@ make clean             # Aufräumen (RAMmler, RAMmler.exe, RAMmler_res.o)
 ```
 
 Unter Windows entsprechend `RAMmler.exe` statt `./RAMmler` - auch per
-Doppelklick startbar.
+Doppelklick startbar. Unter Linux legt `make install` RAMmler ins
+Anwendungsmenü; ein Start von dort öffnet es in einem Terminal (siehe
+Build).
 
 Nach der System-Info-Ausgabe erscheint ein zahlengesteuertes Menü (Vorbild:
 das eigene Schwesterprojekt RAMpage im gleichen Stil), über das sich

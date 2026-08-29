@@ -1,5 +1,5 @@
 /*
- * RAMmler 0.8.2 - RAM Bandwidth & Latency Benchmark
+ * RAMmler 0.8.3 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy across all test sizes
  *
  * Both build flags affect measured behavior and must be set,
@@ -47,7 +47,7 @@
  * as a literal in three places (header, CSV); a version bump that
  * misses one spot would otherwise only surface later, when comparing
  * two runs, not at build time. */
-#define RAMMLER_VERSION "0.8.2"
+#define RAMMLER_VERSION "0.8.3"
 #define BENCH_SEC_DEFAULT  1.5
 static double BENCH_SEC = 1.5;
 #define KB              (1024ULL)

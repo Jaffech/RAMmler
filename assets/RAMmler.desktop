@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=RAMmler
+GenericName=RAM Benchmark
+GenericName[de]=RAM-Benchmark
+Comment=AIDA64-style RAM bandwidth and latency benchmark
+Comment[de]=AIDA64-aehnlicher RAM-Bandbreiten- und Latenz-Benchmark
+Exec=RAMmler
+Icon=RAMmler
+Terminal=true
+Categories=System;
+Keywords=RAM;memory;benchmark;bandwidth;latency;

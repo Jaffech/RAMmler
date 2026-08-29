@@ -3,6 +3,25 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.8.3  -  Static Linux binary and desktop launcher
+--------------------------------------------------------------------------------
+  - New target `make static`: fully static, stripped single-file binary
+    `RAMmler_<version>_linux-x86_64` with no runtime dependency - the
+    Linux counterpart to the `.exe` in the repo, swapped per version
+    bump the same way.
+  - New targets `make install`/`make uninstall` (user-local, no sudo,
+    `PREFIX` overridable): static binary to `~/.local/bin`, logo as a
+    512 px theme icon, `assets/RAMmler.desktop` with an absolute Exec
+    path and `Terminal=true` to `~/.local/share/applications` - RAMmler
+    then shows up in the application menu and a double-click opens it in
+    a terminal (file managers otherwise attach no terminal to a bare
+    binary).
+  - New file `assets/RAMmler.desktop` (spec-compliant, `Exec=RAMmler`
+    from `PATH`); rewritten to the absolute path by `make install` via
+    `sed`. No effect on the Windows or the regular Linux build.
+  - Version constant bumped to 0.8.3; no other code change.
+
+--------------------------------------------------------------------------------
 0.8.2  -  Apache-2.0 license
 --------------------------------------------------------------------------------
   - The project is now under the Apache License 2.0. New files LICENSE

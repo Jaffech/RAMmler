@@ -61,7 +61,23 @@ WIN_ICO      := $(ASSETS_DIR)/RAMmler.ico
 WIN_MANIFEST := $(ASSETS_DIR)/RAMmler.manifest
 WIN_RES      := RAMmler_res.o
 
-.PHONY: all clean debug native windows verify
+# Linux-Verteilbinary: voll statisch, keine Laufzeitabhaengigkeit, ein
+# einziges File - das Gegenstueck zur im Repo liegenden .exe. Name traegt
+# Version + Architektur (RAMmler_<version>_linux-x86_64), damit ein
+# heruntergeladenes Release eindeutig bleibt und nicht mit dem
+# unversionierten Entwicklungsbuild "RAMmler" ($(TARGET)) kollidiert.
+# Beide verhaltensrelevanten Flags (ISA + KERNEL) gelten auch hier.
+LINUX_TARGET := RAMmler_$(VERSION)_linux-x86_64
+
+# User-lokale Desktop-Integration (kein sudo). PREFIX ueberschreibbar.
+PREFIX  ?= $(HOME)/.local
+BINDIR  := $(PREFIX)/bin
+APPDIR  := $(PREFIX)/share/applications
+ICONDIR := $(PREFIX)/share/icons/hicolor/512x512/apps
+DESKTOP := $(ASSETS_DIR)/RAMmler.desktop
+LOGO    := $(ASSETS_DIR)/RAMmler_logo.png
+
+.PHONY: all clean debug native static windows verify install uninstall
 
 all: $(TARGET)
 
@@ -73,6 +89,9 @@ debug: $(TARGET)
 
 native: CFLAGS := -O3 -march=native $(KERNEL) -Wall -Wextra
 native: $(TARGET)
+
+static: $(SRC)
+	$(CC) -O3 $(ISA) $(KERNEL) -Wall -Wextra -static -s -o $(LINUX_TARGET) $(SRC) $(LDLIBS)
 
 # Prueft, ob der Schutz gegen die memset/memcpy-Rueckfaltung tatsaechlich
 # greift. Gesucht wird gezielt in den Kernel-Aufrufern - die beiden
@@ -95,5 +114,24 @@ windows: $(SRC) $(WIN_RES)
 	$(WIN_CC) $(WIN_CFLAGS) -o $(WIN_TARGET) $(SRC) $(WIN_RES) $(WIN_LDLIBS)
 	rm -f $(WIN_RES)
 
+# Installiert das statische Binary nach $(BINDIR)/RAMmler, das Logo als
+# Themen-Icon und einen .desktop-Starter mit absolutem Exec-Pfad und
+# Terminal=true - danach ist RAMmler im Anwendungsmenue und per
+# Doppelklick startbar und oeffnet dabei ein Terminal. Rein user-lokal,
+# kein root. "make uninstall" entfernt exakt diese drei Dateien wieder.
+install: static
+	install -Dm755 $(LINUX_TARGET) $(BINDIR)/RAMmler
+	install -Dm644 $(LOGO) $(ICONDIR)/RAMmler.png
+	install -dm755 $(APPDIR)
+	sed -e 's|^Exec=.*|Exec=$(BINDIR)/RAMmler|' -e 's|^Icon=.*|Icon=RAMmler|' \
+	    $(DESKTOP) > $(APPDIR)/RAMmler.desktop
+	chmod 644 $(APPDIR)/RAMmler.desktop
+	-update-desktop-database $(APPDIR) 2>/dev/null || true
+	@echo "Installed to $(PREFIX). RAMmler is now in the application menu."
+
+uninstall:
+	rm -f $(BINDIR)/RAMmler $(APPDIR)/RAMmler.desktop $(ICONDIR)/RAMmler.png
+	-update-desktop-database $(APPDIR) 2>/dev/null || true
+
 clean:
-	rm -f $(TARGET) $(WIN_TARGET) $(WIN_RES)
+	rm -f $(TARGET) $(LINUX_TARGET) $(WIN_TARGET) $(WIN_RES)
