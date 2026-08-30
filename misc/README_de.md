@@ -29,7 +29,7 @@ L1-Cache, 8 oder 24 Kerne, oder ein heterogenes Mehr-CCD-Design.
 ```bash
 make                  # gcc -O3 -march=x86-64-v3 -fno-tree-loop-distribute-patterns \
                        #     -Wall -Wextra -o RAMmler RAMmler.c -lm -lpthread
-make static           # ein voll statisches Binary RAMmler_<version>_linux-x86_64,
+make static           # ein voll statisches Binary RAMmler_<version>_linux,
                        #   ohne Laufzeitabhängigkeit - das Gegenstück zur mitgelieferten .exe
 make install          # user-lokal (kein sudo): statisches Binary -> ~/.local/bin/RAMmler,
                        #   .desktop-Starter + Icon -> ~/.local/share; RAMmler erscheint
@@ -98,7 +98,7 @@ Dateimanager starten ein Executable ohne angehängtes Terminal, ein
 doppelgeklicktes Binary (oder eine AppImage) einer CLI-Anwendung zeigt
 also einfach nichts. Am nächsten kommen dem zwei Bausteine:
 
-- **`make static`** erzeugt `RAMmler_<version>_linux-x86_64`, eine voll
+- **`make static`** erzeugt `RAMmler_<version>_linux`, eine voll
   statische Einzeldatei ohne Bibliotheksabhängigkeit - herunterladen,
   `chmod +x`, aus einem Terminal starten. Das ist das direkte
   Gegenstück zur mitgelieferten `.exe` und die an jedes Release
@@ -116,7 +116,7 @@ also einfach nichts. Am nächsten kommen dem zwei Bausteine:
 Weitere Targets:
 ```bash
 make debug            # -O0 -g Debug-Build
-make clean             # Aufräumen (RAMmler, RAMmler_<version>_linux-x86_64,
+make clean             # Aufräumen (RAMmler, RAMmler_<version>_linux,
                         #           RAMmler_<version>.exe, RAMmler_res.o)
 ```
 

@@ -6,7 +6,7 @@
 0.8.3  -  Static Linux binary and desktop launcher
 --------------------------------------------------------------------------------
   - New target `make static`: fully static, stripped single-file binary
-    `RAMmler_<version>_linux-x86_64` with no runtime dependency - the
+    `RAMmler_<version>_linux` with no runtime dependency - the
     Linux counterpart to the `.exe` in the repo, swapped per version
     bump the same way.
   - New targets `make install`/`make uninstall` (user-local, no sudo,

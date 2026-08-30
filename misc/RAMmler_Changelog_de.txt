@@ -6,7 +6,7 @@
 0.8.3  -  Statisches Linux-Binary und Desktop-Starter
 --------------------------------------------------------------------------------
   - Neues Ziel `make static`: voll statisch gelinktes, gestripptes
-    Einzeldatei-Binary `RAMmler_<version>_linux-x86_64` ohne
+    Einzeldatei-Binary `RAMmler_<version>_linux` ohne
     Laufzeitabhängigkeit - das Linux-Gegenstück zur im Repo liegenden
     `.exe`, wird pro Versionssprung wie diese ausgetauscht.
   - Neue Ziele `make install`/`make uninstall` (user-lokal, kein sudo,

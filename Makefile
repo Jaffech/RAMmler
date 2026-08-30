@@ -63,11 +63,11 @@ WIN_RES      := RAMmler_res.o
 
 # Linux-Verteilbinary: voll statisch, keine Laufzeitabhaengigkeit, ein
 # einziges File - das Gegenstueck zur im Repo liegenden .exe. Name traegt
-# Version + Architektur (RAMmler_<version>_linux-x86_64), damit ein
-# heruntergeladenes Release eindeutig bleibt und nicht mit dem
-# unversionierten Entwicklungsbuild "RAMmler" ($(TARGET)) kollidiert.
-# Beide verhaltensrelevanten Flags (ISA + KERNEL) gelten auch hier.
-LINUX_TARGET := RAMmler_$(VERSION)_linux-x86_64
+# die Version (RAMmler_<version>_linux), damit ein heruntergeladenes
+# Release eindeutig bleibt und nicht mit dem unversionierten
+# Entwicklungsbuild "RAMmler" ($(TARGET)) kollidiert. Beide
+# verhaltensrelevanten Flags (ISA + KERNEL) gelten auch hier.
+LINUX_TARGET := RAMmler_$(VERSION)_linux
 
 # User-lokale Desktop-Integration (kein sudo). PREFIX ueberschreibbar.
 PREFIX  ?= $(HOME)/.local

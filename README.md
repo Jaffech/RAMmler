@@ -28,7 +28,7 @@ different hardware, whether that's e.g. 32 KiB or 48 KiB L1 cache, 8 or
 ```bash
 make                  # gcc -O3 -march=x86-64-v3 -fno-tree-loop-distribute-patterns \
                        #     -Wall -Wextra -o RAMmler RAMmler.c -lm -lpthread
-make static           # single fully static binary RAMmler_<version>_linux-x86_64,
+make static           # single fully static binary RAMmler_<version>_linux,
                        #   no runtime dependency - the counterpart to the shipped .exe
 make install          # user-local (no sudo): static binary -> ~/.local/bin/RAMmler,
                        #   .desktop launcher + icon -> ~/.local/share; adds RAMmler to
@@ -96,7 +96,7 @@ a window for a `.exe`: file managers run an executable without attaching
 a terminal, so a bare binary (or an AppImage) double-clicked just shows
 nothing. The two pieces that come closest:
 
-- **`make static`** produces `RAMmler_<version>_linux-x86_64`, a fully
+- **`make static`** produces `RAMmler_<version>_linux`, a fully
   static single file with no library dependency - download, `chmod +x`,
   run it from a terminal. This is the direct counterpart to the shipped
   `.exe` and the file attached to each release. `assets/RAMmler_logo.png`
@@ -112,7 +112,7 @@ nothing. The two pieces that come closest:
 Further targets:
 ```bash
 make debug            # -O0 -g debug build
-make clean            # cleanup (RAMmler, RAMmler_<version>_linux-x86_64,
+make clean            # cleanup (RAMmler, RAMmler_<version>_linux,
                        #          RAMmler_<version>.exe, RAMmler_res.o)
 ```
 
