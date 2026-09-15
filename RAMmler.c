@@ -1,6 +1,10 @@
 /*
- * RAMmler 0.8.3 - RAM Bandwidth & Latency Benchmark
+ * RAMmler 0.8.4 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy across all test sizes
+ *
+ * Copyright 2026 Jaffech
+ * SPDX-License-Identifier: Apache-2.0
+ * Full license text: LICENSE. Copyright/attribution notice: NOTICE.
  *
  * Both build flags affect measured behavior and must be set,
  * otherwise the binary measures something else entirely (see Makefile):
@@ -47,7 +51,7 @@
  * as a literal in three places (header, CSV); a version bump that
  * misses one spot would otherwise only surface later, when comparing
  * two runs, not at build time. */
-#define RAMMLER_VERSION "0.8.3"
+#define RAMMLER_VERSION "0.8.4"
 #define BENCH_SEC_DEFAULT  1.5
 static double BENCH_SEC = 1.5;
 #define KB              (1024ULL)

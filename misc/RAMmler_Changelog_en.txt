@@ -3,6 +3,15 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.8.4  -  Copyright header in RAMmler.c
+--------------------------------------------------------------------------------
+  - The source file's header comment now carries a copyright line, an
+    SPDX identifier and a pointer to LICENSE/NOTICE (analogous to the
+    RAMpage template) - 0.8.2 added the license files and README
+    sections but left the source file itself without its own notice.
+  - Version constant bumped to 0.8.4; no other code change.
+
+--------------------------------------------------------------------------------
 0.8.3  -  Static Linux binary and desktop launcher
 --------------------------------------------------------------------------------
   - New target `make static`: fully static, stripped single-file binary

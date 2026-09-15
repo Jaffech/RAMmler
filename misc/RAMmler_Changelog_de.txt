@@ -3,6 +3,15 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.8.4  -  Copyright-Kopfzeile in RAMmler.c
+--------------------------------------------------------------------------------
+  - Quelldatei-Kopfkommentar trägt jetzt Copyright-Zeile, SPDX-Kennung
+    und Verweis auf LICENSE/NOTICE (analog zum RAMpage-Vorbild) - bei
+    0.8.2 wurden Lizenzdateien und READMEs ergänzt, die Quelldatei
+    selbst blieb dabei ohne eigenen Hinweis.
+  - Versionskonstante auf 0.8.4, sonst keine Code-Änderung.
+
+--------------------------------------------------------------------------------
 0.8.3  -  Statisches Linux-Binary und Desktop-Starter
 --------------------------------------------------------------------------------
   - Neues Ziel `make static`: voll statisch gelinktes, gestripptes
