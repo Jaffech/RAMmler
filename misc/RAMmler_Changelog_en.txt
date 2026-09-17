@@ -3,6 +3,36 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.8.5  -  Cache detection on hybrid CPUs and copy budget
+--------------------------------------------------------------------------------
+  - The private levels are sized from the smallest effective cache size
+    per physical core instead of the largest value in the system. On
+    P+E hybrid CPUs the latter was wrong: a 14900K reports 48 KiB of L1
+    (the P-core value, its E-cores have 32 KiB) and 4 MiB of L2 - the
+    cluster cache shared by four E-cores, 1 MiB each. The L2 row
+    therefore measured with 3 MiB per core and hit L3 instead of L2.
+  - Copy shares the level budget: src and dst each take half the target
+    size, keeping the working set at 75% of the level. Previously both
+    buffers held the full size, so copy occupied 150% of the level and
+    measured one level down on every cache level - visible from L1 Copy
+    coming in below L1 Write, which no cache can do. Affects sequential
+    and random alike; DRAM and DRAM NT are untouched, there is no
+    capacity limit there.
+  - `plan_l3()` sizes its minimum chunk against the L2 of the
+    best-equipped core instead of the smallest one - a chunk sized
+    against the weakest level would still fit into the larger L2, and
+    the L3 row would measure L2 on those cores.
+  - The system block and the CSV report heterogeneous L1/L2 sizes in the
+    same two-value form already used for the L3 of asymmetric CCDs
+    (`L1  32 KiB +  48 KiB`, measured size first) - without the second
+    value the reported minimum would look like a detection error.
+  - Both changelogs (DE+EN) now show only the last 10 versions instead
+    of the full history - every version already exists in full as a
+    GitHub Release, so the old changelog entries were pure redundancy.
+    A closing pointer block links to the GitHub Releases page for older
+    versions.
+
+--------------------------------------------------------------------------------
 0.8.4  -  Copyright header in RAMmler.c
 --------------------------------------------------------------------------------
   - The source file's header comment now carries a copyright line, an
@@ -159,27 +189,7 @@
     maintained in the code was redundant.
 
 --------------------------------------------------------------------------------
-0.7.3  -  Trailing load against decaying contention, robust quality measure
---------------------------------------------------------------------------------
-  - A thread that has finished its measurement windows now keeps running
-    UNMEASURED until every thread of that point is done - up to 0.7.2
-    threads finished individually, and whoever finished last measured its
-    final windows under decaying rather than constant contention.
-    Deliberately no per-window barrier: the number of barrier passes
-    would have to be identical across all threads, which window counts
-    derived from the per-thread size don't guarantee.
-  - Quality measure switched from range to interquartile range - the
-    range is set by a single window and was unbounded, whereas the
-    reported median is meant to be robust against exactly that kind of
-    outlier.
-  - The warning and CSV header now name the location (test type,
-    operation, size) instead of just the percentage - without it the
-    line wasn't traceable.
-  - CSV key renamed from "Worst spread" to "Worst spread (IQR)" so files
-    from 0.7.2 aren't accidentally compared against the new values.
-
---------------------------------------------------------------------------------
- Older versions (0.7.2 down to v1.0): see GitHub Releases,
+ Older versions (0.7.3 down to v1.0): see GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - every version since v1.0
  carries this changelog's full notes there.
 --------------------------------------------------------------------------------

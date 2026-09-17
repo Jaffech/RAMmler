@@ -1,5 +1,5 @@
 /*
- * RAMmler 0.8.4 - RAM Bandwidth & Latency Benchmark
+ * RAMmler 0.8.5 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy across all test sizes
  *
  * Copyright 2026 Jaffech
@@ -51,7 +51,7 @@
  * as a literal in three places (header, CSV); a version bump that
  * misses one spot would otherwise only surface later, when comparing
  * two runs, not at build time. */
-#define RAMMLER_VERSION "0.8.4"
+#define RAMMLER_VERSION "0.8.5"
 #define BENCH_SEC_DEFAULT  1.5
 static double BENCH_SEC = 1.5;
 #define KB              (1024ULL)
@@ -212,12 +212,33 @@ static const char *sum_name[SUM_ROWS] = { "L1", "L2", "L3", "DRAM", "DRAM NT" };
  * lat_pin_begin() extracted the lowest bit each time - with the
  * unified number, the shared pin_to_cpu() path works with the same
  * value on both platforms. */
+/* l1/l2 hold the SMALLEST effective private size, l1_max/l2_max the
+ * largest one (identical on homogeneous CPUs). The distinction matters
+ * on hybrid CPUs: a Raptor Lake i9 reports 48 KiB L1 for its P-cores
+ * but 32 KiB for its E-cores, and its 4 MiB "L2" is a cluster cache
+ * SHARED by four E-cores - 1 MiB each - next to the P-core's private
+ * 2 MiB. Measuring at the largest value overbooks every smaller core,
+ * so the private rows are sized from the smallest value. l2_max in
+ * turn is what plan_l3() needs: its chunks must exceed the L2 of the
+ * BEST-equipped core, otherwise the L3 row measures L2 on those. */
 typedef struct {
     size_t l1, l2, l3;
+    size_t l1_max, l2_max;
     size_t l3_min;
     size_t l3_total;   /* sum of ALL L3 domains (multi-CCD CPUs) */
     int    l3_cpu;     /* CPU number from the largest L3 domain, -1 = unknown */
 } CacheInfo;
+
+/* Keeps the private pair consistent. Without a successful enumeration
+ * the max values stay 0, and every consumer would have to guard
+ * against that; one place instead. Afterwards l1_max >= l1 always
+ * holds, and where nothing could be detected both simply match - the
+ * behaviour of every version up to 0.8.4. Called at the end of both
+ * detect_cache_sizes() variants, after their plausibility fallbacks. */
+static void cache_fix_private(CacheInfo *c) {
+    if (c->l1_max < c->l1) c->l1_max = c->l1;
+    if (c->l2_max < c->l2) c->l2_max = c->l2;
+}
 
 #ifdef _WIN32
 /* Windows has no sysconf(_SC_LEVELx_CACHE_SIZE) - GetLogicalProcessorInformation()
@@ -233,10 +254,26 @@ typedef struct {
  * one carries the enlarged L3, e.g. 9950X3D: CCD0 96 MiB, CCD1 32 MiB), the first
  * hit would otherwise depend on the order of the list Windows returns - which is
  * not under our control - and could falsely return the smaller CCD value. */
+/* Private cache size actually available to ONE physical core. The
+ * cache entry's ProcessorMask lists logical CPUs, so the divisor is
+ * the number of physical cores whose mask intersects it - SMT siblings
+ * share their core's private caches by design, which plan_private()
+ * already accounts for by running one thread per physical core. Only
+ * a cache shared by several CORES (E-core cluster L2) must be split. */
+static size_t eff_private_size(size_t size, ULONG_PTR cmask,
+                               const ULONG_PTR *coremask, int n_cores) {
+    int sharers = 0;
+    for (int i = 0; i < n_cores; i++)
+        if (coremask[i] & cmask) sharers++;
+    if (sharers < 1) sharers = 1;
+    return size / (size_t)sharers;
+}
+
 static CacheInfo detect_cache_sizes(void) {
     CacheInfo c;
     ULONG_PTR l3_mask = 0;
     c.l1 = 48*KB; c.l2 = 1*MB; c.l3 = 32*MB; /* fallback if the API returns nothing */
+    c.l1_max = 0; c.l2_max = 0;
     c.l3_min = 0; c.l3_cpu = -1; c.l3_total = 0;
 
     DWORD len = 0;
@@ -248,14 +285,30 @@ static CacheInfo detect_cache_sizes(void) {
             if (GetLogicalProcessorInformation(buf, &len)) {
                 DWORD count = len / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION);
                 int have_l1 = 0, have_l2 = 0, have_l3 = 0;
+                /* First pass collects the physical cores, because the
+                 * private levels below need them as the divisor - the
+                 * list order isn't under our control, so cache entries
+                 * may well come before the core entries. */
+                ULONG_PTR coremask[MAX_TOPO_CPUS];
+                int n_cores = 0;
+                for (DWORD i = 0; i < count; i++)
+                    if (buf[i].Relationship == RelationProcessorCore
+                        && n_cores < MAX_TOPO_CPUS)
+                        coremask[n_cores++] = buf[i].ProcessorMask;
                 for (DWORD i = 0; i < count; i++) {
                     if (buf[i].Relationship != RelationCache) continue;
                     CACHE_DESCRIPTOR *cache = &buf[i].Cache;
                     if (cache->Level == 1 && cache->Type == CacheData) {
-                        if (!have_l1 || cache->Size > c.l1) c.l1 = cache->Size;
+                        size_t e = eff_private_size(cache->Size, buf[i].ProcessorMask,
+                                                    coremask, n_cores);
+                        if (!have_l1 || e < c.l1)     c.l1     = e;
+                        if (!have_l1 || e > c.l1_max) c.l1_max = e;
                         have_l1 = 1;
                     } else if (cache->Level == 2) {
-                        if (!have_l2 || cache->Size > c.l2) c.l2 = cache->Size;
+                        size_t e = eff_private_size(cache->Size, buf[i].ProcessorMask,
+                                                    coremask, n_cores);
+                        if (!have_l2 || e < c.l2)     c.l2     = e;
+                        if (!have_l2 || e > c.l2_max) c.l2_max = e;
                         have_l2 = 1;
                     } else if (cache->Level == 3) {
                         /* Take the entry's ProcessorMask along whenever a
@@ -280,6 +333,7 @@ static CacheInfo detect_cache_sizes(void) {
     }
     if (c.l2 <= c.l1) c.l2 = c.l1 * 8;
     if (c.l3 <= c.l2) c.l3 = c.l2 * 16;
+    cache_fix_private(&c);
     if (c.l3_min == 0 || c.l3_min > c.l3) c.l3_min = c.l3;
     if (c.l3_total < c.l3) c.l3_total = c.l3;
     /* Lowest set bit of the domain mask = first logical CPU of the
@@ -341,6 +395,120 @@ static long read_sysfs_cache_bytes(const char *path) {
  * must clearly exceed the AGGREGATE L3 amount, not just the largest
  * single domain. */
 #define MAX_CACHE_DOMAINS 64
+
+/* Counts the CPUs in a sysfs CPU list ("0-3,8,10-11"). Used for both
+ * shared_cpu_list (who sees this cache) and thread_siblings_list (how
+ * wide SMT is on this core) - the ratio of the two is the number of
+ * physical cores sharing the cache. */
+static int sysfs_cpulist_count(const char *s) {
+    int n = 0;
+    while (*s >= '0' && *s <= '9') {
+        char *end;
+        long a = strtol(s, &end, 10), b = a;
+        if (end == s) break;
+        if (*end == '-') {
+            s = end + 1;
+            b = strtol(s, &end, 10);
+        }
+        if (b >= a) n += (int)(b - a + 1);
+        s = end;
+        while (*s == ',') s++;
+    }
+    return n;
+}
+
+/* Smallest and largest private cache size per PHYSICAL core for one
+ * level - the sysfs counterpart to eff_private_size() on Windows (see
+ * the CacheInfo comment for why the two differ on hybrid CPUs).
+ * shared_cpu_list names logical CPUs, so it is divided by the SMT
+ * width taken from thread_siblings_list: siblings share their core's
+ * private caches by design and must not count as separate sharers. */
+static void private_cache_extremes(int level, int want_data_only,
+                                   long *out_min, long *out_max) {
+    long lo = -1, hi = -1;
+    *out_min = -1; *out_max = -1;
+    DIR *cpudir = opendir("/sys/devices/system/cpu");
+    if (!cpudir) return;
+
+    struct dirent *cpuent;
+    while ((cpuent = readdir(cpudir)) != NULL) {
+        if (strncmp(cpuent->d_name, "cpu", 3) != 0) continue;
+        char *numend;
+        (void)strtol(cpuent->d_name + 3, &numend, 10);
+        if (*numend != '\0') continue;  /* filter out "cpufreq"/"cpuidle" etc. */
+
+        char path[600], list[256];
+        int smt = 1;
+        snprintf(path, sizeof(path),
+                 "/sys/devices/system/cpu/%s/topology/thread_siblings_list",
+                 cpuent->d_name);
+        FILE *tf = fopen(path, "r");
+        if (tf) {
+            list[0] = '\0';
+            if (fgets(list, sizeof(list), tf)) {
+                int k = sysfs_cpulist_count(list);
+                if (k > 0) smt = k;
+            }
+            fclose(tf);
+        }
+
+        char cachedir_path[320];
+        snprintf(cachedir_path, sizeof(cachedir_path),
+                 "/sys/devices/system/cpu/%s/cache", cpuent->d_name);
+        DIR *cachedir = opendir(cachedir_path);
+        if (!cachedir) continue;
+
+        struct dirent *idxent;
+        while ((idxent = readdir(cachedir)) != NULL) {
+            if (strncmp(idxent->d_name, "index", 5) != 0) continue;
+
+            snprintf(path, sizeof(path), "%s/%s/level", cachedir_path, idxent->d_name);
+            FILE *lf = fopen(path, "r");
+            if (!lf) continue;
+            int lvl = 0;
+            int ok = (fscanf(lf, "%d", &lvl) == 1);
+            fclose(lf);
+            if (!ok || lvl != level) continue;
+
+            if (want_data_only) {
+                snprintf(path, sizeof(path), "%s/%s/type", cachedir_path, idxent->d_name);
+                FILE *tyf = fopen(path, "r");
+                if (!tyf) continue;
+                char type[32] = {0};
+                char *r = fgets(type, sizeof(type), tyf);
+                fclose(tyf);
+                if (!r || (strncmp(type, "Data", 4) != 0 && strncmp(type, "Unified", 7) != 0))
+                    continue;
+            }
+
+            snprintf(path, sizeof(path), "%s/%s/size", cachedir_path, idxent->d_name);
+            long sz = read_sysfs_cache_bytes(path);
+            if (sz <= 0) continue;
+
+            int sharers = 1;
+            snprintf(path, sizeof(path), "%s/%s/shared_cpu_list",
+                     cachedir_path, idxent->d_name);
+            FILE *sf = fopen(path, "r");
+            if (sf) {
+                list[0] = '\0';
+                if (fgets(list, sizeof(list), sf)) {
+                    int k = sysfs_cpulist_count(list) / smt;
+                    if (k > 0) sharers = k;
+                }
+                fclose(sf);
+            }
+
+            long eff = sz / sharers;
+            if (lo < 0 || eff < lo) lo = eff;
+            if (hi < 0 || eff > hi) hi = eff;
+        }
+        closedir(cachedir);
+    }
+    closedir(cpudir);
+    *out_min = lo;
+    *out_max = hi;
+}
+
 static long max_cache_bytes_for_level(int level, int want_data_only,
                                       long *out_min, int *out_best_cpu,
                                       long *out_total) {
@@ -441,13 +609,24 @@ static CacheInfo detect_cache_sizes(void) {
     if (v1 <= 0) v1 = sysconf(_SC_LEVEL1_DCACHE_SIZE);
     if (v2 <= 0) v2 = sysconf(_SC_LEVEL2_CACHE_SIZE);
     if (v3 <= 0) v3 = sysconf(_SC_LEVEL3_CACHE_SIZE);
-    c.l1 = (v1 > 0) ? (size_t)v1 : 48*KB;
-    c.l2 = (v2 > 0) ? (size_t)v2 : 1*MB;
+    /* The private levels take the SMALLEST effective size per physical
+     * core, not the largest one max_cache_bytes_for_level() returns -
+     * see the CacheInfo comment. sysconf() and the hard-coded fallback
+     * know nothing about hybrid topologies, so where sysfs yields
+     * nothing, min and max coincide and the behaviour is the old one. */
+    long p1_min = -1, p1_max = -1, p2_min = -1, p2_max = -1;
+    private_cache_extremes(1, 1, &p1_min, &p1_max);
+    private_cache_extremes(2, 0, &p2_min, &p2_max);
+    c.l1 = (p1_min > 0) ? (size_t)p1_min : ((v1 > 0) ? (size_t)v1 : 48*KB);
+    c.l2 = (p2_min > 0) ? (size_t)p2_min : ((v2 > 0) ? (size_t)v2 : 1*MB);
+    c.l1_max = (p1_max > 0) ? (size_t)p1_max : 0;
+    c.l2_max = (p2_max > 0) ? (size_t)p2_max : 0;
     c.l3 = (v3 > 0) ? (size_t)v3 : 32*MB;
     c.l3_cpu = l3_cpu;
     /* Plausibility fallback in case values are nonsensical/0/descending */
     if (c.l2 <= c.l1) c.l2 = c.l1 * 8;
     if (c.l3 <= c.l2) c.l3 = c.l2 * 16;
+    cache_fix_private(&c);
     c.l3_min = (v3_min > 0 && (size_t)v3_min <= c.l3) ? (size_t)v3_min : c.l3;
     c.l3_total = (v3_total > 0 && (size_t)v3_total >= c.l3) ? (size_t)v3_total : c.l3;
     return c;
@@ -2221,17 +2400,31 @@ static void plan_private(WorkPlan *p, size_t size, int threads,
  * times its private L2, otherwise the L3 row ends up measuring L2. If
  * necessary, fewer threads run per domain; if even one isn't enough,
  * the function reports 0 and the level is skipped, rather than
- * reporting a wrong number. */
+ * reporting a wrong number. The reference is l2_max, the L2 of the
+ * best-equipped core: on a hybrid CPU a chunk sized against the
+ * smallest L2 still fits comfortably into a P-core's, and the row
+ * would measure L2 on exactly those cores.
+ *
+ * for_copy halves budget AND min_chunk: Copy reads from src and writes
+ * to dst at the same offset, so half the length per buffer keeps the
+ * working set at 75% of the level instead of 150% (see the copy plans
+ * in main()). Halving the lower bound alongside is not a softened
+ * rule - the thread touches chunk/2 of src plus chunk/2 of dst, so the
+ * full chunk still stands against its own L2. Both halvings together
+ * keep the thread count identical to the read/write plan, which
+ * sum_progress_steps() relies on. */
 static int plan_l3(WorkPlan *p, const CacheInfo *c, const Topology *topo,
-                   int threads, size_t bufbytes) {
+                   int threads, size_t bufbytes, int for_copy) {
     p->n = 0; p->total = 0;
     if (!topo || topo->n_domains < 1) return 0;
-    size_t min_chunk = c->l2 * L3_MIN_CHUNK_X_L2;
+    size_t min_chunk = c->l2_max * L3_MIN_CHUNK_X_L2;
+    if (for_copy) min_chunk /= 2;
     size_t off = 0;
     int n = 0;
 
     for (int d = 0; d < topo->n_domains; d++) {
         size_t budget = level_target(topo->domain_l3[d]);
+        if (for_copy) budget = (budget / 2) & ~(size_t)63;
         if (budget == 0) continue;
         int cores = topo->domain_cores[d];
         if (cores < 1) continue;
@@ -2289,7 +2482,7 @@ static int sum_progress_steps(const CacheInfo *cache, const Topology *topo,
                               int dram_only) {
     int base_t = (threads > 1) ? threads : 1;
     WorkPlan l3plan;
-    int l3_ok = plan_l3(&l3plan, cache, topo, base_t, max_size);
+    int l3_ok = plan_l3(&l3plan, cache, topo, base_t, max_size, 0);
     size_t sizes[SUM_ROWS] = {
         level_target(cache->l1), level_target(cache->l2),
         l3_ok ? l3plan.total : level_target(cache->l3),
@@ -2853,7 +3046,8 @@ static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads,
                            int threads_manual, const Topology *topo,
                            int pages_pending) {
     OSInfo u; get_os_info(&u);
-    char l1s[16], l2s[16], l3s[16];
+    /* Roomy enough for the two-value hybrid form ("32 KiB + 48 KiB"). */
+    char l1s[40], l2s[40], l3s[40];
     fmt_size(l1s, c->l1); fmt_size(l2s, c->l2); fmt_size(l3s, c->l3);
     char cpu_model[128];
     detect_cpu_model(cpu_model, sizeof(cpu_model));
@@ -2871,10 +3065,18 @@ static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads,
     else
         printf(GRAY "  +- " RESET "RAM         " CYAN "unknown\n" RESET);
     printf(GRAY "  +- " RESET "Kernel      " CYAN "%s %s\n" RESET, u.sysname, u.release);
-    /* Heterogeneous 3D-V-Cache CPUs have differently sized L3 per CCD -
-     * showing only the largest value would give the impression that
-     * ALL cores see 96 MiB. Reporting both values immediately makes
-     * clear why the latency curve has to be pinned. */
+    /* Heterogeneous CPUs get both values per level, measured size
+     * first. For L3 that's the 3D-V-Cache case (9950X3D: CCD0 96 MiB,
+     * CCD1 32 MiB) - showing only the largest value would give the
+     * impression that ALL cores see 96 MiB and makes it unclear why the
+     * latency curve has to be pinned. For L1/L2 it's the P/E hybrid
+     * case (14900K: 32 and 48 KiB of L1, 1 and 2 MiB of L2 per core) -
+     * there the smaller value governs, and without the second one a
+     * user would take the reported 32 KiB for a detection error. */
+    if (c->l1_max > c->l1) { char x[16]; fmt_size(x, c->l1_max);
+        snprintf(l1s + strlen(l1s), sizeof(l1s) - strlen(l1s), " + %s", x); }
+    if (c->l2_max > c->l2) { char x[16]; fmt_size(x, c->l2_max);
+        snprintf(l2s + strlen(l2s), sizeof(l2s) - strlen(l2s), " + %s", x); }
     if (c->l3_min < c->l3) {
         char l3mins[16]; fmt_size(l3mins, c->l3_min);
         printf(GRAY "  +- " RESET "Cache       " CYAN
@@ -3425,8 +3627,21 @@ static void csv_write_meta(FILE *f, const CacheInfo *c, const Topology *topo,
     else             fprintf(f, "RAM;unknown\n");
     snprintf(t2, sizeof(t2), "%s %s", u.sysname, u.release);
     fprintf(f, "Kernel;%s\n", csv_text(t1, sizeof(t1), t2));
-    fprintf(f, "Cache L1;%s\n", csv_size(s1, sizeof(s1), c->l1));
-    fprintf(f, "Cache L2;%s\n", csv_size(s2, sizeof(s2), c->l2));
+    /* Same two-value form as the system block on screen, for the same
+     * reason: without it the file wouldn't show that the cores differ. */
+    {
+        char sx[32];
+        if (c->l1_max > c->l1)
+            fprintf(f, "Cache L1;%s + %s\n", csv_size(s1, sizeof(s1), c->l1),
+                    csv_size(sx, sizeof(sx), c->l1_max));
+        else
+            fprintf(f, "Cache L1;%s\n", csv_size(s1, sizeof(s1), c->l1));
+        if (c->l2_max > c->l2)
+            fprintf(f, "Cache L2;%s + %s\n", csv_size(s2, sizeof(s2), c->l2),
+                    csv_size(sx, sizeof(sx), c->l2_max));
+        else
+            fprintf(f, "Cache L2;%s\n", csv_size(s2, sizeof(s2), c->l2));
+    }
     /* Both values for heterogeneous CCDs, analogous to the system
      * block on screen - without this addition, the file wouldn't show
      * that only part of the cores see the large L3. */
@@ -4114,9 +4329,14 @@ int main(int argc, char *argv[]) {
             const char *lvlname[SUM_ROWS] = { "Summary L1", "Summary L2",
                                               "Summary L3", "Summary DRAM",
                                               "Summary DRAM NT" };
-            WorkPlan l3plan;
-            int l3_ok = plan_l3(&l3plan, &cache, &topo, base_t, max_size);
+            WorkPlan l3plan, l3cplan;
+            int l3_ok = plan_l3(&l3plan, &cache, &topo, base_t, max_size, 0);
             if (l3_ok) sum[2].size = l3plan.total;
+            /* Copy needs src and dst at once, so each buffer only gets
+             * half the level budget - see plan_l3(). sum[2].size stays
+             * the read/write total: it names the working set of the
+             * row, and that is unchanged at 75% of L3. */
+            int l3c_ok = plan_l3(&l3cplan, &cache, &topo, base_t, max_size, 1);
 
             for (int l = 0; l < SUM_ROWS; l++) {
                 /* DRAM Only shows only the DRAM/DRAM-NT row in the
@@ -4133,19 +4353,45 @@ int main(int argc, char *argv[]) {
                 size_t sz = sum[l].size;
                 if (sz == 0) continue;
 
-                WorkPlan plan;
+                WorkPlan plan, cplan;
+                plan.n = 0; cplan.n = 0;
                 int bw_ok = 1;
+                /* Separate plan for Copy on the cache levels: buf_a and
+                 * buf_b each hold half the level size, so src plus dst
+                 * together stay at the 75% fill the row is named after.
+                 * Up to 0.8.4 both buffers held the full size, which
+                 * put Copy at 150% of the level - every Copy column of
+                 * the summary was therefore measuring one level down
+                 * (visible on hybrid Intel: L1 Copy came in BELOW L1
+                 * Write, which no cache can do). DRAM and DRAM NT keep
+                 * the full plan: the 75% rule binds where there is a
+                 * capacity, and DRAM has none. */
+                int cplan_ok = 0;
                 if (run_seq || run_rnd) {
                     if (l < 2) {
                         plan_private(&plan, sz, base_t, &topo, max_size);
                         if (plan.n <= 0) bw_ok = 0;
+                        /* Rounded down to 64 bytes like level_target()
+                         * itself - halving an aligned size can land on
+                         * a half cache line otherwise. */
+                        plan_private(&cplan, (sz / 2) & ~(size_t)63,
+                                     base_t, &topo, max_size);
                     } else if (l == 2) {
                         if (!l3_ok) bw_ok = 0;
                         else plan = l3plan;
+                        if (l3_ok && l3c_ok) cplan = l3cplan;
                     } else {
                         if (sz > max_size) bw_ok = 0;
                         else plan_split(&plan, sz, base_t, &topo);
+                        cplan = plan;
                     }
+                    /* A diverging thread count would make the Copy
+                     * value incomparable to Read/Write in the same row;
+                     * the cell then stays empty. Deliberately without
+                     * touching bw_ok - the progress() call happens
+                     * either way, otherwise the counter would drift
+                     * apart from sum_progress_steps(). */
+                    cplan_ok = (bw_ok && cplan.n > 0 && cplan.n == plan.n);
                 } else {
                     bw_ok = 0;
                 }
@@ -4170,7 +4416,9 @@ int main(int argc, char *argv[]) {
                     progress(lvlname[l], "Write", szlbl);
                     sum[l].bw.seq_write = run_write_plan(&plan, seq_write_bench, NULL, buf_a);
                     progress(lvlname[l], "Copy",  szlbl);
-                    sum[l].bw.seq_copy  = run_copy_plan (&plan, seq_copy_bench,  NULL, buf_b, buf_a);
+                    sum[l].bw.seq_copy  = cplan_ok
+                        ? run_copy_plan (&cplan, seq_copy_bench, NULL, buf_b, buf_a)
+                        : -1.0;
                 }
                 if (run_rnd && bw_ok && l != 4) {
                     progress(lvlname[l], "RRead",  szlbl);
@@ -4178,7 +4426,9 @@ int main(int argc, char *argv[]) {
                     progress(lvlname[l], "RWrite", szlbl);
                     sum[l].bw.rnd_write = run_write_plan(&plan, rnd_write_bench, rnd_prepare, buf_a);
                     progress(lvlname[l], "RCopy",  szlbl);
-                    sum[l].bw.rnd_copy  = run_copy_plan (&plan, rnd_copy_bench,  rnd_prepare, buf_b, buf_a);
+                    sum[l].bw.rnd_copy  = cplan_ok
+                        ? run_copy_plan (&cplan, rnd_copy_bench, rnd_prepare, buf_b, buf_a)
+                        : -1.0;
                 }
                 if (run_lat && l != 4) {
                     /* Latency is single-threaded by definition and gets

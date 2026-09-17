@@ -3,6 +3,36 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.8.5  -  Cache-Erkennung auf Hybrid-CPUs und Copy-Budget
+--------------------------------------------------------------------------------
+  - Die privaten Ebenen bemessen sich an der kleinsten effektiven
+    Cache-Größe je physischem Kern statt am größten Wert im System. Auf
+    P+E-Hybrid-CPUs war Letzteres falsch: ein 14900K meldet 48 KiB L1
+    (P-Core-Wert, die E-Cores haben 32 KiB) und 4 MiB L2 - den von vier
+    E-Cores geteilten Cluster-Cache, effektiv 1 MiB je Kern. Die
+    L2-Zeile maß dadurch mit 3 MiB je Kern und traf L3 statt L2.
+  - Copy teilt sich das Ebenen-Budget: src und dst belegen je die halbe
+    Zielgröße, die Arbeitsmenge bleibt damit bei 75 % der Ebene. Zuvor
+    trug jeder der beiden Puffer die volle Größe, womit Copy 150 % der
+    Ebene belegte und auf jeder Cache-Ebene eine Stufe tiefer maß -
+    erkennbar daran, dass L1 Copy unter L1 Write lag, was kein Cache
+    kann. Betrifft Sequential und Random gleichermaßen; DRAM und DRAM NT
+    bleiben unberührt, dort gibt es keine Kapazitätsgrenze.
+  - `plan_l3()` bemisst die Mindest-Chunkgröße am L2 des
+    bestausgestatteten Kerns statt am kleinsten - ein an der schwächsten
+    Ebene bemessener Chunk passt sonst weiterhin in den größeren L2 und
+    die L3-Zeile misst dort L2.
+  - System-Block und CSV weisen heterogene L1/L2-Größen in derselben
+    Zwei-Wert-Form aus wie bisher schon den L3 asymmetrischer CCDs
+    (`L1  32 KiB +  48 KiB`, Messwert zuerst) - ohne den zweiten Wert
+    sähe der gemeldete Kleinstwert nach Erkennungsfehler aus.
+  - Beide Changelogs (DE+EN) zeigen jetzt nur noch die letzten 10
+    Versionen statt der kompletten Historie - jede Version steht bereits
+    vollständig als GitHub Release, die alten Einträge im Changelog
+    waren reine Redundanz. Abschließender Verweisblock zeigt auf die
+    GitHub-Releases-Seite für ältere Versionen.
+
+--------------------------------------------------------------------------------
 0.8.4  -  Copyright-Kopfzeile in RAMmler.c
 --------------------------------------------------------------------------------
   - Quelldatei-Kopfkommentar trägt jetzt Copyright-Zeile, SPDX-Kennung
@@ -163,28 +193,7 @@
     gepflegte Kopie war redundant.
 
 --------------------------------------------------------------------------------
-0.7.3  -  Nachlauflast gegen abfallende Konkurrenz, robusteres Gütemaß
---------------------------------------------------------------------------------
-  - Ein Thread, der seine Messfenster durch hat, läuft jetzt UNGEMESSEN
-    weiter, bis alle Threads des Messpunktes fertig sind - bis 0.7.2
-    hörten sie einzeln auf, wer zuletzt fertig wurde maß seine letzten
-    Fenster bei fallender statt konstanter Konkurrenz. Bewusst keine
-    Barriere je Fenster: deren Durchlaufzahl müsste über alle Threads
-    identisch sein, was bei aus der Per-Thread-Größe abgeleiteten
-    Fensterzahlen nicht garantiert ist.
-  - Gütemaß auf Quartilsabstand statt Spannweite umgestellt - die
-    Spannweite hängt an einem einzigen Fenster und war nach oben
-    unbegrenzt, während der ausgegebene Median gerade robust gegen
-    solche Ausreißer sein soll.
-  - Warnung und CSV-Kopf nennen jetzt die Fundstelle (Testart, Operation,
-    Größe) statt nur den Prozentwert - ohne sie war die Zeile nicht
-    nachverfolgbar.
-  - CSV-Schlüssel von "Worst spread" auf "Worst spread (IQR)" umbenannt,
-    damit Dateien aus 0.7.2 nicht versehentlich gegen die neuen Werte
-    verglichen werden.
-
---------------------------------------------------------------------------------
- Ältere Versionen (0.7.2 abwärts bis v1.0): siehe GitHub Releases,
+ Ältere Versionen (0.7.3 abwärts bis v1.0): siehe GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - dort trägt jede Version
  seit v1.0 die vollständigen Notes dieses Changelogs.
 --------------------------------------------------------------------------------
