@@ -3,6 +3,14 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.8.6  -  Copyright-Hinweis im Programmkopf
+--------------------------------------------------------------------------------
+  - Der Programmkopf (Menü und Testlauf) zeigt unter der Titelzeile
+    einen Copyright-Hinweis "Copyright © 2026 Jaffech" - bisher stand
+    er nur im Quelldatei-Kommentar, im laufenden Programm fehlte er.
+  - Versionskonstante auf 0.8.6, sonst keine Code-Änderung.
+
+--------------------------------------------------------------------------------
 0.8.5  -  Cache-Erkennung auf Hybrid-CPUs und Copy-Budget
 --------------------------------------------------------------------------------
   - Die privaten Ebenen bemessen sich an der kleinsten effektiven
@@ -172,28 +180,7 @@
   - Zusammenfassung nennt "75% of cache size" statt "75% of level size".
 
 --------------------------------------------------------------------------------
-0.7.4  -  DRAM Only und Summary Only, Fortschrittszähler korrigiert
---------------------------------------------------------------------------------
-  - Zwei neue Testsets: [5] DRAM Only misst Sequential/Random/Latenz nur
-    im DRAM-Bereich (letzter L1/L2/L3-Punkt als Referenz, danach alle
-    DRAM-Größen) und zeigt in der Zusammenfassung nur die DRAM-/
-    DRAM-NT-Zeile; [6] Summary Only überspringt Sweep-Tabelle und
-    Latenzkurve komplett und misst ausschließlich die Zusammenfassung.
-  - Fortschrittszähler ([N/N]) korrigiert: die Budgetformel nahm
-    pauschal vier gleich teure Ebenen an und übersah dabei die
-    DRAM-NT-Zeile als fünfte, nur teilweise gemessene Ebene
-    (Write+Copy statt Read+Write+Copy) - der Zähler lief dadurch in
-    jedem Lauf mit Sequential-Anteil zu hoch. Die neue Funktion
-    sum_progress_steps() spiegelt die Ebenen-Logik der Messschleife
-    eins zu eins und muss bei künftigen Änderungen daran mitgepflegt
-    werden.
-  - Menü umgebaut: Thread Count von [7] auf [8] verschoben, [7] jetzt
-    unbelegt. [8] Advanced Settings entfällt - die Kommandozeilen-Flags
-    stehen bereits vollständig im README, eine zweite, im Code
-    gepflegte Kopie war redundant.
-
---------------------------------------------------------------------------------
- Ältere Versionen (0.7.3 abwärts bis v1.0): siehe GitHub Releases,
+ Ältere Versionen (0.7.4 abwärts bis v1.0): siehe GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - dort trägt jede Version
  seit v1.0 die vollständigen Notes dieses Changelogs.
 --------------------------------------------------------------------------------
