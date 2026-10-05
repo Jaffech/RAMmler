@@ -3057,8 +3057,7 @@ static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads,
     /* First line, not just in the header: this block is deliberately
      * printed again in the summary, so a screenshot of just its lower
      * part still shows which version the measurement was taken with -
-     * RAMmler versions aren't comparable against each other (see
-     * RAMmler_status.md). */
+     * RAMmler versions aren't comparable against each other. */
     printf(GRAY "  +- " RESET "Version     " CYAN RAMMLER_VERSION "\n" RESET);
     printf(GRAY "  +- " RESET "CPU         " CYAN "%s\n"    RESET, cpu_model);
     if (ram_gib > 0)
@@ -3856,10 +3855,10 @@ static void enable_ansi_console(void) {
  * only affects our own process, and ends automatically with it - no
  * registry entry, no manual reset needed.
  *
- * Deliberately NOT an Image File Execution Options entry (idea from
- * debug/IFEO Test.bat, rejected): IFEO keys are tied to the program
- * name, not the path - with a versioned file
- * (RAMmler_<version>.exe), every version bump would orphan the entry.
+ * Deliberately NOT an Image File Execution Options entry (an earlier idea,
+ * rejected): IFEO keys are tied to the program name, not the path -
+ * with a versioned file (RAMmler_<version>.exe), every version bump
+ * would orphan the entry.
  * The in-process call doesn't have this problem.
  *
  * A failure is ignored: normal priority is a perfectly usable
