@@ -31,30 +31,12 @@ bauen ist nur nötig, wenn man den Code ändern will (siehe Build am Ende).
 
 ## Verwendung
 
-```bash
-./RAMmler                   # interaktives Menü
-./RAMmler 1024              # max. 1 GiB Puffer (z.B. bei wenig freiem RAM)
-./RAMmler -fast             # schneller Durchlauf, 0.5s statt 1.5s pro Test
-./RAMmler -y                # Menü überspringen, direkt starten (für Skripte)
-./RAMmler -s rnd            # Test-Set vorwählen (all/seq/rnd/lat/dram/sum/sum5/loadlat/rwmix), Menü erscheint trotzdem
-./RAMmler -y -s rnd         # vollautomatischer Random-Only-Lauf ohne Interaktion
-./RAMmler -s dram           # nur DRAM-Bereich: letzter L3-Punkt + alle DRAM-Größen
-./RAMmler -s sum            # nur Zusammenfassung, keine Sweep-Tabelle/Latenzkurve
-./RAMmler -s sum5           # Zusammenfassung, 5x hintereinander
-./RAMmler -s loadlat        # Pointer-Chasing-Latenz unter Hintergrundlast (DRAM + L3)
-./RAMmler -s rwmix          # sequentielle DRAM-Bandbreite bei festen Lese/Schreib-Verhältnissen
-./RAMmler -t 1              # single-threaded (Vergleich/Referenz)
-./RAMmler -t 8              # feste Thread-Anzahl statt Auto-Erkennung
-./RAMmler --nolog           # keine CSV-Logdateien schreiben
-./RAMmler --nopin           # Worker-Threads nicht auf Kerne pinnen
-```
-
-Die Flags lassen sich frei kombinieren (z.B. `-fast 1024`). Unter Windows
-entsprechend `RAMmler.exe` statt `./RAMmler` - auch per Doppelklick
-startbar, das Konsolenfenster bleibt danach offen ("Press any key to
-exit..."), damit das Ergebnis lesbar bleibt. Unter Linux legt
-`make install` RAMmler ins Anwendungsmenü; ein Start von dort öffnet es
-in einem Terminal.
+Unter Windows `RAMmler.exe` doppelklicken - das Konsolenfenster bleibt
+danach offen ("Press any key to exit..."), damit das Ergebnis lesbar
+bleibt. Unter Linux `RAMmler_<version>_linux` ausführbar machen und per
+Rechtsklick -> "In Konsole öffnen" starten (Bezeichnung je nach
+Dateimanager). Alles wird im Menü des Programms eingestellt; die
+Kommandozeilen-Optionen für Skriptläufe stehen am Ende.
 
 Nach der System-Info-Ausgabe erscheint ein zahlengesteuertes Menü, über
 das sich der Testumfang wählen lässt:
@@ -91,9 +73,7 @@ das sich der Testumfang wählen lässt:
 `[1]`-`[9]` wechseln das Test-Set (aktuelle Auswahl wird grün hervorgehoben
 und im `Actual Testsettings`-Block gespiegelt), `[10]` ändert die
 Threadzahl, `[0]` startet den Lauf. Eine Exit-Option gibt es nicht - das
-Fenster oder Terminal zu schließen erledigt dasselbe. `-y`/`--yes`
-überspringt das Menü komplett und startet direkt mit dem per
-`-s`/`--set` vorgewählten Test-Set (Default `all`).
+Fenster zu schließen erledigt dasselbe.
 
 - **Summary x5** wiederholt die Zusammenfassungsmessung 5x im selben
   Prozess, jeweils mit eigenem Summary-Block und eigener CSV-Datei -
@@ -106,13 +86,6 @@ Fenster oder Terminal zu schließen erledigt dasselbe. `-y`/`--yes`
 - **Latency Only** alloziert keinen Bandbreitenpuffer und ist damit auch
   auf Systemen mit wenig freiem RAM nutzbar, wo der reguläre Doppelpuffer
   (Default: 2x 2 GiB) fehlschlagen würde.
-
-Für weniger Jitter bei einem Single-Thread-Lauf lässt sich zusätzlich der
-Kern festlegen (normalerweise unnötig, da jeder Worker ohnehin gepinnt
-wird):
-```bash
-sudo taskset -c 0 ./RAMmler -t 1
-```
 
 ## CSV-Protokollierung
 
@@ -410,6 +383,38 @@ vergleichbar; der tatsächlich verwendete Level steht im System-Block
 (`Build x86-64-v3 (AVX2)`). Für den Cross-Compile nicht `-march=native`
 verwenden - das würde die Fähigkeiten der Build-Maschine einbacken und bei
 abweichender CPU einen Illegal-Instruction-Crash riskieren.
+
+## Kommandozeilen-Optionen
+
+Optional - alles Folgende lässt sich auch im Menü einstellen. Die Optionen
+sind vor allem für Skriptläufe gedacht (unter Windows `RAMmler.exe` statt
+`./RAMmler`); sie lassen sich frei kombinieren, z.B. `-fast 1024`.
+
+```bash
+./RAMmler                   # interaktives Menü
+./RAMmler 1024              # max. 1 GiB Puffer (z.B. bei wenig freiem RAM)
+./RAMmler -fast             # schneller Durchlauf, 0.5s statt 1.5s pro Test
+./RAMmler -y                # Menü überspringen, direkt starten (für Skripte)
+./RAMmler -s rnd            # Test-Set vorwählen (all/seq/rnd/lat/dram/sum/sum5/loadlat/rwmix), Menü erscheint trotzdem
+./RAMmler -y -s rnd         # vollautomatischer Random-Only-Lauf ohne Interaktion
+./RAMmler -s dram           # nur DRAM-Bereich: letzter L3-Punkt + alle DRAM-Größen
+./RAMmler -s sum            # nur Zusammenfassung, keine Sweep-Tabelle/Latenzkurve
+./RAMmler -s sum5           # Zusammenfassung, 5x hintereinander
+./RAMmler -s loadlat        # Pointer-Chasing-Latenz unter Hintergrundlast (DRAM + L3)
+./RAMmler -s rwmix          # sequentielle DRAM-Bandbreite bei festen Lese/Schreib-Verhältnissen
+./RAMmler -t 1              # single-threaded (Vergleich/Referenz)
+./RAMmler -t 8              # feste Thread-Anzahl statt Auto-Erkennung
+./RAMmler --nolog           # keine CSV-Logdateien schreiben
+./RAMmler --nopin           # Worker-Threads nicht auf Kerne pinnen
+```
+
+`-y`/`--yes` überspringt das Menü komplett und startet direkt mit dem per
+`-s`/`--set` vorgewählten Test-Set (Default `all`). Für weniger Jitter bei
+einem Single-Thread-Lauf lässt sich zusätzlich der Kern festlegen
+(normalerweise unnötig, da jeder Worker ohnehin gepinnt wird):
+```bash
+sudo taskset -c 0 ./RAMmler -t 1
+```
 
 ## Lizenz
 
