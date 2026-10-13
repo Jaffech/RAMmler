@@ -3,6 +3,55 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.9.0  -  Random kernels per cache level, separate DRAM points, latency core
+--------------------------------------------------------------------------------
+  - Random bandwidth measures every level with a kernel of its own and
+    a fixed chain count: L2 with all cursors in registers (read 14,
+    write 13, copy 12 chains), L3 and DRAM with 32 chains as a cursor
+    array, copy on every level with 12 chains in registers. A single
+    kernel with 16 chains and a runtime chain count kept the cursors on
+    the stack and was thereby itself the limit on the cache levels, did
+    not saturate L3, and was bound by the store buffer for copy.
+    The clock is read every 8192 rounds in L2 and every 1024 rounds in
+    L3 and DRAM instead of every 32.
+  - Random counts 64 bytes per access (copy 128), the line that actually
+    moves, instead of the 8 payload bytes - the figures are thereby
+    directly comparable to the sequential columns. The CSV additionally
+    carries accesses per second (`Macc/s`). L1 no longer has random
+    columns: with addresses known in advance, L1 delivers random and
+    consecutive accesses at the same rate, so there is no random
+    bandwidth of its own to measure. In the sweep table a cell stays
+    empty for as long as one core's share still fits into its own L1 -
+    checked per core, because on hybrid CPUs the E-cores carry less and
+    have a smaller L1 than the P-cores.
+  - The DRAM point is split: bandwidth at 16x the aggregate L3, latency
+    still at 8x. A buffer of 8x L3 is walked cyclically and still takes
+    part of every lap from the cache, which raised sequential read and
+    write in DRAM by about a tenth; latency stays at 8x because it
+    keeps rising with the buffer size and is meant to stay comparable
+    to other tools.
+  - Latency runs on the best-equipped core of the largest L3 domain
+    (largest L2, then L1, then lowest CPU number) - a P-core on hybrid
+    CPUs, and the same one on Linux and Windows. L1 and L2 are measured
+    at 75% of that core's caches. The latency buffer is allocated once
+    at startup before all bandwidth buffers and its share of large
+    pages is determined separately, because a buffer allocated later
+    may end up only partly on large pages; CPU, sizes and page share
+    appear in the summary and the CSV header.
+  - New test set [10] Chain Sweep (`-s chains`): random read over 1 to
+    64 chains per thread at the summary's L2, L3 and DRAM points - the
+    series the fixed chain counts were taken from, reproducible on any
+    machine. Standalone mode without CSV; Thread Count thereby moves to
+    [11].
+  - Build: `make static` links against x86-64-v3 libraries from
+    `toolchain/x86-64-v3/` (fetched with `misc/static_libs.sh`) where
+    present, and aborts if the binary contains AVX-512 outside of
+    variants selected at runtime - linked against a system libc built
+    for AVX-512, a static binary does not start on CPUs without
+    AVX-512. `make verify` additionally checks that the hot loop of the
+    four register kernels has no stack access.
+
+--------------------------------------------------------------------------------
 0.8.6  -  Copyright notice in the program header
 --------------------------------------------------------------------------------
   - The program header (menu and test run) shows a copyright notice
@@ -154,30 +203,7 @@
     would orphan on every version bump.
 
 --------------------------------------------------------------------------------
-0.7.5  -  Quality measure rates the thread aggregate, not single threads
---------------------------------------------------------------------------------
-  - The interquartile range is now taken over the sum of per-thread
-    values in each window instead of a single thread's windows - near
-    cache capacity, threads swap cache residency during a measurement,
-    so an individual thread swings sharply while the sum stays flat.
-  - The figure shown is the median over all measurement points of the
-    run instead of the worst one - the maximum hangs on a few bistable
-    points and did not separate calm runs from disturbed ones. Warning
-    threshold lowered from 10 to 5 %.
-  - Window boundaries now follow an absolute schedule from the start
-    barrier instead of relative per-window timing - otherwise threads
-    drifted apart as overshoot accumulated. Window count is now fixed
-    once per point instead of per thread.
-  - Rejected: a longer clock ramp-up - fixes premature measurements but
-    doubles runtime without a reliable gain.
-  - CSV key "Worst spread" becomes "(IQR, aggregate)", new row "Typical
-    spread (IQR, aggregate)" - the method change makes old values not
-    comparable.
-  - Summary header now reads "75% of cache size" instead of "75% of
-    level size".
-
---------------------------------------------------------------------------------
- Older versions (0.7.4 down to v1.0): see GitHub Releases,
+ Older versions (0.7.5 down to v1.0): see GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - every version since v1.0
  carries this changelog's full notes there.
 --------------------------------------------------------------------------------

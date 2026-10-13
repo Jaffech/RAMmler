@@ -58,10 +58,11 @@ das sich der Testumfang wählen lässt:
   [7] Summary x5        Summary block, repeated 5x back-to-back
   [8] Loaded Latency    Latency under background memory load (DRAM + L3)
   [9] R/W Ratio Sweep   Sequential bandwidth at fixed read/write ratios (DRAM)
+  [10] Chain Sweep      Random read over the chain count (L2, L3, DRAM)
 
   Tools
   --------------------------------------------------------------------------
-  [10] Thread Count        Change worker thread count for this run
+  [11] Thread Count         Change worker thread count for this run
 
   Control
   --------------------------------------------------------------------------
@@ -70,8 +71,8 @@ das sich der Testumfang wählen lässt:
   Selection:
 ```
 
-`[1]`-`[9]` wechseln das Test-Set (aktuelle Auswahl wird grün hervorgehoben
-und im `Actual Testsettings`-Block gespiegelt), `[10]` ändert die
+`[1]`-`[10]` wechseln das Test-Set (aktuelle Auswahl wird grün hervorgehoben
+und im `Actual Testsettings`-Block gespiegelt), `[11]` ändert die
 Threadzahl, `[0]` startet den Lauf. Eine Exit-Option gibt es nicht - das
 Fenster zu schließen erledigt dasselbe.
 
@@ -99,14 +100,17 @@ innerhalb derselben Minute bekommen `_2`, `_3`, ... angehängt statt die
 Trennzeichen `;` mit Dezimalkomma - die Kombination, die Excel und
 LibreOffice bei deutscher Gebietsschema-Einstellung ohne Import-Dialog
 direkt als Zahlen einlesen. Beide Dateien tragen denselben Kopfblock
-(CPU, Cache-Größen, Anzahl physischer Kerne, Seitenmodus, Pinning-Status,
-ISA-Level, Test-Set, Zeit je Test), damit die Zusammenfassung auch allein
-interpretierbar bleibt. Nicht gemessene Werte stehen als leere Zelle,
-nicht als `n/a` oder `0`, damit die Spaltenstruktur über alle Test-Sets
-identisch bleibt. `--nolog` schaltet das Schreiben komplett ab.
+(CPU, Cache-Größen, Anzahl physischer Kerne, Seitenmodus, Latenz-CPU und
+Seitenmodus des Latenzpuffers, Pinning-Status, ISA-Level, Test-Set, Zeit
+je Test), damit die Zusammenfassung auch allein interpretierbar bleibt.
+Nicht gemessene Werte stehen als leere Zelle, nicht als `n/a` oder `0`,
+damit die Spaltenstruktur über alle Test-Sets identisch bleibt. Die
+Random-Spalten stehen doppelt: in GB/s wie auf dem Bildschirm und als
+Millionen Zugriffe je Sekunde (`Macc/s`). `--nolog` schaltet das Schreiben
+komplett ab.
 
-Loaded Latency und R/W Ratio Sweep (`[8]`/`[9]`) schreiben noch kein CSV -
-beides neue, noch unkalibrierte Modi, vorerst nur Konsolenausgabe.
+Loaded Latency, R/W Ratio Sweep und Chain Sweep (`[8]`-`[10]`) schreiben
+kein CSV - eigenständige Modi, nur Konsolenausgabe.
 
 ## Multi-Threading und Kern-Pinning
 
@@ -139,20 +143,39 @@ Latenz unter gleichzeitiger Hintergrundlast liefert Loaded Latency.
   Byte), analog zu STREAM und AIDA64. Jeder Punkt ist der Median mehrerer
   Fenster, um Cache-Aufwärmeffekte und Turbo-Boost-Ramp-Ausreißer
   herauszufiltern.
-- **Random-Bandbreite** (Zeigerjagd, 16 unabhängige Ketten je Thread):
-  die nächste Adresse jeder Kette *ist* der gerade geladene Wert, im
-  gemessenen Pfad steckt also weder Adressrechnung noch PRNG - begrenzt
+- **Random-Bandbreite** (Zeigerjagd, mehrere unabhängige Ketten je
+  Thread): die nächste Adresse jeder Kette *ist* der gerade geladene Wert,
+  im gemessenen Pfad steckt also weder Adressrechnung noch PRNG - begrenzt
   wird der Durchsatz vom Speichersystem selbst. Ketten werden per
   Sattolo-Algorithmus konstruiert (ein einziger Zyklus über alle
   berührten 64-Byte-Blöcke) und liegen inline in den ersten 8 Byte jedes
   Blocks - kein Zusatzspeicher nötig. Prefetching ist konstruktionsbedingt
   unmöglich, und genau das ist der Punkt: gemessen wird echte,
   unverdeckte Memory-Level-Parallelität statt Adressgenerator-Durchsatz.
+  - **Ein Kernel je Ebene**: es müssen genug Ketten gleichzeitig unterwegs
+    sein, um eine Ebene zu sättigen, und der Kernel selbst darf nicht zur
+    Grenze werden. L2 läuft mit allen Ketten-Cursorn in Registern (14
+    Ketten bei Read, 13 bei Write, 12 bei Copy), L3 und DRAM mit 32 Ketten
+    bei Read und Write und 12 Ketten in Registern bei Copy. `make verify`
+    prüft am erzeugten Code, dass die Registerkernel in ihrer heißen
+    Schleife keinen Stack-Speicher anfassen.
+  - **Zählung**: 64 Byte je Zugriff - die Cache-Zeile, die tatsächlich
+    bewegt wird - und 128 bei Copy (eine Zeile gelesen, eine geschrieben).
+    Random-Werte sind damit direkt mit den Sequential-Spalten
+    vergleichbar.
+  - **Keine L1-Werte**: bei vorab bekannten Adressen liefert der L1
+    zufällige und fortlaufende Zugriffe gleich schnell, eine eigene
+    Random-Bandbreite hat er nicht. Die L1-Zeile und die Sweep-Größen, bei
+    denen der Anteil eines Kerns noch in dessen L1 passt, zeigen in den
+    Random-Spalten `-`.
 - **Latenz-Kurve** (Pointer-Chasing): eine zufällig verkettete Liste wird
   Schritt für Schritt durchlaufen, über 27 Größen von 16 KiB bis 2 GiB -
   macht sichtbar, wo L1 endet, wo L2/L3 beginnen und wo der Sprung in den
-  DRAM-Bereich passiert. Immer single-threaded, gepinnt auf einen Kern
-  der größten L3-Domain.
+  DRAM-Bereich passiert. Immer single-threaded, gepinnt auf den
+  bestausgestatteten Kern der größten L3-Domain (größter L2, dann L1, dann
+  niedrigste CPU-Nummer) - auf Hybrid-CPUs ein P-Kern, unter Linux und
+  Windows derselbe. Die CPU-Nummer steht im Titel der Kurve und im
+  CSV-Kopf.
 - **Zusammenfassung**: wird eigenständig je Cache-Ebene gemessen statt
   aus der Sweep-Tabelle übernommen, weil deren Aufteilung (Gesamtgröße
   auf alle Threads verteilt) für die privaten L1 und L2 nicht stimmen
@@ -164,9 +187,11 @@ Latenz unter gleichzeitiger Hintergrundlast liefert Loaded Latency.
   - **L3**: bei Mehr-CCD-CPUs proportional auf die L3-Domains verteilt,
     jede Domain bei einem Anteil, der zu ihrer eigenen Cache-Größe passt,
     dann auf deren Kerne aufgeteilt.
-  - **DRAM**: geteilter Puffer bei der 8-fachen aggregierten L3-Größe,
+  - **DRAM**: geteilter Puffer bei der 16-fachen aggregierten L3-Größe,
     damit CPUs mit unterschiedlich großem L3 einen vergleichbaren
-    Messpunkt bekommen.
+    Messpunkt bekommen. Ein kleineres Vielfaches reicht für die
+    sequentielle Bandbreite nicht: der Puffer wird zyklisch durchlaufen,
+    und ein Teil jeder Runde käme noch aus dem L3.
   - **DRAM NT**: derselbe DRAM-Punkt mit non-temporalen Stores
     (`vmovntdq`), nur Write und Copy. Die übrige Tabelle nutzt bewusst
     durchgehend temporale Stores - non-temporale Stores umgehen den
@@ -176,6 +201,14 @@ Latenz unter gleichzeitiger Hintergrundlast liefert Loaded Latency.
     Write steht deshalb strukturell bei etwa der Hälfte dessen, was ein
     Werkzeug mit non-temporalen Stores (wie AIDA64) meldet - diese Zeile
     liefert auch diese Zahl, für den direkten Vergleich.
+  - **Latenz-Spalte**: unabhängig von den Bandbreitenpuffern, gemessen von
+    einem Thread auf dem Latenz-Kern - L1 und L2 bei 75 % der Caches
+    *dieses Kerns*, L3 bei 75 % des größten L3, DRAM bei der 8-fachen
+    aggregierten L3-Größe (die Latenz steigt mit der Puffergröße weiter,
+    der Punkt bleibt deshalb dort, wo andere Werkzeuge messen). Der
+    Latenzpuffer wird einmal beim Start vor den Bandbreitenpuffern geholt
+    und sein Anteil großer Seiten eigens bestimmt; die Zeile unter der
+    Tabelle nennt CPU, die vier Größen und diesen Seitenmodus.
 
   Jede Ebene wird bei 75 % ihrer Größe gemessen statt genau an der
   Grenze, wo ein erheblicher Teil der Zugriffe bereits in die
@@ -197,6 +230,14 @@ Latenz unter gleichzeitiger Hintergrundlast liefert Loaded Latency.
   Lese/Schreib-Turnaround-Overhead sichtbar, den isoliertes Read oder
   Write nicht zeigt. Byte-Zählung: einmal pro berührtem Byte, nicht
   `2 x Größe` wie bei Copy. Eigenständiger Modus, nur Konsolenausgabe.
+- **Chain Sweep** (Menü `[10]`, `-s chains`): Random Read über die Zahl
+  der Ketten je Thread (1, 2, 4, 8, 12, 16, 24, 32, 48, 64) an den L2-,
+  L3- und DRAM-Punkten der Zusammenfassung. Eine Kette ist der
+  latenzgebundene Fall - jeder Zugriff wartet auf den vorigen; gesättigt
+  ist eine Ebene dort, wo ihre Spalte nicht mehr steigt. Aus dieser Reihe
+  stammen die festen Kettenzahlen der Random-Kernel, und mit ihr zeigt
+  jede Maschine, wo ihr eigenes Plateau liegt. Eigenständiger Modus, nur
+  Konsolenausgabe.
 
 ## Messstabilität
 
@@ -287,11 +328,16 @@ RAMmler <version>  -  RAM Bandwidth & Latency Benchmark
   ... (identisch zum obigen Block, direkt vor der Zusammenfassung)
 
   Summary  (L1/L2: private buffer per core, L3/DRAM: shared, 75% of cache size)
-  L1        48 KiB   ...
-  L2         1 MiB   ...
-  L3        96 MiB   ...
-  DRAM     768 MiB   ...
-  DRAM NT  768 MiB   ...
+           @Size    SeqRead   SeqWrite  SeqCopy   RndRead   RndWrite  RndCopy   Latency
+  L1        36 KiB  ...
+  L2       768 KiB  ...
+  L3        72 MiB  ...
+  DRAM     1.5 GiB  ...
+  DRAM NT  1.5 GiB  ...
+  (Bandwidth in GB/s, copy counted as read+write  |  L1/L2 aggregated over 8 cores  |  DRAM = 16x total L3 = 1.5 GiB)
+  (Random: pointer chase, 64 B counted per access  |  L1 is not measured, it has no random bandwidth of its own)
+  (DRAM NT: non-temporal stores, no read-for-ownership - the figure AIDA64 reports)
+  (Latency in ns, one thread on CPU 0  |  L1 36 KiB, L2 768 KiB, L3 72 MiB, DRAM 768 MiB = 8x total L3  |  buffer on ...)
 
   Summary log   summary_logs/RAMmler_120826_1552.csv
   Complete log  complete_logs/RAMmler_120826_1552.csv
@@ -308,10 +354,15 @@ RAMmler <version>  -  RAM Bandwidth & Latency Benchmark
   Seiten aus** (z.B. `2 MiB large pages (98% THP)`). THP ist eine Quote
   und kein Schalter: deckt es nur einen Teil des Puffers ab, bricht der
   Hardware-Prefetcher an jeder verbliebenen 4-KiB-Grenze ab, was die
-  sequenziellen Werte bei L2/L3-Größen spürbar drückt, während Random
-  und Latenz unberührt bleiben. Alles unter 90 % gilt als `4 KiB pages`
-  mit Hinweis auf Mischbetrieb; Läufe nur mit Läufen vergleichbaren
-  Prozentwerts vergleichen.
+  sequenziellen Werte bei L2/L3-Größen spürbar drückt. Alles unter 90 %
+  gilt als `4 KiB pages` mit Hinweis auf Mischbetrieb; Läufe nur mit
+  Läufen vergleichbaren Prozentwerts vergleichen.
+- **Die Latenz hängt am Seitenmodus ihres eigenen Puffers**, der getrennt
+  von der `Pages`-Zeile ausgewiesen wird (in der Latenzzeile unter der
+  Zusammenfassung und als `Latency buffer pages` im CSV-Kopf). Ohne große
+  Seiten enthalten die Werte oberhalb der TLB-Reichweite Page-Walks; dann
+  erscheint eine Warnung, und der Lauf ist nur mit Läufen desselben
+  Seitenmodus vergleichbar.
 - **Windows-Latenzwerte hängen davon ab, ob große Seiten gewährt wurden**
   (siehe die `Pages`-Zeile). Ohne `SeLockMemoryPrivilege` fällt das Tool
   auf 4-KiB-Seiten zurück, und der L2-TLB aktueller CPUs - typischerweise
@@ -332,12 +383,12 @@ RAMmler <version>  -  RAM Bandwidth & Latency Benchmark
   physischen Kern mit einer einzigen L3-Domain; die `Topology`-Zeile im
   System-Block weist das aus, damit es nicht für ein Messergebnis
   gehalten wird.
-- 16 Ketten je Thread für die Random-Zeigerjagd sind ein fester
-  Startwert, nicht plattformspezifisch kalibriert. Zu wenige Ketten
-  würden Latenz statt Bandbreite messen, zu viele die Miss-Buffer-Zahl
-  je Kern übersteigen, ohne den Durchsatz zu verbessern. Falls
-  DRAM-Random-Werte auf einer bestimmten CPU niedriger ausfallen als
-  erwartet, ist das der erste Parameter, den man sich ansehen sollte.
+- Die Kettenzahlen der Random-Kernel sind feste Werte, gewählt aus
+  Kettenzahl-Reihen auf drei Kerntypen (Zen 5, Raptor Cove, Gracemont).
+  Zu wenige Ketten messen Latenz statt Bandbreite. Auf einer anderen
+  Mikroarchitektur kann das Plateau woanders liegen - Chain Sweep (`[10]`)
+  zeigt, wo eine bestimmte Maschine sättigt, und ist der erste Lauf,
+  falls Random-Werte niedriger ausfallen als erwartet.
 
 ## Build
 
@@ -348,12 +399,14 @@ nehmen.
 ```bash
 make                  # Linux-Release-Build "RAMmler" (dynamisch)
 make static           # voll statisches RAMmler_<version>_linux - die Datei aus den Releases
+                       #   (siehe unten für Systeme mit AVX-512-Systembibliotheken)
 make windows          # Cross-Compile via MinGW -> RAMmler_<version>.exe
 make install          # user-lokal (kein sudo): statisches Binary -> ~/.local/bin/RAMmler,
                        #   .desktop-Starter + Icon -> ~/.local/share (Anwendungsmenü)
 make uninstall        # diese drei Dateien wieder entfernen
 make native           # -march=native, nur für das Maximum auf der eigenen Maschine (siehe unten)
-make verify           # objdump-Prüfung: keine memset/memcpy-Rückfaltung, NT-Stores vorhanden
+make verify           # objdump-Prüfung: keine memset/memcpy-Rückfaltung, NT-Stores vorhanden,
+                       #   Random-Registerkernel ohne Stack-Zugriff
 make debug            # -O0 -g
 ```
 
@@ -384,6 +437,20 @@ vergleichbar; der tatsächlich verwendete Level steht im System-Block
 verwenden - das würde die Fähigkeiten der Build-Maschine einbacken und bei
 abweichender CPU einen Illegal-Instruction-Crash riskieren.
 
+Ein statisches Binary enthält die C-Bibliothek des Baurechners. Ist die
+selbst für einen höheren ISA-Level übersetzt als RAMmler - CachyOS mit den
+`v4`/`znver4`-Repos liefert sie mit AVX-512 aus -, startet das Ergebnis
+auf einer CPU ohne AVX-512 nicht, gleich mit welchen Flags RAMmler selbst
+gebaut wird. Auf einem solchen System einmal `bash misc/static_libs.sh`
+ausführen (und nach jedem glibc- oder gcc-Update erneut): das Skript holt
+die x86-64-v3-Fassung der installierten glibc- und gcc-Version, prüft
+Prüfsumme und Signatur und entpackt die statischen Bibliotheken nach
+`toolchain/x86-64-v3/`. Am System wird nichts installiert. `make static`
+linkt gegen diesen Ordner, sobald er existiert, und bricht in jedem Fall
+ab, wenn das fertige Binary AVX-512 außerhalb zur Laufzeit gewählter
+Varianten enthält. Auf Distributionen mit generischen Paketen ist das
+Skript nicht nötig.
+
 ## Kommandozeilen-Optionen
 
 Optional - alles Folgende lässt sich auch im Menü einstellen. Die Optionen
@@ -395,13 +462,14 @@ sind vor allem für Skriptläufe gedacht (unter Windows `RAMmler.exe` statt
 ./RAMmler 1024              # max. 1 GiB Puffer (z.B. bei wenig freiem RAM)
 ./RAMmler -fast             # schneller Durchlauf, 0.5s statt 1.5s pro Test
 ./RAMmler -y                # Menü überspringen, direkt starten (für Skripte)
-./RAMmler -s rnd            # Test-Set vorwählen (all/seq/rnd/lat/dram/sum/sum5/loadlat/rwmix), Menü erscheint trotzdem
+./RAMmler -s rnd            # Test-Set vorwählen (all/seq/rnd/lat/dram/sum/sum5/loadlat/rwmix/chains), Menü erscheint trotzdem
 ./RAMmler -y -s rnd         # vollautomatischer Random-Only-Lauf ohne Interaktion
 ./RAMmler -s dram           # nur DRAM-Bereich: letzter L3-Punkt + alle DRAM-Größen
 ./RAMmler -s sum            # nur Zusammenfassung, keine Sweep-Tabelle/Latenzkurve
 ./RAMmler -s sum5           # Zusammenfassung, 5x hintereinander
 ./RAMmler -s loadlat        # Pointer-Chasing-Latenz unter Hintergrundlast (DRAM + L3)
 ./RAMmler -s rwmix          # sequentielle DRAM-Bandbreite bei festen Lese/Schreib-Verhältnissen
+./RAMmler -s chains         # Random Read über die Kettenzahl (L2, L3, DRAM)
 ./RAMmler -t 1              # single-threaded (Vergleich/Referenz)
 ./RAMmler -t 8              # feste Thread-Anzahl statt Auto-Erkennung
 ./RAMmler --nolog           # keine CSV-Logdateien schreiben

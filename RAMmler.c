@@ -1,5 +1,5 @@
 /*
- * RAMmler 0.8.6 - RAM Bandwidth & Latency Benchmark
+ * RAMmler 0.9.0 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy across all test sizes
  *
  * Copyright 2026 Jaffech
@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <time.h>
 #include <math.h>
 #include <errno.h>
@@ -51,7 +52,7 @@
  * as a literal in three places (header, CSV); a version bump that
  * misses one spot would otherwise only surface later, when comparing
  * two runs, not at build time. */
-#define RAMMLER_VERSION "0.8.6"
+#define RAMMLER_VERSION "0.9.0"
 #define BENCH_SEC_DEFAULT  1.5
 static double BENCH_SEC = 1.5;
 #define KB              (1024ULL)
@@ -88,9 +89,9 @@ static double BENCH_SEC = 1.5;
  * 75% instead of 80%: with n-way associativity, lines don't distribute
  * evenly across the sets. At 80% fill, noticeably more sets run out of
  * ways and produce conflict misses than at 75%. A multiple of the
- * level BELOW (analogous to the DRAM point using 8x L3) would not be a
- * viable substitute: on Skylake, 32 KiB L1 sits against 256 KiB L2, so
- * 8x L1 there would be exactly the full L2 size - precisely the
+ * level BELOW (analogous to the DRAM points, multiples of L3) would not
+ * be a viable substitute: on Skylake, 32 KiB L1 sits against 256 KiB
+ * L2, so 8x L1 there would be exactly the full L2 size - precisely the
  * overflow this is meant to avoid. A fraction of ITS OWN size can
  * never do that, by construction. */
 #define LEVEL_FILL_NUM  3
@@ -102,6 +103,25 @@ static double BENCH_SEC = 1.5;
  * i9-14900K has 32 MiB aggregate L2 against 36 MiB L3, so the L3
  * measurement there necessarily has to run with fewer threads. */
 #define L3_MIN_CHUNK_X_L2  2
+
+/* ─── DRAM measurement points (split since 0.9.0) ─────────────────────
+ *
+ * Up to 0.8.6 one size served bandwidth AND latency: 8x the aggregate
+ * L3. For sequential bandwidth that is too small. A buffer of 8x L3 is
+ * walked cyclically, and part of every lap is still served from the
+ * cache: measured with the memory controller's own counters, the DRAM
+ * delivered the same line rate at every buffer size, and everything
+ * above it came out of L3 - 8% of Sequential Read and Write on a
+ * 9800X3D, 11% on the P-cores of a 14900KF. At 16x the surplus is down
+ * to 1.3-1.5% on the 9800X3D, and the buffer still fits the default
+ * allocation limit on a 96-MiB L3.
+ *
+ * Latency deliberately stays at 8x: a pointer chase over a larger
+ * buffer keeps climbing (page-table and TLB reach), and the figure is
+ * meant to stay comparable to what other tools report for the same
+ * memory. The two points are independent of each other since 0.9.0. */
+#define DRAM_BW_X_L3    16
+#define DRAM_LAT_X_L3    8
 
 /* Upper bound for the topology tables. 256 covers every desktop and
  * workstation CPU and matches MAX_THREADS. */
@@ -119,8 +139,9 @@ static double BENCH_SEC = 1.5;
  * and thus sits on the same DRAM plateau as 1 and 2 GiB - it provides
  * no additional insight but costs disproportionate time (Fisher-Yates
  * setup of the latency chain, buffer initialization) and an 8 GiB
- * allocation for buf_a+buf_b. The summary's DRAM point is pinned to
- * 8x l3_total anyway, not to the largest test size. */
+ * allocation for buf_a+buf_b. The summary's DRAM point is pinned to a
+ * multiple of l3_total anyway (DRAM_BW_X_L3), not to the largest test
+ * size. */
 static const size_t TEST_SIZES[] = {
     16*KB, 32*KB, 48*KB, 64*KB, 128*KB, 256*KB, 512*KB,
     1*MB, 2*MB, 4*MB, 8*MB, 16*MB, 32*MB, 64*MB, 96*MB,
@@ -137,8 +158,6 @@ static const size_t LAT_SIZES[] = {
     768*MB, 1*GB, 2*GB
 };
 #define N_LAT  (int)(sizeof(LAT_SIZES)/sizeof(LAT_SIZES[0]))
-
-/* (Random accesses use the xorshift64 PRNG directly, no table) */
 
 /* ─── ANSI ───────────────────────────────────────────────────────── */
 #define RESET    "\033[0m"
@@ -177,12 +196,16 @@ typedef struct {
 /* One row of the summary. Five instead of four since 0.7.0: L1, L2,
  * L3, DRAM, and DRAM NT (non-temporal stores, write/copy only).
  * size is the size PER THREAD (private buffer) when priv=1, and the
- * total size across all threads when priv=0. */
+ * total size across all threads when priv=0. lat_size is separate
+ * since 0.9.0: latency runs on ONE core and is sized against that
+ * core's caches, which on a hybrid CPU are not the ones the bandwidth
+ * rows are sized against (see topo_pick_latency_core()). */
 #define SUM_ROWS 5
 typedef struct {
     BWRow  bw;
     double lat;
     size_t size;
+    size_t lat_size;  /* size the latency of this row was measured at */
     int    threads;   /* threads actually used */
     int    priv;      /* 1 = private buffer per thread */
     int    valid;
@@ -203,10 +226,10 @@ static const char *sum_name[SUM_ROWS] = { "L1", "L2", "L3", "DRAM", "DRAM NT" };
  * (9950X3D: CCD0 96 MiB, CCD1 32 MiB). Only when the two values diverge
  * is the CPU heterogeneous, and the display/pinning need to account for
  * that.
- * l3_cpu / l3_mask point to the cores that belong to the LARGEST L3 -
- * without this information the correct size could be reported, but the
- * measurement could not be taken on the matching core (see
- * lat_pin_begin()). */
+ * l3_cpu names a CPU that belongs to the LARGEST L3. Since 0.9.0 the
+ * latency core is chosen from the full topology instead
+ * (topo_pick_latency_core()); l3_cpu remains the fallback for systems
+ * where the topology can't be detected. */
 /* Since 0.7.0, l3_cpu is a logical CPU number on BOTH platforms. Up to
  * v6.1 Windows instead held a ProcessorMask, from which
  * lat_pin_begin() extracted the lowest bit each time - with the
@@ -669,9 +692,17 @@ typedef struct {
     int    core_domain[MAX_TOPO_CPUS]; /* phys. core i -> L3 domain index */
     int    pin_order[MAX_TOPO_CPUS];   /* order for worker pinning */
     int    n_pin;
+    int    cpu_core[MAX_TOPO_CPUS];    /* logical CPU -> phys. core index, -1 = unknown */
     int    n_domains;
     size_t domain_l3[MAX_DOMAINS];
     int    domain_cores[MAX_DOMAINS];  /* number of phys. cores per domain */
+    /* Effective private cache per physical core (0 = not detected) and
+     * the core the latency measurement runs on - see
+     * topo_pick_latency_core(). */
+    size_t core_l1[MAX_TOPO_CPUS];
+    size_t core_l2[MAX_TOPO_CPUS];
+    int    lat_core;                   /* index into core_cpu[], -1 = unknown */
+    int    lat_cpu;                    /* logical CPU, -1 = don't pin */
     int    valid;
 } Topology;
 
@@ -685,13 +716,60 @@ static void topo_fallback(Topology *t, int logical, const CacheInfo *c) {
     t->n_domains    = 1;
     t->domain_l3[0] = c ? c->l3 : 0;
     t->domain_cores[0] = logical;
+    for (int i = 0; i < MAX_TOPO_CPUS; i++) t->cpu_core[i] = -1;
     for (int i = 0; i < logical; i++) {
         t->core_cpu[i]    = i;
         t->core_domain[i] = 0;
         t->pin_order[i]   = i;
+        t->cpu_core[i]    = i;
+        t->core_l1[i]     = 0;
+        t->core_l2[i]     = 0;
     }
     t->n_pin = logical;
+    /* Without a topology the latency thread keeps the pre-0.9.0 choice:
+     * the CPU detect_cache_sizes() found the largest L3 on. */
+    t->lat_core = -1;
+    t->lat_cpu  = c ? c->l3_cpu : -1;
     t->valid = 0;
+}
+
+/* ─── Core of the latency measurement (since 0.9.0) ───────────────────
+ *
+ * Up to 0.8.6 the latency thread ran on cache.l3_cpu: under Linux the
+ * first CPU readdir() returns for the largest L3, under Windows the
+ * lowest bit of that L3's mask. On a CPU with ONE L3 for all cores
+ * that says nothing about the core type - readdir() follows the kernfs
+ * name hash, and on a 14900KF it yields cpu21, an E-core, while
+ * Windows took CPU 0, a P-core. The same machine thus reported 4.7 ns
+ * of L2 latency under Linux and 2.7 ns under Windows.
+ *
+ * Rule, identical on both platforms: within the largest L3 domain the
+ * core with the largest private L2 (then L1), and of those the lowest
+ * CPU number. On hybrid Intel that is a P-core, on asymmetric V-Cache
+ * CPUs still a core of the large domain, and on homogeneous CPUs the
+ * first core. The choice is reported (summary footer, CSV header). */
+static void topo_pick_latency_core(Topology *t, const CacheInfo *c) {
+    t->lat_core = -1;
+    t->lat_cpu  = c ? c->l3_cpu : -1;
+    if (t->phys_cores < 1 || t->n_domains < 1) return;
+    int dom = 0;
+    for (int d = 1; d < t->n_domains; d++)
+        if (t->domain_l3[d] > t->domain_l3[dom]) dom = d;
+    int best = -1;
+    for (int i = 0; i < t->phys_cores; i++) {
+        if (t->core_domain[i] != dom) continue;
+        if (best < 0) { best = i; continue; }
+        if (t->core_l2[i] != t->core_l2[best]) {
+            if (t->core_l2[i] > t->core_l2[best]) best = i;
+        } else if (t->core_l1[i] != t->core_l1[best]) {
+            if (t->core_l1[i] > t->core_l1[best]) best = i;
+        } else if (t->core_cpu[i] < t->core_cpu[best]) {
+            best = i;
+        }
+    }
+    if (best < 0) return;
+    t->lat_core = best;
+    t->lat_cpu  = t->core_cpu[best];
 }
 
 /* Builds pin_order: first one representative of each physical core,
@@ -727,6 +805,7 @@ static Topology detect_topology(const CacheInfo *c, int logical) {
 
     DWORD count = len / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION);
     ULONG_PTR dom_mask[MAX_DOMAINS];
+    ULONG_PTR core_mask[MAX_TOPO_CPUS];
     int  ncores = 0, ndom = 0;
     unsigned char is_rep[MAX_TOPO_CPUS];
     memset(is_rep, 0, sizeof(is_rep));
@@ -751,15 +830,39 @@ static Topology detect_topology(const CacheInfo *c, int logical) {
         if (first < 0 || first >= MAX_TOPO_CPUS) continue;
         t.core_cpu[ncores]    = first;
         t.core_domain[ncores] = 0;
+        t.core_l1[ncores]     = 0;
+        t.core_l2[ncores]     = 0;
+        core_mask[ncores]     = m;
         for (int d = 0; d < ndom; d++)
             if (dom_mask[d] & m) { t.core_domain[ncores] = d; break; }
         is_rep[first] = 1;
         ncores++;
     }
+    /* Private caches per core, for the latency core choice: every core
+     * a cache entry's mask covers gets that entry's effective size (the
+     * same division detect_cache_sizes() applies). */
+    for (DWORD i = 0; i < count; i++) {
+        if (buf[i].Relationship != RelationCache) continue;
+        CACHE_DESCRIPTOR *cd = &buf[i].Cache;
+        int is_l1 = (cd->Level == 1 && cd->Type == CacheData);
+        if (!is_l1 && cd->Level != 2) continue;
+        size_t e = eff_private_size(cd->Size, buf[i].ProcessorMask,
+                                    core_mask, ncores);
+        for (int k = 0; k < ncores; k++) {
+            if (!(core_mask[k] & buf[i].ProcessorMask)) continue;
+            if (is_l1) t.core_l1[k] = e;
+            else       t.core_l2[k] = e;
+        }
+    }
     free(buf);
 
     if (ncores <= 0) return t;
     t.phys_cores = ncores;
+    /* Every logical CPU a core's mask names belongs to that core. */
+    for (int i = 0; i < MAX_TOPO_CPUS; i++) t.cpu_core[i] = -1;
+    for (int k = 0; k < ncores; k++)
+        for (int b = 0; b < (int)(8*sizeof(ULONG_PTR)) && b < MAX_TOPO_CPUS; b++)
+            if (core_mask[k] & ((ULONG_PTR)1 << b)) t.cpu_core[b] = k;
     if (ndom > 0) {
         t.n_domains = ndom;
         for (int i = 0; i < ncores; i++) t.domain_cores[t.core_domain[i]]++;
@@ -772,6 +875,7 @@ static Topology detect_topology(const CacheInfo *c, int logical) {
     for (int d = 0; d < t.n_domains; d++)
         if (t.domain_cores[d] <= 0) t.valid = 0;
     if (!t.valid) topo_fallback(&t, logical, c);
+    else          topo_pick_latency_core(&t, c);
     return t;
 }
 #else
@@ -802,6 +906,46 @@ static int sysfs_read_line(const char *path, char *out, size_t outsz) {
     return 1;
 }
 
+/* Effective private cache size of ONE physical core for a level - the
+ * per-core counterpart to private_cache_extremes(), same division by
+ * the number of physical cores sharing the cache. 0 = not readable. */
+static size_t sysfs_core_private(int cpu, int level, int want_data_only) {
+    char path[400], line[256];
+    int smt = 1;
+    snprintf(path, sizeof(path),
+             "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", cpu);
+    if (sysfs_read_line(path, line, sizeof(line))) {
+        int k = sysfs_cpulist_count(line);
+        if (k > 0) smt = k;
+    }
+    for (int idx = 0; idx < 8; idx++) {
+        snprintf(path, sizeof(path),
+                 "/sys/devices/system/cpu/cpu%d/cache/index%d/level", cpu, idx);
+        if (!sysfs_read_line(path, line, sizeof(line))) continue;
+        if (atoi(line) != level) continue;
+        if (want_data_only) {
+            snprintf(path, sizeof(path),
+                     "/sys/devices/system/cpu/cpu%d/cache/index%d/type", cpu, idx);
+            if (!sysfs_read_line(path, line, sizeof(line))) continue;
+            if (strncmp(line, "Data", 4) != 0 && strncmp(line, "Unified", 7) != 0)
+                continue;
+        }
+        snprintf(path, sizeof(path),
+                 "/sys/devices/system/cpu/cpu%d/cache/index%d/size", cpu, idx);
+        long sz = read_sysfs_cache_bytes(path);
+        if (sz <= 0) continue;
+        int sharers = 1;
+        snprintf(path, sizeof(path),
+                 "/sys/devices/system/cpu/cpu%d/cache/index%d/shared_cpu_list", cpu, idx);
+        if (sysfs_read_line(path, line, sizeof(line))) {
+            int k = sysfs_cpulist_count(line) / smt;
+            if (k > 0) sharers = k;
+        }
+        return (size_t)sz / (size_t)sharers;
+    }
+    return 0;
+}
+
 static Topology detect_topology(const CacheInfo *c, int logical) {
     Topology t;
     topo_fallback(&t, logical, c);
@@ -810,6 +954,10 @@ static Topology detect_topology(const CacheInfo *c, int logical) {
     char dom_key[MAX_DOMAINS][256];
     unsigned char is_rep[MAX_TOPO_CPUS];
     memset(is_rep, 0, sizeof(is_rep));
+    /* Core index per logical CPU, collected here and only taken over
+     * once detection has succeeded. */
+    int core_of[MAX_TOPO_CPUS];
+    for (int i = 0; i < MAX_TOPO_CPUS; i++) core_of[i] = -1;
 
     for (int cpu = 0; cpu < t.logical_cpus && ncores < MAX_TOPO_CPUS; cpu++) {
         char p[320];
@@ -822,10 +970,18 @@ static Topology detect_topology(const CacheInfo *c, int logical) {
                  "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", cpu);
         int first = sysfs_first_cpu(p);
         if (first < 0) { ncores = 0; break; }   /* sysfs incomplete */
-        if (first != cpu) continue;
+        /* A sibling joins the core of its representative, which has the
+         * lower number and has therefore been seen already. */
+        if (first != cpu) {
+            if (first < cpu) core_of[cpu] = core_of[first];
+            continue;
+        }
 
+        core_of[cpu]          = ncores;
         t.core_cpu[ncores]    = cpu;
         t.core_domain[ncores] = 0;
+        t.core_l1[ncores]     = sysfs_core_private(cpu, 1, 1);
+        t.core_l2[ncores]     = sysfs_core_private(cpu, 2, 0);
         is_rep[cpu] = 1;
 
         /* Identify this core's L3 domain via shared_cpu_list - all
@@ -867,6 +1023,7 @@ static Topology detect_topology(const CacheInfo *c, int logical) {
 
     if (ncores <= 0) return t;
     t.phys_cores = ncores;
+    memcpy(t.cpu_core, core_of, sizeof(t.cpu_core));
     if (ndom > 0) {
         t.n_domains = ndom;
         for (int d = 0; d < ndom; d++) t.domain_cores[d] = 0;
@@ -877,6 +1034,7 @@ static Topology detect_topology(const CacheInfo *c, int logical) {
     for (int d = 0; d < t.n_domains; d++)
         if (t.domain_cores[d] <= 0) t.valid = 0;
     if (!t.valid) topo_fallback(&t, logical, c);
+    else          topo_pick_latency_core(&t, c);
     return t;
 }
 #endif
@@ -932,9 +1090,10 @@ typedef enum {
     SET_SUM,
     SET_SUM5,
     SET_LOADLAT,   /* [8] Loaded Latency - pointer chasing under background load */
-    SET_RWMIX      /* [9] R/W Ratio Sweep - mixed read/write DRAM bandwidth */
+    SET_RWMIX,     /* [9] R/W Ratio Sweep - mixed read/write DRAM bandwidth */
+    SET_CHAINS     /* [10] Chain Sweep - random read over the chain count */
 } TestSet;
-#define N_SETS 9
+#define N_SETS 10
 /* How many times [7] Summary x5 measures the summary block back to
  * back - a dedicated constant instead of a literal, because main()
  * needs it in two places (the repeat loop; the progress display would
@@ -944,7 +1103,7 @@ typedef enum {
 static const char *set_name[N_SETS] = {
     "All Tests", "Sequential Only", "Random Only", "Latency Only",
     "DRAM Only", "Summary Only", "Summary x5",
-    "Loaded Latency", "R/W Ratio Sweep"
+    "Loaded Latency", "R/W Ratio Sweep", "Chain Sweep"
 };
 static const char *set_desc[N_SETS] = {
     "Sequential + Random bandwidth + latency curve",
@@ -955,12 +1114,13 @@ static const char *set_desc[N_SETS] = {
     "Summary block only (no sweep table, no latency curve)",
     "Summary block, repeated 5x back-to-back",
     "Latency under background memory load (DRAM + L3)",
-    "Sequential bandwidth at fixed read/write ratios (DRAM)"
+    "Sequential bandwidth at fixed read/write ratios (DRAM)",
+    "Random read over the chain count (L2, L3, DRAM)"
 };
 static const char *set_sections[N_SETS] = {
     "Sequential + Random + Latency", "Sequential", "Random", "Latency",
     "Sequential + Random + Latency (DRAM range)", "Summary", "Summary",
-    "Loaded Latency", "R/W Ratio Sweep"
+    "Loaded Latency", "R/W Ratio Sweep", "Chain Sweep"
 };
 
 /* ─── Core count detection ───────────────────────────────────────────
@@ -1097,6 +1257,19 @@ static char     g_page_note[128] = "";
  * entirely of large pages or none at all, an in-between value doesn't
  * exist there. */
 static int      g_page_thp_pct = -1;
+/* Result of the most recent mem_alloc(): 1 = large pages, 0 = fallback
+ * to 4-KiB pages, -1 = not known at allocation time (Linux, where the
+ * kernel only decides when the pages are faulted in). Read right after
+ * the call by whoever needs the mode of ONE buffer rather than the
+ * process-wide g_page_mode - the latency block, see lat_block_init(). */
+static int      g_alloc_large = -1;
+#ifndef _WIN32
+/* Bytes of the latency block that sit on large pages (Linux). The
+ * block is faulted in before any other buffer exists, so at that
+ * moment smaps_rollup describes it alone; page_mode_verify() subtracts
+ * this share again when it later rates the bandwidth buffers. */
+static unsigned long long g_lat_thp_bytes = 0;
+#endif
 
 #ifdef _WIN32
 static int g_large_ready = -1;   /* -1 = not attempted yet */
@@ -1140,6 +1313,7 @@ static void *mem_alloc(size_t bytes) {
                                    PAGE_READWRITE);
             if (p) {
                 if (g_page_mode != PAGE_SMALL) g_page_mode = PAGE_LARGE;
+                g_alloc_large = 1;
                 return p;
             }
             snprintf(g_page_note, sizeof(g_page_note),
@@ -1150,6 +1324,7 @@ static void *mem_alloc(size_t bytes) {
      * latency curve then runs over 4-KiB pages, regardless of how the
      * other buffers were allocated. */
     g_page_mode = PAGE_SMALL;
+    g_alloc_large = 0;
     return VirtualAlloc(NULL, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
 }
 
@@ -1195,24 +1370,28 @@ static void mem_free(void *p, size_t bytes) {
  * just a yes/no. Reason: THP isn't a switch but a quota. If it only
  * covers part of the buffer, the hardware prefetcher breaks off at
  * every remaining 4-KiB boundary - this noticeably hits sequential
- * measurements at L2/L3 sizes, while random and latency stay
- * unaffected (they don't prefetch anyway). A line that reports "large
- * pages" at 60% coverage would thus hide exactly the cause of a
- * sequential dip.
+ * measurements at L2/L3 sizes. A line that reports "large pages" at
+ * 60% coverage would thus hide exactly the cause of a sequential dip.
+ *
+ * Latency depends on the page mode just as much, through the TLB
+ * instead of the prefetcher: measured with a latency buffer forced
+ * onto 4-KiB pages, L2 latency rose by 23-34%, L3 latency by 41-85%
+ * and DRAM latency by 12-21% (9800X3D and 14900KF). Up to 0.8.6 the
+ * latency buffer was a separate allocation whose page mode this
+ * function never saw - the header could read "100% THP" while the
+ * latency ran on small pages. Since 0.9.0 the latency block is rated
+ * on its own, see lat_block_init().
  *
  * Threshold of 90% instead of the 50% used up to 0.7.0: the intent is
  * "practically complete". Anything below that is a mixed state whose
  * measurements aren't comparable to a cleanly backed run - the
  * percentage is printed alongside either way. */
-static void page_mode_verify(size_t expect_bytes) {
-#ifdef _WIN32
-    (void)expect_bytes;
-    if (g_page_mode == PAGE_UNKNOWN) g_page_mode = PAGE_SMALL;
-#else
-    if (g_page_mode == PAGE_SMALL) return;
-    if (expect_bytes == 0) return;   /* no reference size, no verdict */
+#ifndef _WIN32
+/* Bytes of the whole process currently backed by transparent huge
+ * pages, or -1 if smaps_rollup can't be read. */
+static long long thp_bytes_now(void) {
     FILE *f = fopen("/proc/self/smaps_rollup", "r");
-    if (!f) { g_page_mode = PAGE_UNKNOWN; return; }
+    if (!f) return -1;
     char line[256];
     unsigned long long huge_kb = 0;
     int found = 0;
@@ -1223,12 +1402,26 @@ static void page_mode_verify(size_t expect_bytes) {
         }
     }
     fclose(f);
-    if (!found) { g_page_mode = PAGE_UNKNOWN; return; }
+    return found ? (long long)(huge_kb * 1024ULL) : -1;
+}
+#endif
 
-    /* Capped at 100%: smaps_rollup counts the ENTIRE process, including
-     * THP-backed thread stacks - the ratio can therefore run slightly
-     * past the buffer size. */
-    unsigned long long huge_b = huge_kb * 1024ULL;
+static void page_mode_verify(size_t expect_bytes) {
+#ifdef _WIN32
+    (void)expect_bytes;
+    if (g_page_mode == PAGE_UNKNOWN) g_page_mode = PAGE_SMALL;
+#else
+    if (g_page_mode == PAGE_SMALL) return;
+    if (expect_bytes == 0) return;   /* no reference size, no verdict */
+    long long now = thp_bytes_now();
+    if (now < 0) { g_page_mode = PAGE_UNKNOWN; return; }
+
+    /* The latency block was rated separately and must not count toward
+     * the buffers rated here. Capped at 100%: smaps_rollup counts the
+     * ENTIRE process, including THP-backed thread stacks - the ratio
+     * can therefore run slightly past the buffer size. */
+    unsigned long long huge_b = (unsigned long long)now;
+    huge_b = (huge_b > g_lat_thp_bytes) ? huge_b - g_lat_thp_bytes : 0;
     unsigned long long pct = huge_b * 100ULL / (unsigned long long)expect_bytes;
     if (pct > 100) pct = 100;
     g_page_thp_pct = (int)pct;
@@ -2051,73 +2244,114 @@ RWMIX_BENCH_FN(rwmix_bench_0r100w, 4, 4)
  * per access is 18 billion accesses/s, which on 16 cores at ~5.2 GHz
  * is 4.6 cycles per access - while the kernel needs about 11-12 uops
  * (6 for xorshift, plus multiplication, shift, address calculation,
- * prefetch, load). The actual line traffic would be 1149 GB/s, and L1
- * delivers 4077 sequentially. Visible consequence: L1, L2, and L3
- * delivered practically the same value, the levels weren't
- * distinguishable.
+ * prefetch, load). Visible consequence: L1, L2, and L3 delivered
+ * practically the same value, the levels weren't distinguishable.
  *
- * Replaced by Intel MLC's method: RND_CHAINS independent pointer
- * chains per thread. Exactly one load remains per access - the address
- * for the next round IS the loaded value. No PRNG, no multiplication,
- * no address arithmetic. This makes the kernel load-port-limited in
- * L1, fill-limited in L2/L3, and bounded by memory-level parallelism
- * in DRAM - the levels separate from each other.
+ * Replaced by Intel MLC's method: several independent pointer chains
+ * per thread. Exactly one load remains per access - the address for
+ * the next round IS the loaded value. No PRNG, no multiplication, no
+ * address arithmetic. Prefetching is impossible by construction (the
+ * address is only known after the load); that is the point.
  *
- * Price: prefetching is impossible by construction (the address is
- * only known after the load), and the values aren't comparable to
- * those from up to v6.1.
+ * ─── Kernels per level (since 0.9.0) ─────────────────────────────────
  *
- * RND_CHAINS = 16 independent chains per thread. The value determines
- * the achievable parallelism: too few chains measure latency instead
- * of bandwidth, too many exceed the number of miss buffers per core
- * (around 24 on current Zen and Core designs). 16 keeps margin toward
- * the upper end and matches the order of magnitude MLC uses. That the
- * 16 offsets don't fully fit in registers and partly spill to the
- * stack is accepted: the spill slots stay in L1 permanently, so they
- * cost store-to-load forwarding rather than a cache access, and from
- * L2 on it makes no difference anyway. */
+ * Up to 0.8.6 ONE kernel served every level: 16 chains, the chain
+ * count a runtime value, the cursors in an array, the clock read every
+ * 32 rounds. Measured on Zen 5, Raptor Cove and Gracemont, that kernel
+ * was the limit on every cache level instead of the cache:
+ *
+ *   - The runtime chain count cost a compare and a branch per step and
+ *     kept the cursors on the stack (one store plus one store-forward
+ *     per access).
+ *   - clock_gettime() every 512 accesses was part of the result: 12%
+ *     of the L2 read figure, 5% in L3.
+ *   - 16 chains saturate DRAM, but not L3 (plateau from 32 chains on).
+ *   - Copy with the cursors in memory needs two stores per access; on
+ *     Raptor Cove the store buffer is the limit there, and the kernel
+ *     reached a third of what the cache delivers.
+ *
+ * The chain count is therefore a compile-time constant now, and two
+ * kernel shapes exist:
+ *
+ *   register   every cursor is its own scalar whose address is never
+ *              taken, so the compiler keeps all of them in registers
+ *              and the hot loop has no stack traffic at all ("make
+ *              verify" checks that). Bounded by the register file: 14
+ *              chains for read, 13 for write, 12 for copy.
+ *   array      the cursors form an array, the compiler spills what
+ *              doesn't fit. Costs a store per spilled cursor, but
+ *              allows the 32 chains a shared level needs.
+ *
+ * Which one a level gets was decided by measurement: a kernel counts
+ * as suitable where it sits on the plateau of the chain-count series
+ * on all three core types and no other kernel delivers more.
+ *
+ *              L2            L3            DRAM
+ *   Read       register 14   array 32      array 32
+ *   Write      register 13   array 32      array 32
+ *   Copy       register 12   register 12   register 12
+ *
+ * The clock is read every 8192 rounds in L2 (1024 rounds still left
+ * 0.4-0.5% there) and every 1024 rounds in L3 and DRAM, where a block
+ * of 8192 rounds would last several milliseconds.
+ *
+ * L1 has no row of its own in the random columns: with addresses known
+ * in advance, random and consecutive 32-byte loads within L1 deliver
+ * the same throughput (209.1 against 208.6 GB/s on a 9800X3D, 170.4
+ * against 170.8 on a 14900KF) - there is no random bandwidth to
+ * measure there, only the pointer chase's own latency bound.
+ *
+ * Counting: 64 bytes per access, the line that actually moves, instead
+ * of the 8 payload bytes counted up to 0.8.6. Copy counts 128 (one
+ * line read, one written), analogous to the doubled counting of
+ * Sequential Copy. The figures are thereby directly comparable to the
+ * sequential columns: a random value near the sequential one means the
+ * level delivers its lines at the same rate in any order. */
 
-#define RND_CHAINS  16
-#define RND_INNER   32      /* rounds between two deadline checks */
+#define RND_MAX_CHAINS   64
+#define RND_CLOCK_PRIV   8192   /* rounds between two clock reads, L2 */
+#define RND_CLOCK_SHARED 1024   /* same, L3 and DRAM */
+/* Accesses between two clock reads in the chain sweep: the round count
+ * is derived from it per chain count, so the clock's share stays the
+ * same along the whole series (32 chains x 1024 rounds). */
+#define RND_SWEEP_BLOCK  32768
 
-/* Builds up to RND_CHAINS disjoint pointer chains in [base, base+len)
- * and stores their start offsets in starts[]. Returns the number of
- * chains actually built (0 = region too small).
- *
- * The successor offset lives in the first 8 bytes of each 64-B block,
- * so the chain needs NO extra memory - unlike a separate index array,
- * which for L1 measurements would occupy a significant part of the
- * cache and skew the result.
- *
- * Constructed via Sattolo (j strictly less than i): the result is
- * guaranteed to be ONE cycle over all blocks of the segment, so the
- * chase visits every block exactly once per lap. Fisher-Yates, by
- * contrast, would decompose into several short cycles and never touch
- * part of the working set.
- *
- * The build runs per thread on its own segment and thus in parallel;
- * at 2 GiB across 32 threads that's around 1 million blocks per
- * thread. It belongs BEFORE the start barrier, not in the measurement
- * path. */
 /* Splitting the segment into chains - pure computation, no memory
  * access. The build and the measurement path must use exactly the
- * same split, so it lives in exactly one place. */
-static int rnd_chain_starts(size_t len, size_t *starts) {
+ * same split, so it lives in exactly one place. Returns the chain
+ * count, or 0 if the segment has fewer blocks than chains: the kernels
+ * are compiled for a fixed count and can't run with fewer. */
+static int rnd_chain_starts(size_t len, int chains, size_t *starts) {
     size_t nb_total = len / 64;
-    if (nb_total == 0) return 0;
-    int chains = RND_CHAINS;
-    if ((size_t)chains > nb_total) chains = (int)nb_total;
+    if (chains < 1 || chains > RND_MAX_CHAINS) return 0;
+    if (nb_total < (size_t)chains) return 0;
     size_t per = nb_total / (size_t)chains;
-    if (per == 0) return 0;
     for (int c = 0; c < chains; c++) starts[c] = (size_t)c * per * 64;
     return chains;
 }
 
-static int rnd_chains_build(char *base, size_t len, uint64_t seed,
-                            size_t *starts) {
+/* Builds `chains` disjoint pointer chains in [base, base+len).
+ *
+ * The successor lives in the first 8 bytes of each 64-B block, so the
+ * chain needs NO extra memory - unlike a separate index array, which
+ * would occupy part of the cache being measured. Since 0.9.0 it is the
+ * successor's absolute ADDRESS rather than an offset: the measurement
+ * path then needs no add per step, just the load.
+ *
+ * Constructed via Sattolo (j strictly less than i): the result is
+ * guaranteed to be ONE cycle over all blocks of the segment, so the
+ * chase visits every block exactly once per lap - a block is only
+ * visited again after all others of its segment, and has by then
+ * certainly left every smaller cache level. Fisher-Yates, by contrast,
+ * would decompose into several short cycles and never touch part of
+ * the working set.
+ *
+ * The build runs per thread on its own segment and thus in parallel.
+ * It belongs BEFORE the start barrier, not in the measurement path. */
+static void rnd_chains_build(char *base, size_t len, int chains, uint64_t seed) {
+    size_t starts[RND_MAX_CHAINS];
     size_t nb_total = len / 64;
-    int chains = rnd_chain_starts(len, starts);
-    if (chains <= 0) return 0;
+    if (rnd_chain_starts(len, chains, starts) != chains) return;
     size_t per = nb_total / (size_t)chains;
 
     uint64_t st = seed ? seed : 0x243F6A8885A308D3ULL;
@@ -2136,109 +2370,141 @@ static int rnd_chains_build(char *base, size_t len, uint64_t seed,
             uint64_t *b = (uint64_t *)(seg + j * 64);
             uint64_t tmp = *a; *a = *b; *b = tmp;
         }
-        /* Block index -> absolute byte offset relative to base, so the
-         * measurement path needs no computation at all. */
+        /* Block index -> absolute address of the successor. */
         for (size_t i = 0; i < cnt; i++) {
             uint64_t *h = (uint64_t *)(seg + i * 64);
-            *h = (uint64_t)((first + (size_t)*h) * 64);
+            *h = (uint64_t)(uintptr_t)(seg + (size_t)*h * 64);
         }
     }
-    return chains;
 }
 
-/* Preparation function the worker calls BEFORE the start barrier - this
- * way all threads begin the actual measurement at the same time,
+/* Preparation functions the worker calls BEFORE the start barrier -
+ * this way all threads begin the actual measurement at the same time,
  * instead of early-finishing threads already measuring while others
- * are still building chains. The seed is derived from the buffer
- * address: different per thread, but reproducible across runs. */
-static void rnd_prepare(char *buf, size_t size) {
-    size_t starts[RND_CHAINS];
-    rnd_chains_build(buf, size,
-                     (uint64_t)(uintptr_t)buf * 0x9E3779B97F4A7C15ULL, starts);
+ * are still building chains. One per chain count, because PrepFn has
+ * no room for a parameter and a kernel must only ever be paired with
+ * the build of ITS count (see RndSet). The seed is derived from the
+ * buffer address: different per thread, reproducible across runs. */
+#define RND_PREP_FN(N)                                                      \
+static void rnd_prep_##N(char *buf, size_t size) {                          \
+    rnd_chains_build(buf, size, N,                                          \
+                     (uint64_t)(uintptr_t)buf * 0x9E3779B97F4A7C15ULL);     \
+}
+RND_PREP_FN(1)  RND_PREP_FN(2)  RND_PREP_FN(4)  RND_PREP_FN(8)
+RND_PREP_FN(12) RND_PREP_FN(13) RND_PREP_FN(14) RND_PREP_FN(16)
+RND_PREP_FN(24) RND_PREP_FN(32) RND_PREP_FN(48) RND_PREP_FN(64)
+
+/* Keeps the final cursors alive, otherwise the whole chase is dead
+ * code to the optimizer. */
+#define RND_SINK(v) __asm__ __volatile__("" :: "r"(v))
+
+/* ── Register kernels ───────────────────────────────────────────────
+ * One scalar per chain. Write stores to bytes 8-16 of the block it
+ * just read the successor from - the pointer in bytes 0-8 stays intact
+ * and the load hits the same line as the store, so it costs no extra
+ * line transfer. Copy follows the chain in src and writes to the same
+ * offset in dst; dst needs no chain of its own. */
+#define RK12(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11)
+#define RK13(X) RK12(X) X(12)
+#define RK14(X) RK13(X) X(13)
+
+#define RK_DECL(i) char *p##i = src + st[i];
+#define RK_ACC(i)  acc ^= (uintptr_t)p##i;
+#define RK_RD(i)   p##i = *(char *const *)p##i;
+#define RK_WR(i)   { char *n = *(char *const *)p##i;                        \
+                     *(uint64_t *)(p##i + 8) = (uint64_t)(uintptr_t)n;      \
+                     p##i = n; }
+#define RK_CP(i)   { char *n = *(char *const *)p##i;                        \
+                     *(uint64_t *)(p##i + delta) = (uint64_t)(uintptr_t)n;  \
+                     p##i = n; }
+
+/* noinline: each kernel must exist under its own name, "make verify"
+ * inspects exactly these functions. */
+#define RND_REG_BODY(FORCH, N, INNER, STEP, BYTES)                          \
+    size_t st[N];                                                           \
+    if (rnd_chain_starts(size, N, st) != N) return -1.0;                    \
+    FORCH(RK_DECL)                                                          \
+    uint64_t iters = 0;                                                     \
+    uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC * 1e9);    \
+    while (ns_now() < deadline) {                                           \
+        for (int k = 0; k < INNER; k++) { FORCH(STEP) }                     \
+        iters += (uint64_t)INNER * N;                                       \
+    }                                                                       \
+    uint64_t t1 = ns_now();                                                 \
+    uintptr_t acc = 0;                                                      \
+    FORCH(RK_ACC)                                                           \
+    RND_SINK(acc);                                                          \
+    return (double)iters * BYTES / ((t1 - t0) / 1e9) / 1e9;
+
+static __attribute__((noinline)) double rnd_read_reg14(char *src, size_t size) {
+    RND_REG_BODY(RK14, 14, RND_CLOCK_PRIV, RK_RD, 64)
+}
+static __attribute__((noinline)) double rnd_write_reg13(char *src, size_t size) {
+    RND_REG_BODY(RK13, 13, RND_CLOCK_PRIV, RK_WR, 64)
+}
+static __attribute__((noinline)) double rnd_copy_reg12_priv(char *dst, char *src,
+                                                            size_t size) {
+    ptrdiff_t delta = dst - src;
+    RND_REG_BODY(RK12, 12, RND_CLOCK_PRIV, RK_CP, 128)
+}
+static __attribute__((noinline)) double rnd_copy_reg12_shared(char *dst, char *src,
+                                                              size_t size) {
+    ptrdiff_t delta = dst - src;
+    RND_REG_BODY(RK12, 12, RND_CLOCK_SHARED, RK_CP, 128)
 }
 
-/* 8 bytes are counted per access - the payload bytes actually read or
- * written, not the 64 bytes of the touched line. This counting stays
- * unchanged from v6.1 so it's clear what the number means; the section
- * heading states it. */
-static double rnd_read_bench(char *buf, size_t size) {
-    size_t starts[RND_CHAINS];
-    int nc = rnd_chain_starts(size, starts);
-    if (nc <= 0) return -1.0;
+/* ── Array kernels ──────────────────────────────────────────────────
+ * Same chains, cursors in an array. The inner loop over the chains has
+ * a constant trip count and is fully unrolled; what the register file
+ * can't hold lives on the stack. */
+#define RND_ARR_READ_FN(N)                                                  \
+static __attribute__((noinline)) double rnd_read_arr##N(char *buf, size_t size) { \
+    size_t st[N];                                                           \
+    if (rnd_chain_starts(size, N, st) != N) return -1.0;                    \
+    const char *p[N];                                                       \
+    for (int c = 0; c < N; c++) p[c] = buf + st[c];                         \
+    uint64_t iters = 0;                                                     \
+    uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC * 1e9);    \
+    while (ns_now() < deadline) {                                           \
+        for (int k = 0; k < RND_SWEEP_BLOCK / N; k++)                       \
+            for (int c = 0; c < N; c++)                                     \
+                p[c] = *(const char *const *)p[c];                          \
+        iters += (uint64_t)(RND_SWEEP_BLOCK / N) * N;                       \
+    }                                                                       \
+    uint64_t t1 = ns_now();                                                 \
+    uintptr_t acc = 0;                                                      \
+    for (int c = 0; c < N; c++) acc ^= (uintptr_t)p[c];                     \
+    RND_SINK(acc);                                                          \
+    return (double)iters * 64 / ((t1 - t0) / 1e9) / 1e9;                    \
+}
+/* 32 is the summary's kernel for L3 and DRAM (RND_SWEEP_BLOCK / 32 is
+ * exactly RND_CLOCK_SHARED); the other counts exist for the chain
+ * sweep only. */
+RND_ARR_READ_FN(1)  RND_ARR_READ_FN(2)  RND_ARR_READ_FN(4)  RND_ARR_READ_FN(8)
+RND_ARR_READ_FN(12) RND_ARR_READ_FN(16) RND_ARR_READ_FN(24) RND_ARR_READ_FN(32)
+RND_ARR_READ_FN(48) RND_ARR_READ_FN(64)
 
-    size_t off[RND_CHAINS];
-    for (int c = 0; c < nc; c++) off[c] = starts[c];
-
+static __attribute__((noinline)) double rnd_write_arr32(char *buf, size_t size) {
+    size_t st[32];
+    if (rnd_chain_starts(size, 32, st) != 32) return -1.0;
+    char *p[32];
+    for (int c = 0; c < 32; c++) p[c] = buf + st[c];
     uint64_t iters = 0;
     uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC * 1e9);
     while (ns_now() < deadline) {
-        for (int k = 0; k < RND_INNER; k++)
-            for (int c = 0; c < nc; c++)
-                off[c] = (size_t)*(const uint64_t *)(buf + off[c]);
-        iters += (uint64_t)RND_INNER * (uint64_t)nc;
-    }
-    uint64_t t1 = ns_now();
-    /* Prevents the optimizer from recognizing the chase as dead. */
-    __asm__ __volatile__("" :: "r"(off) : "memory");
-    return (double)iters * 8 / ((t1 - t0) / 1e9) / 1e9;
-}
-
-/* Write loads the chain pointer and writes to bytes 8-16 of the SAME
- * block - the pointer in bytes 0-8 thus stays intact and the chain
- * remains valid across all repetitions. The load hits the same cache
- * line as the store, so it costs no extra line transfer. The 8 bytes
- * written are counted. */
-static double rnd_write_bench(char *buf, size_t size) {
-    size_t starts[RND_CHAINS];
-    int nc = rnd_chain_starts(size, starts);
-    if (nc <= 0) return -1.0;
-
-    size_t off[RND_CHAINS];
-    for (int c = 0; c < nc; c++) off[c] = starts[c];
-
-    uint64_t iters = 0;
-    uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC * 1e9);
-    while (ns_now() < deadline) {
-        for (int k = 0; k < RND_INNER; k++)
-            for (int c = 0; c < nc; c++) {
-                uint64_t next = *(const uint64_t *)(buf + off[c]);
-                *(uint64_t *)(buf + off[c] + 8) = next;
-                off[c] = (size_t)next;
+        for (int k = 0; k < RND_CLOCK_SHARED; k++)
+            for (int c = 0; c < 32; c++) {
+                char *next = *(char *const *)p[c];
+                *(uint64_t *)(p[c] + 8) = (uint64_t)(uintptr_t)next;
+                p[c] = next;
             }
-        iters += (uint64_t)RND_INNER * (uint64_t)nc;
+        iters += (uint64_t)RND_CLOCK_SHARED * 32;
     }
     uint64_t t1 = ns_now();
-    __asm__ __volatile__("" :: "r"(off) : "memory");
-    return (double)iters * 8 / ((t1 - t0) / 1e9) / 1e9;
-}
-
-/* Copy follows the chain in src and writes to the same offset in dst.
- * dst needs no chain of its own for this - the address sequence comes
- * entirely from src, dst is only written to. Since 0.7.0, 16 bytes are
- * counted per access (8 read + 8 written), analogous to the doubled
- * counting for Sequential Copy. */
-static double rnd_copy_bench(char *dst, char *src, size_t size) {
-    size_t starts[RND_CHAINS];
-    int nc = rnd_chain_starts(size, starts);
-    if (nc <= 0) return -1.0;
-
-    size_t off[RND_CHAINS];
-    for (int c = 0; c < nc; c++) off[c] = starts[c];
-
-    uint64_t iters = 0;
-    uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(BENCH_SEC * 1e9);
-    while (ns_now() < deadline) {
-        for (int k = 0; k < RND_INNER; k++)
-            for (int c = 0; c < nc; c++) {
-                uint64_t next = *(const uint64_t *)(src + off[c]);
-                *(uint64_t *)(dst + off[c]) = next;
-                off[c] = (size_t)next;
-            }
-        iters += (uint64_t)RND_INNER * (uint64_t)nc;
-    }
-    uint64_t t1 = ns_now();
-    __asm__ __volatile__("" :: "r"(off) : "memory");
-    return (double)iters * 16 / ((t1 - t0) / 1e9) / 1e9;
+    uintptr_t acc = 0;
+    for (int c = 0; c < 32; c++) acc ^= (uintptr_t)p[c];
+    RND_SINK(acc);
+    return (double)iters * 64 / ((t1 - t0) / 1e9) / 1e9;
 }
 
 /* ─── Multi-threading dispatch ───────────────────────────────────────
@@ -2317,6 +2583,51 @@ typedef double (*CopyFn)(char *, char *, size_t);
  * needed for building the random pointer chains. NULL for all
  * sequential kernels. */
 typedef void   (*PrepFn)(char *, size_t);
+
+/* The random kernels of one regime, each paired with the chain build
+ * of its own chain count. Kernel and build are only ever used through
+ * such a pair - a kernel compiled for 14 chains on a buffer built for
+ * 32 would follow valid pointers, but over the wrong segments. */
+typedef struct {
+    ReadFn  rd;  PrepFn rd_prep;
+    WriteFn wr;  PrepFn wr_prep;
+    CopyFn  cp;  PrepFn cp_prep;
+} RndSet;
+/* Private level (L2): everything in registers, clock every 8192 rounds. */
+static const RndSet RND_SET_PRIV = {
+    rnd_read_reg14,       rnd_prep_14,
+    rnd_write_reg13,      rnd_prep_13,
+    rnd_copy_reg12_priv,  rnd_prep_12
+};
+/* Shared levels (L3, DRAM): 32 chains for read and write, copy stays
+ * on the register kernel; clock every 1024 rounds. */
+static const RndSet RND_SET_SHARED = {
+    rnd_read_arr32,        rnd_prep_32,
+    rnd_write_arr32,       rnd_prep_32,
+    rnd_copy_reg12_shared, rnd_prep_12
+};
+
+/* Kernel set for a sweep-table row, by the working set each physical
+ * core ends up with (share[], its threads' chunks together) against
+ * that core's OWN caches (l1[], l2[]). NULL means a core stays within
+ * its L1, where there is no random bandwidth to measure (see above) -
+ * the cell stays empty. One such core is enough: on a hybrid CPU the
+ * E-cores carry a single chunk on a smaller L1 while the P-cores carry
+ * two, and an aggregate in which only the E-cores are still in L1
+ * shows several times the L2 figure. The register kernels likewise
+ * apply for as long as any core holds its share in its L2. mult is 2
+ * for copy (the chunk in src and in dst). */
+static const RndSet *rnd_set_for(const size_t *share, const size_t *l1,
+                                 const size_t *l2, int n, size_t mult) {
+    int in_l2 = 0;
+    for (int i = 0; i < n; i++) {
+        size_t w = share[i] * mult;
+        if (w == 0) continue;
+        if (w <= l1[i]) return NULL;
+        if (w <= l2[i]) in_l2 = 1;
+    }
+    return in_l2 ? &RND_SET_PRIV : &RND_SET_SHARED;
+}
 
 /* ─── Work plan (since 0.7.0) ────────────────────────────────────────
  *
@@ -2495,6 +2806,9 @@ static int sum_progress_steps(const CacheInfo *cache, const Topology *topo,
         if (dram_only && l < 3) continue;
         if (l >= 3 && !dram_valid) continue;
         if (l == 2 && !l3_ok && !run_lat) continue;
+        /* L1 has no random columns - with random alone the row has
+         * nothing to show. */
+        if (l == 0 && !run_seq && !run_lat) continue;
         size_t sz = sizes[l];
         if (sz == 0) continue;
 
@@ -2516,13 +2830,55 @@ static int sum_progress_steps(const CacheInfo *cache, const Topology *topo,
 
         /* Must exactly match the progress() calls in the measurement
          * block: DRAM NT (l==4) measures only Write+Copy, all other
-         * levels Read+Write+Copy; random and latency skip l==4. */
+         * levels Read+Write+Copy; random skips l==4 and L1 (l==0),
+         * latency skips l==4. */
         if (run_seq && bw_ok && l == 4) steps += 2;
         else if (run_seq && bw_ok)      steps += 3;
-        if (run_rnd && bw_ok && l != 4) steps += 3;
+        if (run_rnd && bw_ok && l != 4 && l != 0) steps += 3;
         if (run_lat && l != 4)          steps += 1;
     }
     return steps;
+}
+
+/* Random kernel sets for one sweep-table row: *rw for Read and Write,
+ * *cp for Copy (which touches the chunk in src AND in dst, so its
+ * working set is twice as large). Either may come back NULL - the cell
+ * is then not measured and gets no progress() call. Used by both the
+ * step count and the measurement loop in main(), so the two can't
+ * drift apart.
+ *
+ * What counts is the working set of each physical CORE, summed from
+ * the plan itself: plan_split() fills the cores first and then their
+ * SMT siblings, so the cores carry different numbers of chunks
+ * whenever the thread count isn't a multiple of the core count (hybrid
+ * CPUs, a reduced -t). A worker without a known core (--nopin) counts
+ * as a core of its own; it and every core whose caches weren't
+ * detected are judged against the largest L1/L2 in the system. */
+static void sweep_rnd_sets(const WorkPlan *plan, const Topology *topo,
+                           const CacheInfo *cache,
+                           const RndSet **rw, const RndSet **cp) {
+    /* One slot per physical core, plus one for the smallest chunk of
+     * the workers without a core. */
+    size_t share[MAX_TOPO_CPUS + 1], l1[MAX_TOPO_CPUS + 1], l2[MAX_TOPO_CPUS + 1];
+    int n = (topo && topo->phys_cores > 0) ? topo->phys_cores : 0;
+    if (n > MAX_TOPO_CPUS) n = MAX_TOPO_CPUS;
+    for (int k = 0; k < n; k++) {
+        share[k] = 0;
+        l1[k] = topo->core_l1[k] ? topo->core_l1[k] : cache->l1_max;
+        l2[k] = topo->core_l2[k] ? topo->core_l2[k] : cache->l2_max;
+    }
+    share[n] = 0; l1[n] = cache->l1_max; l2[n] = cache->l2_max;
+    for (int i = 0; i < plan->n; i++) {
+        int cpu  = g_nopin ? -1 : plan->cpu[i];
+        int core = (n > 0 && cpu >= 0 && cpu < MAX_TOPO_CPUS)
+                   ? topo->cpu_core[cpu] : -1;
+        if (core >= 0 && core < n)
+            share[core] += plan->len[i];
+        else if (share[n] == 0 || plan->len[i] < share[n])
+            share[n] = plan->len[i];
+    }
+    *rw = rnd_set_for(share, l1, l2, n + 1, 1);
+    *cp = rnd_set_for(share, l1, l2, n + 1, 2);
 }
 
 typedef struct {
@@ -2559,7 +2915,9 @@ static void *job_thread(void *arg) {
 
 /* Shared execution path. The aggregate is the sum of the individual
  * results; a kernel that reports -1 (region too small) counts as 0
- * instead of skewing the aggregate. */
+ * instead of skewing the aggregate. If NO thread delivers a value, the
+ * point itself counts as not measured (-1, shown as an empty cell) -
+ * a random kernel whose fixed chain count doesn't fit the chunk. */
 static double run_plan(const WorkPlan *p, ReadFn rfn, WriteFn wfn, CopyFn cfn,
                        PrepFn prep, char *buf, char *src) {
     if (p->n <= 0) return -1.0;
@@ -2581,7 +2939,7 @@ static double run_plan(const WorkPlan *p, ReadFn rfn, WriteFn wfn, CopyFn cfn,
         else if (wfn) r = wfn(buf + p->off[0], p->len[0]);
         else          r = cfn(buf + p->off[0], src + p->off[0], p->len[0]);
         bench_rate_spread(1);
-        return r;
+        return (r > 0) ? r : -1.0;
     }
     pthread_t tid[MAX_THREADS];
     Job jobs[MAX_THREADS];
@@ -2615,13 +2973,14 @@ static double run_plan(const WorkPlan *p, ReadFn rfn, WriteFn wfn, CopyFn cfn,
         __atomic_store_n(&done.target, started, __ATOMIC_SEQ_CST);
     }
     double total = 0;
+    int measured = 0;
     for (int i = 0; i < started; i++) {
         pthread_join(tid[i], NULL);
-        if (jobs[i].result > 0) total += jobs[i].result;
+        if (jobs[i].result > 0) { total += jobs[i].result; measured++; }
     }
     g_bench_bar = NULL; g_bench_done = NULL;
     bench_rate_spread(started);
-    return (started > 0) ? total : -1.0;
+    return (measured > 0) ? total : -1.0;
 }
 
 static double run_read_plan(const WorkPlan *p, ReadFn fn, PrepFn prep, char *buf) {
@@ -2638,65 +2997,133 @@ static double run_copy_plan(const WorkPlan *p, CopyFn fn, PrepFn prep,
 
 /* ─── Latency (pointer chasing) ──────────────────────────────────────
  *
- * Pinning to the largest L3 domain: on heterogeneous 3D-V-Cache CPUs
- * (9950X3D: CCD0 96 MiB, CCD1 32 MiB), the scheduler is free to move
- * the single-threaded latency thread between the CCDs - and for
- * non-game-like loads typically moves it onto the frequency CCD
- * without V-Cache. The latency curve then already bends at the SMALL
- * L3 boundary (measured on 32 MiB), while the header and summary
- * report the LARGE size (96 MiB) - detection and measurement thus
- * contradict each other. Additionally, the thread can switch MID-curve,
- * leading to non-monotonic curves (48 MiB slower than 64 MiB).
+ * Single-threaded by definition, pinned to ONE core for the whole run.
+ * Which core is decided by topo_pick_latency_core(): a core of the
+ * largest L3 domain (on heterogeneous 3D-V-Cache CPUs the scheduler
+ * would otherwise move the thread onto the frequency CCD, and the
+ * curve would bend at the SMALL L3 boundary while the header reports
+ * the large one), and within that domain the best-equipped core (on a
+ * P+E hybrid a P-core on both operating systems).
  *
- * The v4.7 fix ("largest value per level") was therefore only half the
- * solution: it reports the correct size but doesn't ensure the
- * measurement also happens on the matching core. Since v5.2,
- * detect_cache_sizes() additionally records the core assignment of the
- * largest L3 domain, which is what's pinned to here.
+ * ─── The latency block (since 0.9.0) ─────────────────────────────────
  *
- * Only the latency curve gets pinned - it's single-threaded by
- * definition. The bandwidth measurement is deliberately meant to keep
- * running across all cores. The previous affinity is restored after
- * the measurement, so the pinning doesn't leak into other parts of the
- * program. */
+ * Up to 0.8.6 every latency measurement allocated a buffer of its own
+ * and freed it again. Whether that buffer ended up on large pages was
+ * decided anew each time, depended on what the bandwidth buffers had
+ * left of the address space and of physical memory, and was never
+ * reported in the summary. The latency figure followed: the same
+ * machine delivered 10.7 or 19.5 ns of L3 latency depending on the
+ * page mode of a buffer nobody looked at.
+ *
+ * Now ONE block is allocated at program start, before buf_a/buf_b,
+ * faulted in on the latency core, and used for every latency
+ * measurement of the run - a chain of the required size is built in
+ * its first bytes each time. Its share of large pages is determined
+ * once and reported (summary footer, CSV header). The peak memory
+ * demand is unchanged; the block is merely held for the whole run
+ * instead of being requested again for every point. */
+typedef struct {
+    size_t  *buf;
+    size_t   bytes;
+    int      cpu;       /* logical CPU the measurements are pinned to */
+    int      thp_pct;   /* share on large pages in percent, -1 = unknown */
+    PageMode mode;
+} LatBlock;
+static LatBlock g_lat = { NULL, 0, -1, -1, PAGE_UNKNOWN };
 
-/* Only set via lat_pin_begin()/lat_pin_end() - the pointer chase itself
- * stays unchanged. cache may be NULL (then no pinning). */
-static double bench_latency_pinned(size_t size_bytes, const CacheInfo *cache,
-                                   int verify_pages);
+/* Allocates and faults in the latency block. Must run BEFORE any other
+ * large allocation: under Linux the share of large pages is read from
+ * the process-wide smaps_rollup, which describes this block alone only
+ * as long as nothing else has been faulted in. Returns 0 on failure. */
+static int lat_block_init(size_t bytes, int cpu) {
+    /* With --nopin there is no fixed core; the footer and the CSV then
+     * say so instead of naming one. */
+    if (g_nopin) cpu = -1;
+    g_lat.buf = NULL; g_lat.bytes = 0; g_lat.cpu = cpu;
+    g_lat.thp_pct = -1; g_lat.mode = PAGE_UNKNOWN;
+    if (bytes < 2 * sizeof(size_t)) return 0;
+
+    /* The block's allocation must not decide the page mode reported for
+     * the bandwidth buffers - under Windows mem_alloc() updates the
+     * process-wide mode on every call. */
+    PageMode saved_mode = g_page_mode;
+    PinState pin = pin_to_cpu(cpu);
+    size_t *p = (size_t *)mem_alloc(bytes);
+    if (p) {
+        size_t n = bytes / sizeof(size_t);
+        for (size_t i = 0; i < n; i++) p[i] = i;
+    }
+    pin_restore(&pin);
+    int alloc_large = g_alloc_large;
+    PageMode alloc_mode = g_page_mode;
+    g_page_mode = saved_mode;
+    if (!p) return 0;
+    g_lat.buf = p; g_lat.bytes = bytes;
+
+#ifdef _WIN32
+    /* A region is either made of large pages entirely or not at all. */
+    (void)alloc_mode;
+    g_lat.mode = (alloc_large == 1) ? PAGE_LARGE : PAGE_SMALL;
+#else
+    (void)alloc_large;
+    if (alloc_mode == PAGE_SMALL) {      /* posix_memalign fell back */
+        g_lat.mode = PAGE_SMALL;
+        return 1;
+    }
+    long long now = thp_bytes_now();
+    if (now >= 0) {
+        unsigned long long huge = (unsigned long long)now;
+        if (huge > (unsigned long long)bytes) huge = (unsigned long long)bytes;
+        g_lat_thp_bytes = huge;
+        g_lat.thp_pct = (int)(huge * 100ULL / (unsigned long long)bytes);
+        g_lat.mode = (g_lat.thp_pct >= 90) ? PAGE_LARGE : PAGE_SMALL;
+    }
+#endif
+    return 1;
+}
+
+static void lat_block_free(void) {
+    mem_free(g_lat.buf, g_lat.bytes);
+    g_lat.buf = NULL; g_lat.bytes = 0;
+}
+
+/* Page mode of the latency block as text, same wording as the Pages
+ * line of the system block. */
+static const char *lat_pages_str(void) {
+    static char buf[64];
+    const char *base;
+    switch (g_lat.mode) {
+        case PAGE_LARGE: base = "2 MiB large pages"; break;
+        case PAGE_SMALL: base = "4 KiB pages";       break;
+        default:         return "unknown";
+    }
+    if (g_lat.thp_pct >= 0) {
+        snprintf(buf, sizeof(buf), "%s (%d%% THP)", base, g_lat.thp_pct);
+        return buf;
+    }
+    return base;
+}
 
 /* Sattolo instead of Fisher-Yates plus a rebuild pass: Sattolo's
  * algorithm (j from [0, i-1], i.e. STRICTLY less than i) produces a
  * random permutation that, as the mapping i -> chain[i], is guaranteed
  * to be ONE single cycle over all elements. The pointer chain is thus
- * immediately ready - the second allocation of equal size plus rebuild
- * pass needed up to v6.1 is no longer necessary. At 2 GiB this halves
- * the memory requirement of the latency measurement from 4 to 2 GiB.
+ * immediately ready.
  *
  * splitmix64 instead of rand(): the old combination of two rand()
  * values with modulo was both biased and dependent on the RAND_MAX of
  * the respective libc - i.e. platform-dependent. The seed stays fixed,
- * so runs remain reproducible. */
-/* verify_pages: only set on exactly ONE call per program run (the one
- * with the largest actually measured latency size, see
- * print_latency()) - every latency size allocates its buffer and
- * frees it again immediately, so verifying against small buffers (e.g.
- * 36 KiB) would be meaningless anyway below the 2-MiB granularity. The
- * g_page_mode==PAGE_UNKNOWN check inside prevents overwriting a result
- * already determined via buf_a/buf_b (when Sequential/Random ran
- * along). */
-static double bench_latency(size_t size_bytes, int verify_pages) {
+ * so runs remain reproducible.
+ *
+ * The chain is built in the first size_bytes of the latency block and
+ * walked once completely before the timed loop, so every measurement
+ * starts from the same state regardless of what the block held
+ * before. */
+static double bench_latency(size_t size_bytes) {
     size_t n = size_bytes / sizeof(size_t);
-    if (n < 2) return -1.0;
-    size_t *chain = (size_t *)mem_alloc(size_bytes);
-    if (!chain) return -1.0;
+    if (n < 2 || !g_lat.buf || size_bytes > g_lat.bytes) return -1.0;
+    size_t *chain = g_lat.buf;
     for (size_t i = 0; i < n; i++) chain[i] = i;
-    /* The fill above faults the region in completely - only after that
-     * is it clear whether the kernel granted large pages. Must happen
-     * BEFORE freeing: after mem_free() the region is gone from
-     * /proc/self/smaps_rollup again. */
-    if (verify_pages && g_page_mode == PAGE_UNKNOWN)
-        page_mode_verify(size_bytes);
     uint64_t st = 0x5A5A5A5A5A5A5A5AULL;
     for (size_t i = n - 1; i > 0; i--) {
         size_t j = (size_t)sm64_below(&st, (uint64_t)i);   /* j < i */
@@ -2712,20 +3139,18 @@ static double bench_latency(size_t size_bytes, int verify_pages) {
         iters += 512;
     }
     uint64_t t1 = ns_now(); (void)pos;
-    mem_free(chain, size_bytes);
     return (double)(t1-t0) / (double)iters;
 }
 
 /* Pinning deliberately also covers building the pointer chain, not
- * just the actual measurement loop: otherwise the Fisher-Yates shuffle
- * and filling chain[] run on a different core and pull the buffer into
- * that core's cache hierarchy - the subsequent measurement would then
- * start on the target CCD with a cold L3 and would deliver
- * inflated values for cache-resident sizes. */
-static double bench_latency_pinned(size_t size_bytes, const CacheInfo *cache,
-                                   int verify_pages) {
-    PinState p = pin_to_cpu(cache ? cache->l3_cpu : -1);
-    double r = bench_latency(size_bytes, verify_pages);
+ * just the actual measurement loop: otherwise the shuffle and filling
+ * chain[] run on a different core and pull the buffer into that core's
+ * cache hierarchy - the subsequent measurement would then start on the
+ * target core with a cold cache and would deliver inflated values for
+ * cache-resident sizes. */
+static double bench_latency_pinned(size_t size_bytes) {
+    PinState p = pin_to_cpu(g_lat.cpu);
+    double r = bench_latency(size_bytes);
     pin_restore(&p);
     return r;
 }
@@ -2750,21 +3175,19 @@ static const int loadlat_pct[LOADLAT_LEVELS] = { 0, 25, 50, 75, 100 };
 
 /* Physical-core index for a logical CPU id (the inverse of
  * topo->core_cpu[]) - needed to exclude the latency thread's own core
- * (cache->l3_cpu, a LOGICAL id) from the background load's candidate
- * list. Linear scan, same style as the inline lookup in plan_l3().
+ * from the background load's candidate list. Linear scan, same style
+ * as the inline lookup in plan_l3().
  *
  * topo->core_cpu[] always holds the SMT REPRESENTATIVE (lowest sibling
- * id, see detect_topology()) of each physical core. On Windows,
- * detect_cache_sizes() picks l3_cpu the same way (lowest set bit of the
- * L3 ProcessorMask), so the two always agree and the exact match below
- * succeeds directly. On Linux, max_cache_bytes_for_level() instead
- * takes whichever CPU readdir() over /sys/devices/system/cpu happens to
- * visit first for the largest cache - sysfs gives no ordering guarantee
- * there, so l3_cpu can legitimately be a NON-representative sibling
- * (observed in practice: an SMT sibling whose id never appears in
- * core_cpu[] at all). The fallback resolves it to its representative
- * via the same thread_siblings_list sysfs_first_cpu() already uses in
- * detect_topology(), before giving up. */
+ * id, see detect_topology()) of each physical core, and since 0.9.0
+ * the latency CPU is such a representative too (topo->lat_cpu), so the
+ * exact match below succeeds directly. The fallback covers the case
+ * without a detected topology, where the latency CPU still comes from
+ * detect_cache_sizes(): under Linux that is whichever CPU readdir()
+ * over /sys/devices/system/cpu visits first for the largest cache,
+ * which can be a NON-representative sibling. It is resolved to its
+ * representative via the same thread_siblings_list sysfs_first_cpu()
+ * already uses in detect_topology(), before giving up. */
 static int topo_phys_of_cpu(const Topology *topo, int cpu) {
     if (!topo || cpu < 0) return -1;
     for (int i = 0; i < topo->phys_cores; i++)
@@ -2878,7 +3301,7 @@ static void loadgen_stop(volatile int *stop, pthread_t *tid, int n) {
  * run under sustained load, not just the timed portion. */
 static double loadlat_measure(int bg_threads, size_t buf_bytes, char *buf,
                               const int *cpu_list, int cpu_list_n,
-                              size_t lat_size, const CacheInfo *cache) {
+                              size_t lat_size) {
     LoadJob jobs[MAX_THREADS];
     pthread_t tid[MAX_THREADS];
     volatile int stop = 0;
@@ -2888,7 +3311,7 @@ static double loadlat_measure(int bg_threads, size_t buf_bytes, char *buf,
         loadlat_plan_build(&lp, buf_bytes, bg_threads, cpu_list, cpu_list_n);
         started = loadgen_start(&lp, buf, &stop, jobs, tid);
     }
-    double ns = bench_latency_pinned(lat_size, cache, 0);
+    double ns = bench_latency_pinned(lat_size);
     if (started > 0) loadgen_stop(&stop, tid, started);
     return ns;
 }
@@ -2912,12 +3335,13 @@ static void fmt_size(char *out, size_t sz) {
     else              sprintf(out, "%3llu GiB", (unsigned long long)(sz/GB));
 }
 
-/* Like fmt_size(), but shows odd sizes (not a power of two, e.g.
- * 1536 MiB) as a decimal number in GiB instead of truncating them to
- * an integer. */
+/* Like fmt_size(), but shows odd sizes (e.g. 1536 MiB, or the 1.5 MiB
+ * that 75% of a 2-MiB L2 come to) as a decimal number instead of
+ * truncating them to an integer. */
 static void fmt_size_precise(char *out, size_t sz) {
     if (sz < MB)            { sprintf(out, "%3llu KiB", (unsigned long long)(sz/KB)); return; }
-    if (sz < GB)             { sprintf(out, "%3llu MiB", (unsigned long long)(sz/MB)); return; }
+    if (sz < GB && sz % MB == 0) { sprintf(out, "%3llu MiB", (unsigned long long)(sz/MB)); return; }
+    if (sz < GB)             { sprintf(out, "%.1f MiB", (double)sz / (double)MB); return; }
     if (sz % GB == 0)        { sprintf(out, "%3llu GiB", (unsigned long long)(sz/GB)); return; }
     sprintf(out, "%.1f GiB", (double)sz / (double)GB);
 }
@@ -3162,18 +3586,22 @@ static void print_testsettings(TestSet set) {
  * window/terminal does the same thing, a dedicated menu option for
  * that was superfluous. Since 0.7.8, [8]/[9] hold two new test sets
  * (Loaded Latency, R/W Ratio Sweep - [8] used to be reserved/unused),
- * so Thread Count moved from [9] to [10]. */
+ * so Thread Count moved from [9] to [10]; since 0.9.0, [10] is the
+ * Chain Sweep and Thread Count sits at [11]. */
 static void print_menu(TestSet set) {
     sep(0, 80);
     printf(BOLD WHITE "  Test Sets\n" RESET);
     sep(0, 80);
     for (int i = 0; i < N_SETS; i++) {
+        /* A two-digit number takes one column from the name, so the
+         * descriptions stay aligned. */
+        int w = (i + 1 >= 10) ? 16 : 17;
         if (i == (int)set)
-            printf(BOLD GREEN "  [%d] %-17s" RESET BOLD GREEN " %s\n" RESET,
-                   i + 1, set_name[i], set_desc[i]);
+            printf(BOLD GREEN "  [%d] %-*s" RESET BOLD GREEN " %s\n" RESET,
+                   i + 1, w, set_name[i], set_desc[i]);
         else
-            printf(GRAY "  [%d] " RESET "%-17s" GRAY " %s\n" RESET,
-                   i + 1, set_name[i], set_desc[i]);
+            printf(GRAY "  [%d] " RESET "%-*s" GRAY " %s\n" RESET,
+                   i + 1, w, set_name[i], set_desc[i]);
     }
     printf("\n");
     printf(BOLD WHITE "  Tools\n" RESET);
@@ -3215,6 +3643,13 @@ static void progress(const char *mode, const char *op, const char *szlbl) {
     fflush(stdout);
 }
 
+/* One cell of a bandwidth table; a negative value means "not measured"
+ * and is shown as a dash (random rows within L1, see rnd_set_for()). */
+static void print_bw_cell(const char *col, double v) {
+    if (v >= 0) printf("%s%8.3f     " RESET, col, v);
+    else        printf(GRAY "%8s     " RESET, "-");
+}
+
 static void print_bw_section(const char *title, BWRow *rows,
                               int show_seq, const CacheInfo *cache) {
     sep(0, 80);
@@ -3227,6 +3662,7 @@ static void print_bw_section(const char *title, BWRow *rows,
            "Size", "Read  GB/s", "Write GB/s", "Copy  GB/s");
     sep(0, 80);
 
+    int skipped = 0;
     for (int i = 0; i < N_SIZES; i++) {
         if (!rows[i].valid) continue;
         char szlbl[16]; fmt_size(szlbl, TEST_SIZES[i]);
@@ -3238,13 +3674,20 @@ static void print_bw_section(const char *title, BWRow *rows,
          * independent percent-of-max scheme per table. */
         const char *col = lvl_color[cache_level_of(TEST_SIZES[i], cache)];
         printf("  " GRAY "%-9s" RESET "  ", szlbl);
-        printf("%s%8.3f     " RESET, col, r);
-        printf("%s%8.3f     " RESET, col, w);
-        printf("%s%8.3f     " RESET, col, c);
+        print_bw_cell(col, r);
+        print_bw_cell(col, w);
+        print_bw_cell(col, c);
         printf("\n");
+        if (r < 0 || w < 0 || c < 0) skipped = 1;
     }
+    if (!show_seq && skipped)
+        printf(GRAY "  (-: a core's share of this size still fits into its L1,"
+               " which has no random\n   bandwidth of its own)\n" RESET);
 }
 
+/* cache is the latency core's view of the levels (lat_cache in main()):
+ * on a hybrid CPU the curve runs on a P-core, and its bends sit at
+ * that core's L1/L2, not at the smallest ones in the system. */
 static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT],
                            const CacheInfo *cache, int min_idx) {
     /* Labels matching LAT_SIZES[] */
@@ -3256,41 +3699,33 @@ static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT],
         "768 MiB","  1 GiB","  2 GiB"
     };
     double max_lat = 0;
-    int measured = 0;
-    /* Largest actually measured point of the curve - LAT_SIZES is
-     * sorted ascending, so this is the last index not above
-     * max_alloc_bytes. The page mode is verified ONLY at THIS point
-     * (see bench_latency()): in Latency-Only mode this is the only
-     * place in the program where a large enough buffer even exists to
-     * distinguish "large pages granted" from "not granted". min_idx
-     * (DRAM Only) only cuts off the LOWER end, so the largest point
-     * stays the same regardless of it. */
-    int last_idx = -1;
-    for (int i = 0; i < N_LAT; i++)
-        if (LAT_SIZES[i] <= max_alloc_bytes) last_idx = i;
     for (int i = 0; i < N_LAT; i++) {
         out_lats[i] = -1.0;
         if (LAT_SIZES[i] > max_alloc_bytes) continue;
         if (i < min_idx) continue;
         progress("Latency", "Curve", lat_labels[i]);
-        out_lats[i] = bench_latency_pinned(LAT_SIZES[i], cache, i == last_idx);
-        measured++;
+        out_lats[i] = bench_latency_pinned(LAT_SIZES[i]);
         if (out_lats[i] > max_lat) max_lat = out_lats[i];
     }
     sep(0, 80);
-    /* With heterogeneous L3, this addition isn't cosmetic: without it,
-     * the screenshot wouldn't show which of the two cache domains the
-     * curve came from - and that was exactly the source of error that
-     * pinning fixes. */
-    if (cache->l3_min < cache->l3) {
-        /* fmt_size() pads to a fixed column width - in running text
-         * that would give double spaces, so it's trimmed here. */
-        char big[16]; fmt_size(big, cache->l3);
-        const char *bigp = big; while (*bigp == ' ') bigp++;
-        printf(BOLD WHITE "  Latency Curve  " GRAY
-               "(Pointer Chasing, pinned to %s L3 domain)\n" RESET, bigp);
-    } else {
-        printf(BOLD WHITE "  Latency Curve  " GRAY "(Pointer Chasing)\n" RESET);
+    /* The CPU belongs in the title: which core the curve came from
+     * decides where it bends - with heterogeneous L3 (which cache
+     * domain) just as with P- and E-cores (which L1/L2). */
+    {
+        char where[48];
+        if (g_lat.cpu >= 0) snprintf(where, sizeof(where), "CPU %d", g_lat.cpu);
+        else                snprintf(where, sizeof(where), "not pinned");
+        if (cache->l3_min < cache->l3) {
+            /* fmt_size() pads to a fixed column width - in running text
+             * that would give double spaces, so it's trimmed here. */
+            char big[16]; fmt_size(big, cache->l3);
+            const char *bigp = big; while (*bigp == ' ') bigp++;
+            printf(BOLD WHITE "  Latency Curve  " GRAY
+                   "(Pointer Chasing, %s, %s L3 domain)\n" RESET, where, bigp);
+        } else {
+            printf(BOLD WHITE "  Latency Curve  " GRAY
+                   "(Pointer Chasing, %s)\n" RESET, where);
+        }
     }
     sep(0, 80);
     for (int i = 0; i < N_LAT; i++) {
@@ -3309,7 +3744,6 @@ static void print_latency(size_t max_alloc_bytes, double out_lats[N_LAT],
            CYAN   " # " RESET "L2   "
            YELLOW " # " RESET "L3   "
            ORANGE " # " RESET "DRAM\n");
-    (void)measured;
 }
 
 /* ─── Loaded Latency mode (since 0.7.8, menu [8]) ──────────────────────
@@ -3329,6 +3763,7 @@ typedef struct {
 
 static void print_loaded_latency(const LoadLatPoint *dram_pts, int n_dram,
                                  size_t dram_bytes, int dram_valid,
+                                 size_t dram_bg_bytes,
                                  const LoadLatPoint *l3_pts, int n_l3,
                                  size_t l3_bytes, int l3_available) {
     sep(0, 80);
@@ -3368,11 +3803,21 @@ static void print_loaded_latency(const LoadLatPoint *dram_pts, int n_dram,
            "   core, excludes the core the latency measurement is pinned to.\n"
            "   Shown %% is the actual thread/core ratio achieved after\n"
            "   rounding, not the nominal 0/25/50/75/100%% target.)\n" RESET);
+    /* Size names the latency chain. The DRAM background load works on
+     * the bandwidth point, which is larger since 0.9.0. */
+    {
+        char bg[16]; fmt_size_precise(bg, dram_bg_bytes);
+        const char *bgp = bg; while (*bgp == ' ') bgp++;
+        printf(GRAY "  (Latency on CPU %d, latency buffer %s", g_lat.cpu, lat_pages_str());
+        if (dram_valid && n_dram > 0) printf("  |  DRAM background buffer %s", bgp);
+        printf(")\n" RESET);
+    }
 }
 
 static void run_loaded_latency_mode(const CacheInfo *cache, const Topology *topo,
-                                    size_t dram_target, int dram_valid) {
-    int l3_phys = topo_phys_of_cpu(topo, cache->l3_cpu);
+                                    size_t dram_target, int dram_valid,
+                                    size_t lat_dram) {
+    int l3_phys = topo_phys_of_cpu(topo, topo->lat_cpu);
 
     int dram_cpus[MAX_THREADS], n_dram_cpus = 0;
     for (int i = 0; i < topo->phys_cores && n_dram_cpus < MAX_THREADS; i++) {
@@ -3398,6 +3843,17 @@ static void run_loaded_latency_mode(const CacheInfo *cache, const Topology *topo
     g_total = n_dram_pts + n_l3_pts;
     g_done  = 0;
 
+    /* Latency block first, before the background buffers - see
+     * lat_block_init(). Large enough for both scopes. */
+    {
+        size_t need = (n_dram_pts > 0) ? lat_dram : 0;
+        if (n_l3_pts > 0 && l3_bytes > need) need = l3_bytes;
+        if (need > 0 && !lat_block_init(need, topo->lat_cpu)) {
+            fprintf(stderr, "Allocation failed for Loaded Latency.\n");
+            return;
+        }
+    }
+
     char *dram_buf = NULL, *l3_buf = NULL;
     if (n_dram_pts > 0) {
         dram_buf = (char *)mem_alloc(dram_target);
@@ -3413,14 +3869,14 @@ static void run_loaded_latency_mode(const CacheInfo *cache, const Topology *topo
     LoadLatPoint dram_pts[LOADLAT_LEVELS], l3_pts[LOADLAT_LEVELS];
     char szlbl[16];
 
-    fmt_size_precise(szlbl, dram_target);
+    fmt_size_precise(szlbl, lat_dram);
     for (int i = 0; i < n_dram_pts; i++) {
         progress("Loaded Lat", "DRAM", szlbl);
         dram_pts[i].bg_threads = dram_counts[i];
         dram_pts[i].bg_avail   = n_dram_cpus;
         dram_pts[i].lat_ns     = loadlat_measure(dram_counts[i], dram_target, dram_buf,
                                                  dram_cpus, n_dram_cpus,
-                                                 dram_target, cache);
+                                                 lat_dram);
     }
     fmt_size_precise(szlbl, l3_bytes);
     for (int i = 0; i < n_l3_pts; i++) {
@@ -3429,15 +3885,16 @@ static void run_loaded_latency_mode(const CacheInfo *cache, const Topology *topo
         l3_pts[i].bg_avail   = n_l3_cpus;
         l3_pts[i].lat_ns     = loadlat_measure(l3_counts[i], l3_bytes, l3_buf,
                                                l3_cpus, n_l3_cpus,
-                                               l3_bytes, cache);
+                                               l3_bytes);
     }
 
     printf("\033[2K\r");
-    print_loaded_latency(dram_pts, n_dram_pts, dram_target, dram_valid,
+    print_loaded_latency(dram_pts, n_dram_pts, lat_dram, dram_valid, dram_target,
                          l3_pts, n_l3_pts, l3_bytes, l3_available);
 
     mem_free(dram_buf, dram_target);
     mem_free(l3_buf, l3_bytes);
+    lat_block_free();
 }
 
 /* ─── R/W Ratio Sweep mode (since 0.7.8, menu [9]) ──────────────────────
@@ -3514,6 +3971,133 @@ static void run_rw_ratio_mode(const Topology *topo, int threads,
     print_rw_ratio_sweep(gbps, dram_target);
 
     mem_free(buf, dram_target);
+}
+
+/* ─── Chain Sweep mode (since 0.9.0, menu [10]) ───────────────────────
+ *
+ * Random read over the number of chains per thread, at the summary's
+ * L2, L3 and DRAM points. This is the series the fixed chain counts of
+ * the summary kernels were chosen from: a level counts as saturated
+ * where the figure stops rising with more chains. One chain is the
+ * latency-bound case (each access waits for the previous one), the
+ * plateau is what the level delivers once enough requests are in
+ * flight. Having the series as a test set lets any machine show where
+ * its own plateau lies, instead of taking the constants on trust.
+ *
+ * All rows use the same kernel shape (cursor array, constant chain
+ * count), so the chain count is the only thing that changes along a
+ * column, and the clock is read after the same number of accesses in
+ * every row. Read only: the copy kernel with its cursors in memory is
+ * store-buffer-bound on some cores, a chain series of it would show
+ * that bound instead of the cache.
+ *
+ * Standalone mode like the R/W Ratio Sweep: own progress accounting,
+ * own output, no CSV. */
+#define CHSWEEP_N 10
+static const int    chsweep_chains[CHSWEEP_N] = { 1, 2, 4, 8, 12, 16, 24, 32, 48, 64 };
+static const ReadFn chsweep_fn[CHSWEEP_N] = {
+    rnd_read_arr1,  rnd_read_arr2,  rnd_read_arr4,  rnd_read_arr8,  rnd_read_arr12,
+    rnd_read_arr16, rnd_read_arr24, rnd_read_arr32, rnd_read_arr48, rnd_read_arr64
+};
+static const PrepFn chsweep_prep[CHSWEEP_N] = {
+    rnd_prep_1,  rnd_prep_2,  rnd_prep_4,  rnd_prep_8,  rnd_prep_12,
+    rnd_prep_16, rnd_prep_24, rnd_prep_32, rnd_prep_48, rnd_prep_64
+};
+#define CHSWEEP_LEVELS 3
+
+static void run_chain_sweep_mode(const CacheInfo *cache, const Topology *topo,
+                                 int threads, size_t dram_target, int dram_valid,
+                                 size_t max_size) {
+    static const char *lname[CHSWEEP_LEVELS] = { "L2", "L3", "DRAM" };
+    static const char *lmode[CHSWEEP_LEVELS] = { "Chains L2", "Chains L3", "Chains DRAM" };
+    const char *lcol[CHSWEEP_LEVELS] = { lvl_color[1], lvl_color[2], lvl_color[3] };
+    int base_t = (threads > 1) ? threads : 1;
+
+    /* The same plans the summary uses for these three rows. */
+    WorkPlan plan[CHSWEEP_LEVELS];
+    int ok[CHSWEEP_LEVELS];
+    size_t l2sz = level_target(cache->l2);
+    plan_private(&plan[0], l2sz, base_t, topo, max_size);
+    ok[0] = (plan[0].n > 0);
+    ok[1] = plan_l3(&plan[1], cache, topo, base_t, max_size, 0);
+    ok[2] = (dram_valid && dram_target <= max_size);
+    if (ok[2]) plan_split(&plan[2], dram_target, base_t, topo);
+    else       plan[2].n = 0;
+
+    size_t need = 0;
+    int n_ok = 0;
+    for (int l = 0; l < CHSWEEP_LEVELS; l++) {
+        if (!ok[l]) continue;
+        n_ok++;
+        for (int i = 0; i < plan[l].n; i++)
+            if (plan[l].off[i] + plan[l].len[i] > need)
+                need = plan[l].off[i] + plan[l].len[i];
+    }
+    if (n_ok == 0 || need == 0) {
+        sep(0, 80);
+        printf(GRAY "  Chain Sweep: skipped - no level measurable within the\n"
+               "  configured size limit.\n" RESET);
+        return;
+    }
+    g_total = n_ok * CHSWEEP_N;
+    g_done  = 0;
+
+    char *buf = (char *)mem_alloc(need);
+    if (!buf) {
+        fprintf(stderr, "Allocation failed for Chain Sweep.\n");
+        return;
+    }
+    memset(buf, 0xAA, need);
+    page_mode_verify(need);
+
+    double gbps[CHSWEEP_LEVELS][CHSWEEP_N];
+    for (int l = 0; l < CHSWEEP_LEVELS; l++) {
+        for (int i = 0; i < CHSWEEP_N; i++) {
+            gbps[l][i] = -1.0;
+            if (!ok[l]) continue;
+            char op[16]; snprintf(op, sizeof(op), "%d ch", chsweep_chains[i]);
+            char szlbl[16];
+            fmt_size_precise(szlbl, (l == 0) ? l2sz : plan[l].total);
+            progress(lmode[l], op, szlbl);
+            gbps[l][i] = run_read_plan(&plan[l], chsweep_fn[i], chsweep_prep[i], buf);
+        }
+    }
+
+    printf("\033[2K\r");
+    sep(0, 80);
+    printf(BOLD WHITE "  Chain Sweep  " GRAY
+           "(random read, 64 B counted per access)\n" RESET);
+    sep(0, 80);
+    printf(GRAY "  %-8s" RESET, "Chains");
+    for (int l = 0; l < CHSWEEP_LEVELS; l++) {
+        char h[24]; snprintf(h, sizeof(h), "%s GB/s", lname[l]);
+        printf(BOLD "%s%-14s" RESET, lcol[l], h);
+    }
+    printf("\n");
+    sep(0, 80);
+    for (int i = 0; i < CHSWEEP_N; i++) {
+        printf("  " GRAY "%-8d" RESET, chsweep_chains[i]);
+        for (int l = 0; l < CHSWEEP_LEVELS; l++) {
+            if (gbps[l][i] >= 0) printf("%s%9.1f     " RESET, lcol[l], gbps[l][i]);
+            else                 printf(GRAY "%9s     " RESET, "-");
+        }
+        printf("\n");
+    }
+    printf(GRAY "\n  (Sizes:");
+    for (int l = 0; l < CHSWEEP_LEVELS; l++) {
+        if (!ok[l]) continue;
+        char sz[16]; fmt_size_precise(sz, (l == 0) ? l2sz : plan[l].total);
+        const char *szp = sz; while (*szp == ' ') szp++;
+        if (l == 0) printf(" L2 %d x %s", plan[l].n, szp);
+        else        printf("%s %s %s", (l > 0 && (ok[0] || (l == 2 && ok[1]))) ? "," : "",
+                           lname[l], szp);
+    }
+    printf("  |  Pages: %s)\n", page_mode_str());
+    printf("  (One chain is the latency-bound case; a level is saturated where\n"
+           "   its column stops rising. The summary measures L2 with 14 chains\n"
+           "   in registers, L3 and DRAM with 32.)\n" RESET);
+
+    mem_free(buf, need);
 }
 
 /* ─── CSV export ──────────────────────────────────────────────────────
@@ -3664,6 +4248,14 @@ static void csv_write_meta(FILE *f, const CacheInfo *c, const Topology *topo,
                 topo->valid ? "" : " (topology not detected)");
     fprintf(f, "Pages;%s%s%s\n", page_mode_str(),
             g_page_note[0] ? " - " : "", g_page_note);
+    /* The latency block has a page mode of its own, and the core it
+     * ran on decides which L1/L2 the latency rows describe - both are
+     * needed to compare two files' latency columns at all. */
+    if (g_lat.buf) {
+        if (g_lat.cpu >= 0) fprintf(f, "Latency CPU;%d\n", g_lat.cpu);
+        else                fprintf(f, "Latency CPU;not pinned\n");
+        fprintf(f, "Latency buffer pages;%s\n", lat_pages_str());
+    }
     fprintf(f, "Core pinning;%s\n", g_nopin ? "off (--nopin)" : "on");
     {
         char gov[64];
@@ -3697,25 +4289,39 @@ static void csv_write_meta(FILE *f, const CacheInfo *c, const Topology *topo,
 
 /* Summary - present in both files, the only data block in
  * summary_logs. */
+/* Million accesses per second behind a random figure: the table counts
+ * 64 B per access (128 for copy), this column gives the access rate
+ * itself. Negative stays negative (= empty cell). */
+static double rnd_macc(double gbps, int bytes_per_access) {
+    return (gbps < 0) ? -1.0 : gbps * 1000.0 / (double)bytes_per_access;
+}
+
 static void csv_write_summary(FILE *f, const SumRow *sum) {
-    char sz[32], n1[32], n2[32], n3[32], n4[32], n5[32], n6[32], n7[32];
+    char sz[32], lsz[32], n1[32], n2[32], n3[32], n4[32], n5[32], n6[32], n7[32];
+    char a1[32], a2[32], a3[32];
     fprintf(f, "Summary (bandwidth in GB/s, latency in ns)\n");
+    /* New columns are appended on the right, so the positions of the
+     * existing ones stay what older files have. */
     fprintf(f, "Level;Size;Bytes;Threads;Buffer;"
-               "SeqRead;SeqWrite;SeqCopy;RndRead;RndWrite;RndCopy;Latency\n");
+               "SeqRead;SeqWrite;SeqCopy;RndRead;RndWrite;RndCopy;Latency;"
+               "RndRead Macc/s;RndWrite Macc/s;RndCopy Macc/s;"
+               "Latency size;Latency bytes\n");
     for (int l = 0; l < SUM_ROWS; l++) {
         if (!sum[l].valid) continue;
         const BWRow *b = &sum[l].bw;
         int bw = sum[l].bw.valid;
-        fprintf(f, "%s;%s;%llu;", sum_name[l],
-                csv_size(sz, sizeof(sz), sum[l].size),
-                (unsigned long long)sum[l].size);
-        if (bw) fprintf(f, "%d;", sum[l].threads);
-        else    fprintf(f, ";");
+        /* Size describes the bandwidth buffer; a row that only carries
+         * a latency value leaves it empty and names its own size in the
+         * latency columns. */
+        if (bw) fprintf(f, "%s;%s;%llu;%d;", sum_name[l],
+                        csv_size(sz, sizeof(sz), sum[l].size),
+                        (unsigned long long)sum[l].size, sum[l].threads);
+        else    fprintf(f, "%s;;;;", sum_name[l]);
         fprintf(f, "%s;", sum[l].priv ? "private" : "shared");
         /* Check individual fields instead of the whole group: the
          * NT row only has Write and Copy, everything else stays
          * empty. */
-        fprintf(f, "%s;%s;%s;%s;%s;%s;%s\n",
+        fprintf(f, "%s;%s;%s;%s;%s;%s;%s;",
                 csv_num(n1, sizeof(n1), bw ? b->seq_read  : -1.0, 3),
                 csv_num(n2, sizeof(n2), bw ? b->seq_write : -1.0, 3),
                 csv_num(n3, sizeof(n3), bw ? b->seq_copy  : -1.0, 3),
@@ -3723,14 +4329,31 @@ static void csv_write_summary(FILE *f, const SumRow *sum) {
                 csv_num(n5, sizeof(n5), bw ? b->rnd_write : -1.0, 3),
                 csv_num(n6, sizeof(n6), bw ? b->rnd_copy  : -1.0, 3),
                 csv_num(n7, sizeof(n7), sum[l].lat, 2));
+        fprintf(f, "%s;%s;%s;",
+                csv_num(a1, sizeof(a1), rnd_macc(bw ? b->rnd_read  : -1.0,  64), 1),
+                csv_num(a2, sizeof(a2), rnd_macc(bw ? b->rnd_write : -1.0,  64), 1),
+                csv_num(a3, sizeof(a3), rnd_macc(bw ? b->rnd_copy  : -1.0, 128), 1));
+        if (sum[l].lat >= 0)
+            fprintf(f, "%s;%llu\n", csv_size(lsz, sizeof(lsz), sum[l].lat_size),
+                    (unsigned long long)sum[l].lat_size);
+        else
+            fprintf(f, ";\n");
     }
-    /* Without these notes, two columns would be misleading: for L1/L2,
-     * Size holds the size PER CORE, and the Copy values count both
-     * directions. */
+    /* Without these notes, several columns would be misleading: for
+     * L1/L2, Size holds the size PER CORE, the Copy values count both
+     * directions, and the random columns count whole lines. */
     fprintf(f, "Note;L1/L2 size is per core (private buffer), "
                "aggregate = sum over cores\n");
     fprintf(f, "Note;levels measured at %d%% of cache size; "
                "copy counted as read+write\n",
+            100 * LEVEL_FILL_NUM / LEVEL_FILL_DEN);
+    fprintf(f, "Note;random counts 64 B per access (copy 128 B); "
+               "Macc/s = million accesses per second; "
+               "L1 has no random bandwidth of its own and is not measured\n");
+    fprintf(f, "Note;DRAM = %dx total L3 for bandwidth, %dx total L3 for latency\n",
+            DRAM_BW_X_L3, DRAM_LAT_X_L3);
+    fprintf(f, "Note;latency is single-threaded on the latency CPU, "
+               "L1/L2 sized at %d%% of that core's caches\n",
             100 * LEVEL_FILL_NUM / LEVEL_FILL_DEN);
     fprintf(f, "Note;DRAM NT = non-temporal stores (no read-for-ownership), "
                "write/copy only\n");
@@ -3741,12 +4364,14 @@ static void csv_write_summary(FILE *f, const SumRow *sum) {
  * can be compared directly. */
 static void csv_write_bandwidth(FILE *f, const BWRow *rows, const CacheInfo *c) {
     char sz[32], n1[32], n2[32], n3[32], n4[32], n5[32], n6[32];
+    char a1[32], a2[32], a3[32];
     fprintf(f, "Bandwidth sweep (GB/s)\n");
     fprintf(f, "Size;Bytes;Level;"
-               "SeqRead;SeqWrite;SeqCopy;RndRead;RndWrite;RndCopy\n");
+               "SeqRead;SeqWrite;SeqCopy;RndRead;RndWrite;RndCopy;"
+               "RndRead Macc/s;RndWrite Macc/s;RndCopy Macc/s\n");
     for (int i = 0; i < N_SIZES; i++) {
         if (!rows[i].valid) continue;
-        fprintf(f, "%s;%llu;%s;%s;%s;%s;%s;%s;%s\n",
+        fprintf(f, "%s;%llu;%s;%s;%s;%s;%s;%s;%s;%s;%s;%s\n",
                 csv_size(sz, sizeof(sz), TEST_SIZES[i]),
                 (unsigned long long)TEST_SIZES[i],
                 lvl_name[cache_level_of(TEST_SIZES[i], c)],
@@ -3755,7 +4380,10 @@ static void csv_write_bandwidth(FILE *f, const BWRow *rows, const CacheInfo *c) 
                 csv_num(n3, sizeof(n3), rows[i].seq_copy,  3),
                 csv_num(n4, sizeof(n4), rows[i].rnd_read,  3),
                 csv_num(n5, sizeof(n5), rows[i].rnd_write, 3),
-                csv_num(n6, sizeof(n6), rows[i].rnd_copy,  3));
+                csv_num(n6, sizeof(n6), rows[i].rnd_copy,  3),
+                csv_num(a1, sizeof(a1), rnd_macc(rows[i].rnd_read,   64), 1),
+                csv_num(a2, sizeof(a2), rnd_macc(rows[i].rnd_write,  64), 1),
+                csv_num(a3, sizeof(a3), rnd_macc(rows[i].rnd_copy,  128), 1));
     }
     /* The row label states the TOTAL size; which cache level a thread
      * actually hits is determined by size/threads. Without this note,
@@ -3763,8 +4391,11 @@ static void csv_write_bandwidth(FILE *f, const BWRow *rows, const CacheInfo *c) 
      * the reason the summary has measured independently since v6.0. */
     fprintf(f, "Note;Level refers to total size; each thread works on "
                "size/threads (see summary for per-level measurements)\n");
+    fprintf(f, "Note;random counts 64 B per access (copy 128 B); empty random "
+               "cells: a core's share still fits into its L1\n");
 }
 
+/* c is the latency core's view of the levels, see print_latency(). */
 static void csv_write_latency(FILE *f, const double *lats, const CacheInfo *c) {
     char sz[32], n1[32];
     fprintf(f, "Latency curve (ns, pointer chasing, single-threaded)\n");
@@ -3783,6 +4414,7 @@ static void csv_write_latency(FILE *f, const double *lats, const CacheInfo *c) {
  * wasn't (the paths in out_* are then only partially filled in). */
 static int csv_write_logs(const BWRow *rows, const double *lats,
                            const SumRow *sum, const CacheInfo *cache,
+                           const CacheInfo *lat_cache,
                            const Topology *topo,
                            int threads, int threads_manual, TestSet set,
                            size_t max_mb, int run_seq, int run_rnd, int run_lat,
@@ -3821,7 +4453,7 @@ static int csv_write_logs(const BWRow *rows, const double *lats,
                 fprintf(f, "\n");
             }
             if (run_lat && run_sweep) {
-                csv_write_latency(f, lats, cache);
+                csv_write_latency(f, lats, lat_cache);
                 fprintf(f, "\n");
             }
             csv_write_summary(f, sum);
@@ -3999,8 +4631,9 @@ int main(int argc, char *argv[]) {
             else if (strcmp(s, "sum5") == 0) set = SET_SUM5;
             else if (strcmp(s, "loadlat") == 0) set = SET_LOADLAT;
             else if (strcmp(s, "rwmix")   == 0) set = SET_RWMIX;
+            else if (strcmp(s, "chains")  == 0) set = SET_CHAINS;
             else {
-                fprintf(stderr, "Unknown test set '%s' (use all/seq/rnd/lat/dram/sum/sum5/loadlat/rwmix).\n", s);
+                fprintf(stderr, "Unknown test set '%s' (use all/seq/rnd/lat/dram/sum/sum5/loadlat/rwmix/chains).\n", s);
 #ifdef _WIN32
                 win_pause_exit();
 #endif
@@ -4049,31 +4682,44 @@ int main(int argc, char *argv[]) {
      * block reports that. */
     Topology  topo  = detect_topology(&cache, detect_core_count());
 
-    /* Fairness point for the DRAM comparison: 8x L3 size. This gives
-     * different L3 sizes (e.g. 96 MiB on the 9800X3D vs. 16 MiB on the
-     * 8700F) a proportionally comparable measurement point in the
-     * summary, instead of simply taking "the largest available test
-     * size". Deliberately 8x instead of 16x: at 16x the resulting
-     * latency values come in noticeably higher than what tools like
-     * AIDA64 show for the same RAM (which usually measure closer to
-     * real JEDEC timings rather than very deep in the DRAM range) - a
-     * less informed user could mistakenly think their own
-     * configuration is worse than it is. 8x still lies safely beyond
-     * the L3 boundary (i.e. genuinely in the DRAM range), but closer to
-     * comparable reference values. */
+    /* DRAM points of the summary: a multiple of the L3 size instead of
+     * simply "the largest available test size". This gives different
+     * L3 sizes (e.g. 96 MiB on the 9800X3D vs. 16 MiB on the 8700F) a
+     * proportionally comparable measurement point. Bandwidth and
+     * latency use different multiples since 0.9.0 - see DRAM_BW_X_L3. */
     /* The reference size is the AGGREGATE L3 amount, not the largest
      * single domain: on multi-CCD CPUs, a shared buffer spreads across
      * all CCDs, so the sum of all L3 caches is available as a safety
-     * net. On the 9950X3D (96 + 32 MiB), the old reference to 96 MiB
-     * produced a 768-MiB buffer, of which each CCD only had 384 MiB
-     * against 96 or 32 MiB of L3 respectively - too little overshoot.
-     * Visible consequence: DRAM SeqRead came in at 105.3 GB/s, above
-     * the theoretical maximum of 102.4 GB/s for DDR5-6400 dual-channel,
-     * so it was demonstrably still partly cache-resident. With
-     * 8 x 128 MiB = 1 GiB the ratio is correct. */
-    size_t dram_target = cache.l3_total * 8;
+     * net. On the 9950X3D (96 + 32 MiB), a reference to 96 MiB alone
+     * gave each CCD too little overshoot - DRAM SeqRead came in above
+     * the theoretical maximum of the memory, so it was demonstrably
+     * still partly cache-resident. */
+    size_t dram_target = cache.l3_total * DRAM_BW_X_L3;
     if (dram_target > max_size) dram_target = max_size;
     int dram_valid = (dram_target > cache.l3_total);
+    /* Both points are capped by the same limit and compared against the
+     * same L3 total, so they are valid or invalid together. */
+    size_t lat_dram = cache.l3_total * DRAM_LAT_X_L3;
+    if (lat_dram > max_size) lat_dram = max_size;
+
+    /* The latency core's own view of the cache levels. Latency runs on
+     * ONE core, so its L1 and L2 points are sized at 75% of THAT core's
+     * caches - on a hybrid CPU the bandwidth rows are sized against the
+     * smallest ones in the system (all cores work at once there), which
+     * would fill a P-core's L2 to barely 38%. On homogeneous CPUs the
+     * two views are identical. */
+    CacheInfo lat_cache = cache;
+    if (topo.lat_core >= 0) {
+        size_t c1 = topo.core_l1[topo.lat_core], c2 = topo.core_l2[topo.lat_core];
+        if (c1 > 0 && c2 > c1 && cache.l3 > c2) {
+            lat_cache.l1 = c1;
+            lat_cache.l2 = c2;
+        }
+    }
+    size_t lat_sz[SUM_ROWS] = {
+        level_target(lat_cache.l1), level_target(lat_cache.l2),
+        level_target(cache.l3), lat_dram, 0
+    };
 
     /* Menu vs. scripted operation: -y skips the interactive menu and
      * starts directly with the test set chosen via -s (or SET_ALL by
@@ -4103,7 +4749,8 @@ int main(int argc, char *argv[]) {
         printf("\n");
     }
 
-    /* Loaded Latency and R/W Ratio Sweep are standalone modes: they
+    /* Loaded Latency, R/W Ratio Sweep and Chain Sweep are standalone
+     * modes: they
      * skip the classic sweep table / 5-row summary / sum_progress_steps()
      * entirely (that machinery is shaped for run_seq/run_rnd/run_lat +
      * SUM_ROWS and doesn't fit an injection-level or ratio sweep), and
@@ -4111,7 +4758,14 @@ int main(int argc, char *argv[]) {
      * below. Dispatched here, before any of that classic-mode state is
      * built. */
     if (set == SET_LOADLAT) {
-        run_loaded_latency_mode(&cache, &topo, dram_target, dram_valid);
+        run_loaded_latency_mode(&cache, &topo, dram_target, dram_valid, lat_dram);
+#ifdef _WIN32
+        win_pause_exit();
+#endif
+        return 0;
+    }
+    if (set == SET_CHAINS) {
+        run_chain_sweep_mode(&cache, &topo, threads, dram_target, dram_valid, max_size);
 #ifdef _WIN32
         win_pause_exit();
 #endif
@@ -4153,9 +4807,31 @@ int main(int argc, char *argv[]) {
      * other test sets measure exactly once. */
     int repeat_count = (set == SET_SUM5) ? SUM_REPEAT_COUNT : 1;
 
+    /* The latency block comes first, before buf_a/buf_b (see
+     * lat_block_init()). It is sized for the largest latency point this
+     * run will measure: the summary rows and, if the curve runs, its
+     * largest size within the limit. */
+    if (run_lat) {
+        size_t need = 0;
+        if (!dram_only)
+            for (int l = 0; l < 3; l++) if (lat_sz[l] > need) need = lat_sz[l];
+        if (dram_valid && lat_sz[3] > need) need = lat_sz[3];
+        if (run_sweep)
+            for (int i = 0; i < N_LAT; i++)
+                if (LAT_SIZES[i] <= max_size && LAT_SIZES[i] > need) need = LAT_SIZES[i];
+        if (need > 0 && !lat_block_init(need, topo.lat_cpu)) {
+            fprintf(stderr,"Allocation failed (latency buffer, %zu MiB).\n"
+                    "Use a smaller limit: ./RAMmler <MiB>\n", (size_t)(need / MB));
+#ifdef _WIN32
+            win_pause_exit();
+#endif
+            return 1;
+        }
+    }
+
     /* Buffers are only allocated if Sequential or Random tests run at
-     * all - in Latency-Only mode, bench_latency() allocates its own
-     * memory; the 2x buffer size otherwise reserved here (default: 2x
+     * all - in Latency-Only mode the latency block above is all that's
+     * needed; the 2x buffer size otherwise reserved here (default: 2x
      * 2 GiB) would go completely unused and would needlessly restrict
      * that mode on RAM-constrained systems. free(NULL) is harmless, so
      * no special case is needed at the end. */
@@ -4167,6 +4843,7 @@ int main(int argc, char *argv[]) {
             fprintf(stderr,"Allocation failed (%zu MiB).\n"
                     "Use a smaller limit: ./RAMmler <MiB>\n", max_mb);
             mem_free(buf_a, max_size); mem_free(buf_b, max_size);
+            lat_block_free();
 #ifdef _WIN32
             win_pause_exit();
 #endif
@@ -4178,16 +4855,21 @@ int main(int argc, char *argv[]) {
          * region gets large pages when it's actually faulted in. */
         page_mode_verify(2 * max_size);
     } else {
-        /* In Latency-Only mode, bench_latency() allocates its own
-         * memory - so there's no buffer here for page_mode_verify() to
-         * check. An early call with expect_bytes=0 would trivially
-         * satisfy the comparison formula in page_mode_verify() and
-         * ALWAYS report "large pages", regardless of whether the
-         * kernel actually granted any (0 >= 0 always holds).
-         * Verification therefore happens instead, since 0.7.0, inside
-         * print_latency(), at the largest actually measured point of
-         * the curve - that's the only moment in Latency-Only mode
-         * where a sufficiently large buffer exists at all. */
+        /* Latency-Only mode: the latency block is the only buffer, so
+         * the Pages line of the system block describes it. Never call
+         * page_mode_verify() with expect_bytes=0 instead - that would
+         * trivially satisfy its comparison and ALWAYS report "large
+         * pages" (0 >= 0 always holds). */
+        g_page_mode    = g_lat.mode;
+        g_page_thp_pct = g_lat.thp_pct;
+#ifndef _WIN32
+        if (g_lat.mode == PAGE_SMALL && g_page_note[0] == '\0')
+            snprintf(g_page_note, sizeof(g_page_note), "%s",
+                     g_lat.thp_pct == 0
+                     ? "THP not granted - check "
+                       "/sys/kernel/mm/transparent_hugepage/enabled"
+                     : "partial THP - reduced TLB coverage");
+#endif
     }
 
     /* DRAM Only: the sweep table and latency curve only start at the
@@ -4196,11 +4878,6 @@ int main(int argc, char *argv[]) {
      * the start index is 0 - no restriction. */
     int dram_start     = dram_only ? dram_range_start(TEST_SIZES, N_SIZES, &cache) : 0;
     int lat_dram_start = dram_only ? dram_range_start(LAT_SIZES,  N_LAT,   &cache) : 0;
-
-    int n_valid = 0;
-    if (run_sweep)
-        for (int i = 0; i < N_SIZES; i++)
-            if (TEST_SIZES[i] <= max_mb*MB && i >= dram_start) n_valid++;
 
     /* Number of latency sizes actually measured - print_latency()
      * silently skips LAT_SIZES entries above max_size (and, since
@@ -4211,7 +4888,22 @@ int main(int argc, char *argv[]) {
         for (int i = 0; i < N_LAT; i++)
             if (LAT_SIZES[i] <= max_size && i >= lat_dram_start) n_lat_valid++;
 
-    int per_size = (run_seq ? 3 : 0) + (run_rnd ? 3 : 0);
+    /* Steps of the sweep table. Sequential is three per size; random
+     * depends on the row, because rows within L1 aren't measured - the
+     * same sweep_rnd_sets() call decides that here and in the loop. */
+    int sweep_steps = 0;
+    if (run_sweep)
+        for (int i = 0; i < N_SIZES; i++) {
+            if (TEST_SIZES[i] > max_mb*MB || i < dram_start) continue;
+            if (run_seq) sweep_steps += 3;
+            if (run_rnd) {
+                WorkPlan plan;
+                const RndSet *ks, *ksc;
+                plan_split(&plan, TEST_SIZES[i], (threads > 1) ? threads : 1, &topo);
+                sweep_rnd_sets(&plan, &topo, &cache, &ks, &ksc);
+                sweep_steps += (ks ? 2 : 0) + (ksc ? 1 : 0);
+            }
+        }
     /* sum_progress_steps() exactly mirrors the level logic of the
      * measurement loop (see there) - up to 0.7.3 a flat formula
      * assumed four equally costly levels and thereby overlooked the
@@ -4219,7 +4911,7 @@ int main(int argc, char *argv[]) {
     int sum_steps = sum_progress_steps(&cache, &topo, threads, max_size,
                                        dram_target, dram_valid,
                                        run_seq, run_rnd, run_lat, dram_only);
-    g_total = n_valid * per_size + (run_lat ? n_lat_valid : 0) + sum_steps;
+    g_total = sweep_steps + (run_lat ? n_lat_valid : 0) + sum_steps;
 
     /* Encloses measurement, output, and CSV logging of one complete
      * run - exactly one pass for every test set except Summary x5.
@@ -4228,7 +4920,7 @@ int main(int argc, char *argv[]) {
      * would be skewed from the second run on - the former would run
      * past g_total, the latter would show cumulative instead of
      * per-run values. buf_a/buf_b, cache/topology detection, and the
-     * dram_target/n_valid/g_total computed above stay unchanged across
+     * dram_target/g_total computed above stay unchanged across
      * all passes - only values that genuinely need to be remeasured
      * get reset. */
     for (int rep = 0; rep < repeat_count; rep++) {
@@ -4271,11 +4963,20 @@ int main(int argc, char *argv[]) {
                 progress("Sequential","Copy",  szlbl); rows[i].seq_copy  = run_copy_plan (&plan, seq_copy_bench,  NULL, buf_b, buf_a);
             }
             if (run_rnd) {
-                /* rnd_prepare builds the pointer chains before the start
-                 * barrier - the build is preparation, not measurement. */
-                progress("Random",    "Read",  szlbl); rows[i].rnd_read  = run_read_plan (&plan, rnd_read_bench,  rnd_prepare, buf_a);
-                progress("Random",    "Write", szlbl); rows[i].rnd_write = run_write_plan(&plan, rnd_write_bench, rnd_prepare, buf_a);
-                progress("Random",    "Copy",  szlbl); rows[i].rnd_copy  = run_copy_plan (&plan, rnd_copy_bench,  rnd_prepare, buf_b, buf_a);
+                /* The prep function builds the pointer chains before the
+                 * start barrier - the build is preparation, not
+                 * measurement. Which kernels a row gets, and whether it
+                 * is measured at all, follows from the working set per
+                 * core (sweep_rnd_sets()). */
+                const RndSet *ks, *ksc;
+                sweep_rnd_sets(&plan, &topo, &cache, &ks, &ksc);
+                if (ks) {
+                    progress("Random",    "Read",  szlbl); rows[i].rnd_read  = run_read_plan (&plan, ks->rd, ks->rd_prep, buf_a);
+                    progress("Random",    "Write", szlbl); rows[i].rnd_write = run_write_plan(&plan, ks->wr, ks->wr_prep, buf_a);
+                }
+                if (ksc) {
+                    progress("Random",    "Copy",  szlbl); rows[i].rnd_copy  = run_copy_plan (&plan, ksc->cp, ksc->cp_prep, buf_b, buf_a);
+                }
             }
         }
 
@@ -4303,7 +5004,7 @@ int main(int argc, char *argv[]) {
          *            (the model used by AIDA64 and Intel MLC)
          *   L3       75% of each domain's own L3, distributed across that
          *            domain's cores - L3 is genuinely split per CCD
-         *   DRAM     shared buffer at 8x aggregate L3 size
+         *   DRAM     shared buffer at 16x aggregate L3 size (latency: 8x)
          *   DRAM NT  the same point with non-temporal stores, write and
          *            copy only */
         /* Five rows instead of four since 0.7.0: DRAM-NT is added as its
@@ -4314,6 +5015,7 @@ int main(int argc, char *argv[]) {
             sum[l].bw.seq_read = sum[l].bw.seq_write = sum[l].bw.seq_copy = -1.0;
             sum[l].bw.rnd_read = sum[l].bw.rnd_write = sum[l].bw.rnd_copy = -1.0;
             sum[l].lat = -1.0; sum[l].size = 0; sum[l].threads = 0;
+            sum[l].lat_size = lat_sz[l];
             sum[l].priv = (l < 2); sum[l].valid = 0;
         }
         /* 75% of the level size instead of exactly 100% (see
@@ -4346,9 +5048,12 @@ int main(int argc, char *argv[]) {
                 if (dram_only && l < 3) continue;
                 if (l >= 3 && !dram_valid) continue;
                 if (l == 2 && !l3_ok && !run_lat) continue;
-                /* Without a valid L3 plan, latency falls back to the
-                 * 75% size of the largest domain - the latency
-                 * measurement is single-threaded and needs no split. */
+                /* Same condition as in sum_progress_steps(): L1 has no
+                 * random columns, so with random alone there is nothing
+                 * to measure in this row. */
+                if (l == 0 && !run_seq && !run_lat) continue;
+                /* Without a valid L3 plan the row only carries latency;
+                 * the size stays set so the loop doesn't skip it. */
                 if (l == 2 && !l3_ok) sum[2].size = level_target(cache.l3);
                 size_t sz = sum[l].size;
                 if (sz == 0) continue;
@@ -4420,27 +5125,30 @@ int main(int argc, char *argv[]) {
                         ? run_copy_plan (&cplan, seq_copy_bench, NULL, buf_b, buf_a)
                         : -1.0;
                 }
-                if (run_rnd && bw_ok && l != 4) {
+                /* Random: no L1 (it has no random bandwidth of its own,
+                 * see the kernel section), register kernels on the
+                 * private L2, the 32-chain set on the shared levels. */
+                if (run_rnd && bw_ok && l != 4 && l != 0) {
+                    const RndSet *ks = (l == 1) ? &RND_SET_PRIV : &RND_SET_SHARED;
                     progress(lvlname[l], "RRead",  szlbl);
-                    sum[l].bw.rnd_read  = run_read_plan (&plan, rnd_read_bench,  rnd_prepare, buf_a);
+                    sum[l].bw.rnd_read  = run_read_plan (&plan, ks->rd, ks->rd_prep, buf_a);
                     progress(lvlname[l], "RWrite", szlbl);
-                    sum[l].bw.rnd_write = run_write_plan(&plan, rnd_write_bench, rnd_prepare, buf_a);
+                    sum[l].bw.rnd_write = run_write_plan(&plan, ks->wr, ks->wr_prep, buf_a);
                     progress(lvlname[l], "RCopy",  szlbl);
                     sum[l].bw.rnd_copy  = cplan_ok
-                        ? run_copy_plan (&cplan, rnd_copy_bench, rnd_prepare, buf_b, buf_a)
+                        ? run_copy_plan (&cplan, ks->cp, ks->cp_prep, buf_b, buf_a)
                         : -1.0;
                 }
                 if (run_lat && l != 4) {
-                    /* Latency is single-threaded by definition and gets
-                     * pinned to the largest L3 domain. For L1/L2, the size
-                     * matches the private buffer of ONE thread, so the row
-                     * stays internally consistent; for L3, the size of one
-                     * domain is used, not the sum over all of them - a
-                     * single thread only sees its own. */
-                    size_t latsz = sz;
-                    if (l == 2) latsz = level_target(cache.l3);
-                    progress(lvlname[l], "Latency", szlbl);
-                    sum[l].lat = bench_latency_pinned(latsz, &cache, 0);
+                    /* Latency is single-threaded by definition and runs
+                     * on the latency core, at sizes of its own (lat_sz):
+                     * 75% of that core's L1 and L2, 75% of ONE L3 domain
+                     * (a single thread only sees its own, not the sum
+                     * over all of them), and a DRAM point that doesn't
+                     * grow with the bandwidth one. */
+                    char latlbl[16]; fmt_size_precise(latlbl, lat_sz[l]);
+                    progress(lvlname[l], "Latency", latlbl);
+                    sum[l].lat = bench_latency_pinned(lat_sz[l]);
                 }
             }
         }
@@ -4448,10 +5156,10 @@ int main(int argc, char *argv[]) {
         printf("\033[2K\r");
 
         if (run_seq && run_sweep) print_bw_section("Sequential Bandwidth  (full-stream, copy = read+write)", rows, 1, &cache);
-        if (run_rnd && run_sweep) print_bw_section("Random Bandwidth  (pointer chase, 16 chains/thread)", rows, 0, &cache);
+        if (run_rnd && run_sweep) print_bw_section("Random Bandwidth  (pointer chase, 64 B per access, copy = read+write)", rows, 0, &cache);
         double lats[N_LAT];
         if (run_lat && run_sweep) {
-            print_latency(max_size, lats, &cache, lat_dram_start);
+            print_latency(max_size, lats, &lat_cache, lat_dram_start);
         } else {
             /* Read by the summary regardless of the test set -
              * explicitly set to -1.0 instead of left uninitialized,
@@ -4484,10 +5192,14 @@ int main(int argc, char *argv[]) {
          * sequential tests it has no content. */
         if (!run_seq) have[4] = have_bw[4] = have_lat[4] = 0;
 
+        /* @Size names the bandwidth buffer; a row that only carries a
+         * latency value (Latency Only, or L3 without a valid plan)
+         * shows the size its latency was measured at instead. */
         char used[SUM_ROWS][16];
         for (int l = 0; l < SUM_ROWS; l++) {
             used[l][0] = 'n'; used[l][1] = '/'; used[l][2] = 'a'; used[l][3] = '\0';
-            if (have[l]) fmt_size_precise(used[l], sum[l].size);
+            if (have_bw[l])       fmt_size_precise(used[l], sum[l].size);
+            else if (have_lat[l]) fmt_size_precise(used[l], sum[l].lat_size);
         }
 
         /* Both header AND data rows use the same run_seq/run_rnd/run_lat
@@ -4532,23 +5244,67 @@ int main(int argc, char *argv[]) {
             }
         }
         if (run_seq || run_rnd) {
+            /* The multiple is only named where it was actually reached -
+             * a small size limit caps the point below it. */
+            char dram_note[64];
+            if (!have_bw[3])
+                snprintf(dram_note, sizeof(dram_note), "DRAM = n/a");
+            else if (dram_target == cache.l3_total * DRAM_BW_X_L3)
+                snprintf(dram_note, sizeof(dram_note), "DRAM = %dx total L3 = %s",
+                         DRAM_BW_X_L3, used[3]);
+            else
+                snprintf(dram_note, sizeof(dram_note),
+                         "DRAM = %s (size limit, below %dx total L3)",
+                         used[3], DRAM_BW_X_L3);
             /* DRAM Only doesn't measure L1/L2 at all - "aggregated over
              * 0 cores" would be misleading, so the addition is omitted
              * entirely in that case. */
-            if (have[0] || have[1]) {
+            if (have_bw[0] || have_bw[1]) {
                 int priv_t = sum[0].threads > 0 ? sum[0].threads : sum[1].threads;
                 printf(GRAY "  (Bandwidth in GB/s, copy counted as read+write  |  "
-                       "L1/L2 aggregated over %d core%s  |  DRAM = 8x total L3 = %s)\n" RESET,
-                       priv_t, priv_t == 1 ? "" : "s",
-                       have[3] ? used[3] : "n/a");
+                       "L1/L2 aggregated over %d core%s  |  %s)\n" RESET,
+                       priv_t, priv_t == 1 ? "" : "s", dram_note);
             } else {
                 printf(GRAY "  (Bandwidth in GB/s, copy counted as read+write  |  "
-                       "DRAM = 8x total L3 = %s)\n" RESET,
-                       have[3] ? used[3] : "n/a");
+                       "%s)\n" RESET, dram_note);
             }
+            if (run_rnd)
+                printf(GRAY "  (Random: pointer chase, 64 B counted per access%s)\n" RESET,
+                       have[0] ? "  |  L1 is not measured, it has no random "
+                                 "bandwidth of its own" : "");
             if (have[4])
                 printf(GRAY "  (DRAM NT: non-temporal stores, no "
                        "read-for-ownership - the figure AIDA64 reports)\n" RESET);
+        }
+        /* Latency has sizes, a core and a page mode of its own; without
+         * this line none of the three would be visible, and all three
+         * move the figures (see lat_block_init()). */
+        {
+            int any_lat = 0;
+            for (int l = 0; l < SUM_ROWS; l++) if (have_lat[l]) any_lat = 1;
+            if (run_lat && any_lat) {
+                char cpu[24];
+                if (g_lat.cpu >= 0) snprintf(cpu, sizeof(cpu), "CPU %d", g_lat.cpu);
+                else                snprintf(cpu, sizeof(cpu), "not pinned");
+                printf(GRAY "  (Latency in ns, one thread on %s  |  ", cpu);
+                int first = 1;
+                for (int l = 0; l < 4; l++) {
+                    if (!have_lat[l]) continue;
+                    char lz[16]; fmt_size_precise(lz, sum[l].lat_size);
+                    const char *lzp = lz; while (*lzp == ' ') lzp++;
+                    printf("%s%s %s", first ? "" : ", ", sum_name[l], lzp);
+                    if (l == 3 && lat_dram == cache.l3_total * DRAM_LAT_X_L3)
+                        printf(" = %dx total L3", DRAM_LAT_X_L3);
+                    first = 0;
+                }
+                printf("  |  buffer on %s)\n" RESET, lat_pages_str());
+                if (g_lat.mode != PAGE_LARGE)
+                    printf(YELLOW "  (Latency buffer is not on large pages - the latency "
+                           "figures include TLB misses and are only comparable to "
+                           "runs with the same page mode)\n" RESET);
+            }
+        }
+        if (run_seq || run_rnd) {
             /* Spread of the measurement windows, summarized across all
              * points (interquartile range of the thread aggregate, see
              * bench_note_spread). The median sits at 1 to 2% on a quiet
@@ -4557,18 +5313,13 @@ int main(int argc, char *argv[]) {
              * clock changes, thermal throttling. The worst point is
              * included as its location, since the warning isn't
              * traceable without it. */
-            {
-                int sp = spread_typical();
-                if (sp >= SPREAD_WARN_PCT)
-                    printf(YELLOW "  (Run stability: typical window spread %d%% (IQR "
-                           "over %d points), worst %d%% at %s - something varied "
-                           "during the run, re-run before using these figures)\n" RESET,
-                           sp, g_spread_n, g_spread_max_pct,
-                           g_spread_where[0] ? g_spread_where : "an unnamed point");
-            }
-        } else {
-            printf(GRAY "  (Latency in ns  |  DRAM point = 8x total L3 = %s)\n" RESET,
-                   have[3] ? used[3] : "n/a");
+            int sp = spread_typical();
+            if (sp >= SPREAD_WARN_PCT)
+                printf(YELLOW "  (Run stability: typical window spread %d%% (IQR "
+                       "over %d points), worst %d%% at %s - something varied "
+                       "during the run, re-run before using these figures)\n" RESET,
+                       sp, g_spread_n, g_spread_max_pct,
+                       g_spread_where[0] ? g_spread_where : "an unnamed point");
         }
 
 
@@ -4578,7 +5329,7 @@ int main(int argc, char *argv[]) {
          * succeeded and is shown in the terminal. */
         if (write_logs) {
             char p_sum[512], p_full[512];
-            int ok = csv_write_logs(rows, lats, sum, &cache, &topo, threads,
+            int ok = csv_write_logs(rows, lats, sum, &cache, &lat_cache, &topo, threads,
                                     threads_manual, set, max_mb,
                                     run_seq, run_rnd, run_lat, run_sweep,
                                     p_sum, sizeof(p_sum), p_full, sizeof(p_full));
@@ -4596,6 +5347,7 @@ int main(int argc, char *argv[]) {
     }
 
     mem_free(buf_a, max_size); mem_free(buf_b, max_size);
+    lat_block_free();
 #ifdef _WIN32
     win_pause_exit();
 #endif
