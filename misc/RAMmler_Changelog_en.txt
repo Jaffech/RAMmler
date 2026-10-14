@@ -3,6 +3,22 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.9.1  -  Back to the menu after every run
+--------------------------------------------------------------------------------
+  - After a run RAMmler returns to the menu once Enter is pressed
+    instead of exiting - test set and thread count stay as last chosen,
+    several measurements no longer need a restart. Ctrl+C or EOF exit;
+    -y stays a single run with that run's exit code, so scripts don't
+    end up waiting in the menu.
+  - The measurement run is a function of its own that allocates and
+    frees all its buffers; caches, topology and DRAM points are
+    determined once at startup.
+  - The page mode is reset before every run, and the large-page share
+    is rated only on what this run added - otherwise a single 4-KiB
+    fallback would stick for all following runs, and leftovers of
+    earlier runs (e.g. cached thread stacks) would be counted along.
+
+--------------------------------------------------------------------------------
 0.9.0  -  Random kernels per cache level, separate DRAM points, latency core
 --------------------------------------------------------------------------------
   - Random bandwidth measures every level with a kernel of its own and
@@ -182,28 +198,7 @@
     changelog and the README stay in their respective languages.
 
 --------------------------------------------------------------------------------
-0.7.6  -  Summary x5, menu restructured, version number in the summary
---------------------------------------------------------------------------------
-  - New test set [7] Summary x5 measures the summary block five times
-    back-to-back in the same process - its own progress counter, summary
-    block and CSV file per run, showing run-to-run variance at a glance
-    on a machine that looks idle.
-  - Menu restructured: [9] Exit removed (closing the window does the
-    same job), Thread Count moved from [8] to [9], [8] is now
-    unassigned and reserved.
-  - The version number now also appears in the summary, not just the
-    program header - otherwise a screenshot of only the bottom part
-    lacks version context. Header, CSV header and summary draw it from
-    a single constant.
-  - Windows: the process raises itself to ABOVE_NORMAL_PRIORITY_CLASS at
-    startup - lowers the risk of scheduler interruptions during a
-    measurement, no admin rights or persistent system change needed.
-  - Investigated and rejected: Image File Execution Options registry
-    tweaks as a startup script - keyed by filename instead of path,
-    would orphan on every version bump.
-
---------------------------------------------------------------------------------
- Older versions (0.7.5 down to v1.0): see GitHub Releases,
+ Older versions (0.7.6 down to v1.0): see GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - every version since v1.0
  carries this changelog's full notes there.
 --------------------------------------------------------------------------------

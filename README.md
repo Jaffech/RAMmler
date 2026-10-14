@@ -30,8 +30,9 @@ needed if you want to modify the code (see Build at the end).
 
 ## Usage
 
-Double-click `RAMmler.exe` on Windows - the console stays open afterwards
-("Press any key to exit...") so the result remains readable. On Linux,
+Double-click `RAMmler.exe` on Windows. After a run the result stays on
+screen until you press Enter, then the menu returns for the next run -
+test set and thread count stay as last chosen. On Linux,
 make `RAMmler_<version>_linux` executable and open it via right-click
 -> "Open in Console" (wording depends on the file manager). Everything is
 set in the program's menu; the command-line options for scripted runs are
@@ -71,8 +72,10 @@ After the system info, a number-driven menu lets you pick the test scope:
 
 `[1]`-`[10]` switch the test set (the current selection is highlighted in
 green and mirrored in the `Actual Testsettings` block), `[11]` changes the
-thread count, `[0]` starts the run. There is no exit option - closing the
-window does the same.
+thread count, `[0]` starts the run. After the run, Enter brings the menu
+back (screen and scrollback are cleared then - the CSV logs keep the
+result). There is no exit option - closing the window or Ctrl+C does the
+same.
 
 - **Summary x5** repeats the summary measurement 5 times in the same
   process, each with its own summary block and CSV file - useful for
@@ -449,7 +452,8 @@ on Windows); they combine freely, e.g. `-fast 1024`.
 ```
 
 `-y`/`--yes` skips the menu entirely and starts with the test set given
-via `-s`/`--set` (default `all`). For less jitter on a single-threaded run
+via `-s`/`--set` (default `all`); the program exits after that single run
+instead of returning to the menu. For less jitter on a single-threaded run
 you can additionally fix the core (normally unnecessary, since every
 worker is pinned by default):
 ```bash

@@ -3,6 +3,23 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.9.1  -  Zurück ins Menü nach jedem Lauf
+--------------------------------------------------------------------------------
+  - Nach einem Lauf kehrt RAMmler ins Menü zurück, sobald Enter
+    gedrückt wird, statt sich zu beenden - Test-Set und Threadzahl
+    bleiben wie zuletzt gewählt, mehrere Messungen brauchen keinen
+    Neustart mehr. Ctrl+C oder EOF beenden; -y bleibt ein Einzellauf mit
+    dessen Exit-Code, damit Skripte nicht im Menü hängen bleiben.
+  - Der Messlauf ist eine eigene Funktion, die alle Puffer selbst holt
+    und wieder freigibt; Cache, Topologie und DRAM-Punkte werden nur
+    einmal beim Start bestimmt.
+  - Der Seitenmodus wird vor jedem Lauf zurückgesetzt und der Anteil
+    großer Seiten nur aus dem bestimmt, was dieser Lauf hinzugeholt hat -
+    sonst bliebe ein einmaliger 4-KiB-Fallback für alle folgenden Läufe
+    stehen, und Reste früherer Läufe (z. B. gecachte Thread-Stacks)
+    würden mitgezählt.
+
+--------------------------------------------------------------------------------
 0.9.0  -  Random-Kernel je Cache-Ebene, getrennte DRAM-Punkte, Latenz-Kern
 --------------------------------------------------------------------------------
   - Random-Bandbreite misst jede Ebene mit einem eigenen Kernel fester
@@ -185,28 +202,7 @@
     Changelog und README bleiben deutschsprachig.
 
 --------------------------------------------------------------------------------
-0.7.6  -  Summary x5, Menü-Umbau, Versionsnummer in der Zusammenfassung
---------------------------------------------------------------------------------
-  - Neues Testset [7] Summary x5 misst den Summary-Block fünfmal
-    hintereinander im selben Prozess - eigener Fortschritt, Summary-Block
-    und CSV je Durchlauf, zeigt auf einen Blick die Lauf-zu-Lauf-Streuung
-    auf scheinbar ruhigen Maschinen.
-  - Menü umgebaut: [9] Exit entfernt (Fenster schließen erledigt
-    dasselbe), Thread Count von [8] auf [9] verschoben, [8] jetzt
-    unbelegt und reserviert.
-  - Versionsnummer erscheint jetzt auch in der Zusammenfassung, nicht
-    mehr nur im Programmkopf - sonst fehlt bei einem Screenshot des
-    unteren Teils der Versionskontext. Header, CSV-Kopf und
-    Zusammenfassung ziehen sie aus einer einzigen Konstante.
-  - Windows: Prozess hebt sich beim Start auf ABOVE_NORMAL_PRIORITY_CLASS
-    an - senkt das Risiko von Scheduler-Unterbrechungen während einer
-    Messung, ohne Admin-Rechte oder dauerhafte Systemänderung.
-  - Geprüft und verworfen: Image-File-Execution-Options-Registry-Tweaks
-    als Startskript - hängen am Dateinamen statt am Pfad und würden bei
-    jedem Versionssprung verwaisen.
-
---------------------------------------------------------------------------------
- Ältere Versionen (0.7.5 abwärts bis v1.0): siehe GitHub Releases,
+ Ältere Versionen (0.7.6 abwärts bis v1.0): siehe GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - dort trägt jede Version
  seit v1.0 die vollständigen Notes dieses Changelogs.
 --------------------------------------------------------------------------------

@@ -31,9 +31,10 @@ bauen ist nur nötig, wenn man den Code ändern will (siehe Build am Ende).
 
 ## Verwendung
 
-Unter Windows `RAMmler.exe` doppelklicken - das Konsolenfenster bleibt
-danach offen ("Press any key to exit..."), damit das Ergebnis lesbar
-bleibt. Unter Linux `RAMmler_<version>_linux` ausführbar machen und per
+Unter Windows `RAMmler.exe` doppelklicken. Nach einem Lauf bleibt das
+Ergebnis stehen, bis Enter gedrückt wird, danach erscheint wieder das
+Menü für den nächsten Lauf - Test-Set und Threadzahl bleiben wie zuletzt
+gewählt. Unter Linux `RAMmler_<version>_linux` ausführbar machen und per
 Rechtsklick -> "In Konsole öffnen" starten (Bezeichnung je nach
 Dateimanager). Alles wird im Menü des Programms eingestellt; die
 Kommandozeilen-Optionen für Skriptläufe stehen am Ende.
@@ -73,8 +74,10 @@ das sich der Testumfang wählen lässt:
 
 `[1]`-`[10]` wechseln das Test-Set (aktuelle Auswahl wird grün hervorgehoben
 und im `Actual Testsettings`-Block gespiegelt), `[11]` ändert die
-Threadzahl, `[0]` startet den Lauf. Eine Exit-Option gibt es nicht - das
-Fenster zu schließen erledigt dasselbe.
+Threadzahl, `[0]` startet den Lauf. Nach dem Lauf führt Enter zurück ins
+Menü (Bildschirm und Scrollback werden dabei geleert - die CSV-Logs
+behalten das Ergebnis). Eine Exit-Option gibt es nicht - das Fenster zu
+schließen oder Strg+C erledigt dasselbe.
 
 - **Summary x5** wiederholt die Zusammenfassungsmessung 5x im selben
   Prozess, jeweils mit eigenem Summary-Block und eigener CSV-Datei -
@@ -477,7 +480,8 @@ sind vor allem für Skriptläufe gedacht (unter Windows `RAMmler.exe` statt
 ```
 
 `-y`/`--yes` überspringt das Menü komplett und startet direkt mit dem per
-`-s`/`--set` vorgewählten Test-Set (Default `all`). Für weniger Jitter bei
+`-s`/`--set` vorgewählten Test-Set (Default `all`); nach diesem einen Lauf
+endet das Programm, statt ins Menü zurückzukehren. Für weniger Jitter bei
 einem Single-Thread-Lauf lässt sich zusätzlich der Kern festlegen
 (normalerweise unnötig, da jeder Worker ohnehin gepinnt wird):
 ```bash

@@ -1,5 +1,5 @@
 /*
- * RAMmler 0.9.0 - RAM Bandwidth & Latency Benchmark
+ * RAMmler 0.9.1 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy across all test sizes
  *
  * Copyright 2026 Jaffech
@@ -52,7 +52,7 @@
  * as a literal in three places (header, CSV); a version bump that
  * misses one spot would otherwise only surface later, when comparing
  * two runs, not at build time. */
-#define RAMMLER_VERSION "0.9.0"
+#define RAMMLER_VERSION "0.9.1"
 #define BENCH_SEC_DEFAULT  1.5
 static double BENCH_SEC = 1.5;
 #define KB              (1024ULL)
@@ -1269,6 +1269,12 @@ static int      g_alloc_large = -1;
  * moment smaps_rollup describes it alone; page_mode_verify() subtracts
  * this share again when it later rates the bandwidth buffers. */
 static unsigned long long g_lat_thp_bytes = 0;
+/* Large-page bytes the process already held when the run started
+ * (page_state_reset()). smaps_rollup counts the whole process, and
+ * after an earlier run in the same process that includes leftovers
+ * such as cached thread stacks - both ratings below count only what
+ * this run added on top. */
+static unsigned long long g_thp_base = 0;
 #endif
 
 #ifdef _WIN32
@@ -1298,12 +1304,13 @@ static int win_enable_lock_pages(void) {
 }
 
 static void *mem_alloc(size_t bytes) {
-    if (g_large_ready < 0) {
+    if (g_large_ready < 0)
         g_large_ready = win_enable_lock_pages();
-        if (!g_large_ready)
-            snprintf(g_page_note, sizeof(g_page_note),
-                     "large pages need admin + \"Lock pages in memory\"");
-    }
+    /* Checked on every call, not just the first: page_state_reset()
+     * clears the note before each run, the missing privilege stays. */
+    if (!g_large_ready && g_page_note[0] == '\0')
+        snprintf(g_page_note, sizeof(g_page_note),
+                 "large pages need admin + \"Lock pages in memory\"");
     if (g_large_ready) {
         SIZE_T lp = GetLargePageMinimum();
         if (lp > 0) {
@@ -1421,7 +1428,8 @@ static void page_mode_verify(size_t expect_bytes) {
      * ENTIRE process, including THP-backed thread stacks - the ratio
      * can therefore run slightly past the buffer size. */
     unsigned long long huge_b = (unsigned long long)now;
-    huge_b = (huge_b > g_lat_thp_bytes) ? huge_b - g_lat_thp_bytes : 0;
+    unsigned long long other  = g_thp_base + g_lat_thp_bytes;
+    huge_b = (huge_b > other) ? huge_b - other : 0;
     unsigned long long pct = huge_b * 100ULL / (unsigned long long)expect_bytes;
     if (pct > 100) pct = 100;
     g_page_thp_pct = (int)pct;
@@ -1440,6 +1448,24 @@ static void page_mode_verify(size_t expect_bytes) {
                          "partial THP - reduced TLB coverage");
         }
     }
+#endif
+}
+
+/* Forgets the page mode of the previous run before the next one -
+ * the program returns to the menu after a run instead of exiting.
+ * Without it a single 4-KiB fallback would stick for the
+ * rest of the process (g_page_mode = PAGE_SMALL is never overwritten,
+ * the note is only ever set while empty), and the menu would show the
+ * old run's pages instead of "pending". All buffers of the previous
+ * run are freed at this point. */
+static void page_state_reset(void) {
+    g_page_mode    = PAGE_UNKNOWN;
+    g_page_thp_pct = -1;
+    g_page_note[0] = '\0';
+#ifndef _WIN32
+    g_lat_thp_bytes = 0;
+    long long now = thp_bytes_now();
+    g_thp_base = (now > 0) ? (unsigned long long)now : 0;
 #endif
 }
 
@@ -3073,6 +3099,7 @@ static int lat_block_init(size_t bytes, int cpu) {
     long long now = thp_bytes_now();
     if (now >= 0) {
         unsigned long long huge = (unsigned long long)now;
+        huge = (huge > g_thp_base) ? huge - g_thp_base : 0;
         if (huge > (unsigned long long)bytes) huge = (unsigned long long)bytes;
         g_lat_thp_bytes = huge;
         g_lat.thp_pct = (int)(huge * 100ULL / (unsigned long long)bytes);
@@ -3619,10 +3646,10 @@ static void print_menu(TestSet set) {
  * the menu is completely redrawn on every input instead of being
  * appended, otherwise the selection scrolls off screen after switching
  * back and forth several times. IMPORTANT: must only ever be called
- * inside the menu loop. Not a single time after [0] Start Test does it
- * get called again - otherwise test results would be wiped once the
- * run ends, should one (which main() deliberately does not) go back to
- * the menu. */
+ * inside the menu loop. Not a single time between [0] Start Test and
+ * the end of the run does it get called - and back in the menu only
+ * after the user confirmed at wait_return_to_menu(), otherwise the
+ * results would be wiped before anyone could read them. */
 static void clear_screen(void) { printf("\033[2J\033[3J\033[H"); }
 
 /* ─── Progress ────────────────────────────────────────────────────── */
@@ -4503,9 +4530,10 @@ static void raise_process_priority(void) {
 #ifdef _WIN32
 /* Without this, the console window closes immediately after the
  * program ends when started by double-click - the user never sees the
- * result. Called at every exit path in main() (early abort, allocation
- * failure, regular end). Not needed under Linux, since it's usually
- * started from an already-open terminal there. */
+ * result. Called at every exit path in main() (early abort, EOF in the
+ * menu, end of a -y run); an interactive run returns to the menu
+ * instead (wait_return_to_menu()). Not needed under Linux, since it's
+ * usually started from an already-open terminal there. */
 static void win_pause_exit(void) {
     printf(GRAY "\n  Press any key to exit..." RESET);
     fflush(stdout);
@@ -4515,8 +4543,9 @@ static void win_pause_exit(void) {
 
 /* Interactive menu (replaces the old "Start test? [y/N]" prompt) -
  * fully redraws on every input, allows switching the test set via
- * [1]-[N_SETS], Thread Count via [N_SETS+1], starts via [0]. Return
- * value: 1 = start test, 0 = exit or EOF.
+ * [1]-[N_SETS], Thread Count via [N_SETS+1], starts via [0]. Entered
+ * again after every run, with the last set and thread count kept.
+ * Return value: 1 = start test, 0 = EOF.
  * EOF handling isn't a nice-to-have: without it, fgets() would return
  * 0 bytes indefinitely with closed/redirected stdin (e.g.
  * `./RAMmler < /dev/null`, pipes, CI runs without a TTY) - the loop
@@ -4586,6 +4615,622 @@ static int menu_loop(size_t max_mb, const CacheInfo *cache, const Topology *topo
         }
         /* else: out-of-range digit - ignored, menu redraws */
     }
+}
+
+/* After a run the results stay on screen until the user confirms -
+ * the menu redraw that follows clears screen AND scrollback
+ * (clear_screen()), so this prompt is the last moment to read or
+ * screenshot them; the CSV files keep them either way. Reads up to the
+ * end of the line, so overlong input doesn't spill into the menu as a
+ * selection. Return value: 1 = back to the menu, 0 = EOF. */
+static int wait_return_to_menu(void) {
+    char line[64];
+    printf(BOLD YELLOW "\n  Press Enter to return to the menu" RESET
+           GRAY "  (Ctrl+C exits)" RESET);
+    fflush(stdout);
+    do {
+        if (!fgets(line, sizeof(line), stdin)) return 0;
+    } while (!strchr(line, '\n'));
+    return 1;
+}
+
+/* One complete run of the selected test set: allocation, measurement,
+ * output and CSV logging, all buffers freed again at the end. Moved
+ * out of main() so the program can return to the menu after a run
+ * instead of exiting - everything detected once at startup (caches,
+ * topology, the DRAM points) comes in as parameters, everything the
+ * run itself sets up lives and dies in here. Return value: 0 = run
+ * finished, 1 = allocation failed (message already printed). */
+static int run_test(TestSet set, const CacheInfo *cache, const CacheInfo *lat_cache,
+                    const Topology *topo, int threads, int threads_manual,
+                    size_t max_mb, size_t max_size, int write_logs,
+                    size_t dram_target, int dram_valid, size_t lat_dram,
+                    const size_t lat_sz[SUM_ROWS]) {
+    /* Loaded Latency, R/W Ratio Sweep and Chain Sweep are standalone
+     * modes: they
+     * skip the classic sweep table / 5-row summary / sum_progress_steps()
+     * entirely (that machinery is shaped for run_seq/run_rnd/run_lat +
+     * SUM_ROWS and doesn't fit an injection-level or ratio sweep), and
+     * allocate/free their own buffers instead of the buf_a/buf_b pair
+     * below. Dispatched here, before any of that classic-mode state is
+     * built. */
+    if (set == SET_LOADLAT) {
+        run_loaded_latency_mode(cache, topo, dram_target, dram_valid, lat_dram);
+        return 0;
+    }
+    if (set == SET_CHAINS) {
+        run_chain_sweep_mode(cache, topo, threads, dram_target, dram_valid, max_size);
+        return 0;
+    }
+    if (set == SET_RWMIX) {
+        run_rw_ratio_mode(topo, threads, dram_target, dram_valid);
+        return 0;
+    }
+
+    int run_seq = (set == SET_ALL || set == SET_SEQ || set == SET_DRAM
+                   || set == SET_SUM || set == SET_SUM5);
+    int run_rnd = (set == SET_ALL || set == SET_RND || set == SET_DRAM
+                   || set == SET_SUM || set == SET_SUM5);
+    int run_lat = (set == SET_ALL || set == SET_LAT || set == SET_DRAM
+                   || set == SET_SUM || set == SET_SUM5);
+    /* DRAM Only restricts both the sweep table AND the latency curve
+     * to the last point still classified as L1/L2/L3 plus all
+     * following DRAM points (dram_range_start()), and the summary to
+     * the DRAM/DRAM-NT row - L1/L2/L3 are skipped there.
+     * run_seq/run_rnd/run_lat all stay set, since every metric should
+     * still run in the DRAM range just like in All Tests, just not
+     * over the full size range. */
+    int dram_only = (set == SET_DRAM);
+    /* Summary Only and Summary x5 skip the sweep table and latency
+     * curve entirely - only the summary is measured (five times back
+     * to back for x5, see repeat_count below). run_seq/run_rnd/run_lat
+     * stay set because the summary needs all three metric types;
+     * run_sweep separately controls whether the TEST_SIZES/LAT_SIZES
+     * loops run at all. */
+    int run_sweep = (set != SET_SUM && set != SET_SUM5);
+    /* [7] Summary x5: measures the same summary block multiple times
+     * back to back in the same process instead of making the user
+     * manually restart the program five times - e.g. to see how much
+     * individual runs still vary on a supposedly quiet machine. All
+     * other test sets measure exactly once. */
+    int repeat_count = (set == SET_SUM5) ? SUM_REPEAT_COUNT : 1;
+
+    /* The latency block comes first, before buf_a/buf_b (see
+     * lat_block_init()). It is sized for the largest latency point this
+     * run will measure: the summary rows and, if the curve runs, its
+     * largest size within the limit. */
+    if (run_lat) {
+        size_t need = 0;
+        if (!dram_only)
+            for (int l = 0; l < 3; l++) if (lat_sz[l] > need) need = lat_sz[l];
+        if (dram_valid && lat_sz[3] > need) need = lat_sz[3];
+        if (run_sweep)
+            for (int i = 0; i < N_LAT; i++)
+                if (LAT_SIZES[i] <= max_size && LAT_SIZES[i] > need) need = LAT_SIZES[i];
+        if (need > 0 && !lat_block_init(need, topo->lat_cpu)) {
+            fprintf(stderr,"Allocation failed (latency buffer, %zu MiB).\n"
+                    "Use a smaller limit: ./RAMmler <MiB>\n", (size_t)(need / MB));
+            return 1;
+        }
+    }
+
+    /* Buffers are only allocated if Sequential or Random tests run at
+     * all - in Latency-Only mode the latency block above is all that's
+     * needed; the 2x buffer size otherwise reserved here (default: 2x
+     * 2 GiB) would go completely unused and would needlessly restrict
+     * that mode on RAM-constrained systems. free(NULL) is harmless, so
+     * no special case is needed at the end. */
+    char *buf_a = NULL, *buf_b = NULL;
+    if (run_seq || run_rnd) {
+        buf_a = (char *)mem_alloc(max_size);
+        buf_b = (char *)mem_alloc(max_size);
+        if (!buf_a || !buf_b) {
+            fprintf(stderr,"Allocation failed (%zu MiB).\n"
+                    "Use a smaller limit: ./RAMmler <MiB>\n", max_mb);
+            mem_free(buf_a, max_size); mem_free(buf_b, max_size);
+            lat_block_free();
+            return 1;
+        }
+        memset(buf_a, 0xAA, max_size);
+        memset(buf_b, 0x55, max_size);
+        /* Only after filling: under Linux the kernel decides whether a
+         * region gets large pages when it's actually faulted in. */
+        page_mode_verify(2 * max_size);
+    } else {
+        /* Latency-Only mode: the latency block is the only buffer, so
+         * the Pages line of the system block describes it. Never call
+         * page_mode_verify() with expect_bytes=0 instead - that would
+         * trivially satisfy its comparison and ALWAYS report "large
+         * pages" (0 >= 0 always holds). */
+        g_page_mode    = g_lat.mode;
+        g_page_thp_pct = g_lat.thp_pct;
+#ifndef _WIN32
+        if (g_lat.mode == PAGE_SMALL && g_page_note[0] == '\0')
+            snprintf(g_page_note, sizeof(g_page_note), "%s",
+                     g_lat.thp_pct == 0
+                     ? "THP not granted - check "
+                       "/sys/kernel/mm/transparent_hugepage/enabled"
+                     : "partial THP - reduced TLB coverage");
+#endif
+    }
+
+    /* DRAM Only: the sweep table and latency curve only start at the
+     * last point still classified as L1/L2/L3 (reference for the
+     * transition), followed by all DRAM points. In every other mode
+     * the start index is 0 - no restriction. */
+    int dram_start     = dram_only ? dram_range_start(TEST_SIZES, N_SIZES, cache) : 0;
+    int lat_dram_start = dram_only ? dram_range_start(LAT_SIZES,  N_LAT,   cache) : 0;
+
+    /* Number of latency sizes actually measured - print_latency()
+     * silently skips LAT_SIZES entries above max_size (and, since
+     * 0.7.4, below lat_dram_start) with no progress() call, so a flat
+     * N_LAT would keep the counter from ever fully reaching [N/N]. */
+    int n_lat_valid = 0;
+    if (run_sweep)
+        for (int i = 0; i < N_LAT; i++)
+            if (LAT_SIZES[i] <= max_size && i >= lat_dram_start) n_lat_valid++;
+
+    /* Steps of the sweep table. Sequential is three per size; random
+     * depends on the row, because rows within L1 aren't measured - the
+     * same sweep_rnd_sets() call decides that here and in the loop. */
+    int sweep_steps = 0;
+    if (run_sweep)
+        for (int i = 0; i < N_SIZES; i++) {
+            if (TEST_SIZES[i] > max_mb*MB || i < dram_start) continue;
+            if (run_seq) sweep_steps += 3;
+            if (run_rnd) {
+                WorkPlan plan;
+                const RndSet *ks, *ksc;
+                plan_split(&plan, TEST_SIZES[i], (threads > 1) ? threads : 1, topo);
+                sweep_rnd_sets(&plan, topo, cache, &ks, &ksc);
+                sweep_steps += (ks ? 2 : 0) + (ksc ? 1 : 0);
+            }
+        }
+    /* sum_progress_steps() exactly mirrors the level logic of the
+     * measurement loop (see there) - up to 0.7.3 a flat formula
+     * assumed four equally costly levels and thereby overlooked the
+     * DRAM-NT row as a fifth, partially measured level. */
+    int sum_steps = sum_progress_steps(cache, topo, threads, max_size,
+                                       dram_target, dram_valid,
+                                       run_seq, run_rnd, run_lat, dram_only);
+    g_total = sweep_steps + (run_lat ? n_lat_valid : 0) + sum_steps;
+
+    /* Encloses measurement, output, and CSV logging of one complete
+     * run - exactly one pass for every test set except Summary x5.
+     * g_done and the spread bookkeeping (spread_reset()) must restart
+     * PER PASS, otherwise the progress counter and stability message
+     * would be skewed from the second run on - the former would run
+     * past g_total, the latter would show cumulative instead of
+     * per-run values. buf_a/buf_b, cache/topology detection, and the
+     * dram_target/g_total computed above stay unchanged across
+     * all passes - only values that genuinely need to be remeasured
+     * get reset. */
+    for (int rep = 0; rep < repeat_count; rep++) {
+        g_done = 0;
+        spread_reset();
+        if (repeat_count > 1)
+            printf(BOLD WHITE "  Run %d/%d\n" RESET, rep + 1, repeat_count);
+
+        BWRow rows[N_SIZES];
+
+        for (int i = 0; i < N_SIZES; i++) {
+            size_t sz = TEST_SIZES[i];
+            rows[i].valid = 0;
+            /* All metric fields explicitly set to -1.0, not left
+             * uninitialized - the summary reads these fields
+             * regardless of the test set and must be able to cleanly
+             * recognize "not measured" (see the BWRow definition
+             * above). */
+            rows[i].seq_read = rows[i].seq_write = rows[i].seq_copy = -1.0;
+            rows[i].rnd_read = rows[i].rnd_write = rows[i].rnd_copy = -1.0;
+            if (!run_sweep) continue;
+            if (sz > max_mb*MB) continue;
+            if (i < dram_start) continue;
+            rows[i].valid = 1;
+            char szlbl[16]; fmt_size(szlbl, sz);
+
+            /* Multi-threading applies to all cache levels including L1/L2
+             * (default behavior since v4.6, previously only above L2 with
+             * an optional -a flag). L1/L2 are per-core private resources,
+             * but an aggregate multi-core value ("N cores simultaneously
+             * deliver L1-resident throughput") is its own valid metric -
+             * just a different one from "throughput of a single core". */
+            int t = (threads > 1) ? threads : 1;
+            WorkPlan plan;
+            plan_split(&plan, sz, t, topo);
+
+            if (run_seq) {
+                progress("Sequential","Read",  szlbl); rows[i].seq_read  = run_read_plan (&plan, seq_read_bench,  NULL, buf_a);
+                progress("Sequential","Write", szlbl); rows[i].seq_write = run_write_plan(&plan, seq_write_bench, NULL, buf_a);
+                progress("Sequential","Copy",  szlbl); rows[i].seq_copy  = run_copy_plan (&plan, seq_copy_bench,  NULL, buf_b, buf_a);
+            }
+            if (run_rnd) {
+                /* The prep function builds the pointer chains before the
+                 * start barrier - the build is preparation, not
+                 * measurement. Which kernels a row gets, and whether it
+                 * is measured at all, follows from the working set per
+                 * core (sweep_rnd_sets()). */
+                const RndSet *ks, *ksc;
+                sweep_rnd_sets(&plan, topo, cache, &ks, &ksc);
+                if (ks) {
+                    progress("Random",    "Read",  szlbl); rows[i].rnd_read  = run_read_plan (&plan, ks->rd, ks->rd_prep, buf_a);
+                    progress("Random",    "Write", szlbl); rows[i].rnd_write = run_write_plan(&plan, ks->wr, ks->wr_prep, buf_a);
+                }
+                if (ksc) {
+                    progress("Random",    "Copy",  szlbl); rows[i].rnd_copy  = run_copy_plan (&plan, ksc->cp, ksc->cp_prep, buf_b, buf_a);
+                }
+            }
+        }
+
+        /* ─── Summary: level-specific measurement ─────────────────────────
+         *
+         * The sweep table above splits a total size S across T threads,
+         * each getting S/T. That's correct for DRAM, but fundamentally
+         * wrong for L1 and L2: both caches are private per core, so S/T
+         * and not S determines which level gets measured. That's why the
+         * summary has measured independently since v6.0.
+         *
+         * 0.7.0 fixes three things about this:
+         *   1. The private levels run with one thread per PHYSICAL core
+         *      instead of per logical one. Two SMT siblings each with a
+         *      cache-sized buffer overbook L1/L2 by a factor of two and
+         *      thereby measure the next level up - on the 9950X3D this is
+         *      why the L2 row came in BELOW the L3 row.
+         *   2. The measurement is taken at 75% of the level size instead of
+         *      100%, i.e. below the capacity limit (see LEVEL_FILL_*).
+         *   3. L3 is distributed proportionally across the domains, each
+         *      at 75% of its own size (see plan_l3).
+         *
+         * Strategy per level:
+         *   L1, L2   private buffer per physical core, aggregate = sum
+         *            (the model used by AIDA64 and Intel MLC)
+         *   L3       75% of each domain's own L3, distributed across that
+         *            domain's cores - L3 is genuinely split per CCD
+         *   DRAM     shared buffer at 16x aggregate L3 size (latency: 8x)
+         *   DRAM NT  the same point with non-temporal stores, write and
+         *            copy only */
+        /* Five rows instead of four since 0.7.0: DRAM-NT is added as its
+         * own measurement point (explained at seq_write_nt_pass). */
+        SumRow sum[SUM_ROWS];
+        for (int l = 0; l < SUM_ROWS; l++) {
+            sum[l].bw.valid = 0;
+            sum[l].bw.seq_read = sum[l].bw.seq_write = sum[l].bw.seq_copy = -1.0;
+            sum[l].bw.rnd_read = sum[l].bw.rnd_write = sum[l].bw.rnd_copy = -1.0;
+            sum[l].lat = -1.0; sum[l].size = 0; sum[l].threads = 0;
+            sum[l].lat_size = lat_sz[l];
+            sum[l].priv = (l < 2); sum[l].valid = 0;
+        }
+        /* 75% of the level size instead of exactly 100% (see
+         * LEVEL_FILL_*). L1/L2 are sizes PER THREAD, L3/DRAM total sizes. */
+        sum[0].size = level_target(cache->l1);
+        sum[1].size = level_target(cache->l2);
+        sum[2].size = 0;              /* determined by plan_l3() */
+        sum[3].size = dram_target;
+        sum[4].size = dram_target;
+
+        {
+            int base_t = (threads > 1) ? threads : 1;
+            const char *lvlname[SUM_ROWS] = { "Summary L1", "Summary L2",
+                                              "Summary L3", "Summary DRAM",
+                                              "Summary DRAM NT" };
+            WorkPlan l3plan, l3cplan;
+            int l3_ok = plan_l3(&l3plan, cache, topo, base_t, max_size, 0);
+            if (l3_ok) sum[2].size = l3plan.total;
+            /* Copy needs src and dst at once, so each buffer only gets
+             * half the level budget - see plan_l3(). sum[2].size stays
+             * the read/write total: it names the working set of the
+             * row, and that is unchanged at 75% of L3. */
+            int l3c_ok = plan_l3(&l3cplan, cache, topo, base_t, max_size, 1);
+
+            for (int l = 0; l < SUM_ROWS; l++) {
+                /* DRAM Only shows only the DRAM/DRAM-NT row in the
+                 * summary - must be exactly the same condition as in
+                 * sum_progress_steps(), otherwise the progress counter
+                 * drifts apart again. */
+                if (dram_only && l < 3) continue;
+                if (l >= 3 && !dram_valid) continue;
+                if (l == 2 && !l3_ok && !run_lat) continue;
+                /* Same condition as in sum_progress_steps(): L1 has no
+                 * random columns, so with random alone there is nothing
+                 * to measure in this row. */
+                if (l == 0 && !run_seq && !run_lat) continue;
+                /* Without a valid L3 plan the row only carries latency;
+                 * the size stays set so the loop doesn't skip it. */
+                if (l == 2 && !l3_ok) sum[2].size = level_target(cache->l3);
+                size_t sz = sum[l].size;
+                if (sz == 0) continue;
+
+                WorkPlan plan, cplan;
+                plan.n = 0; cplan.n = 0;
+                int bw_ok = 1;
+                /* Separate plan for Copy on the cache levels: buf_a and
+                 * buf_b each hold half the level size, so src plus dst
+                 * together stay at the 75% fill the row is named after.
+                 * Up to 0.8.4 both buffers held the full size, which
+                 * put Copy at 150% of the level - every Copy column of
+                 * the summary was therefore measuring one level down
+                 * (visible on hybrid Intel: L1 Copy came in BELOW L1
+                 * Write, which no cache can do). DRAM and DRAM NT keep
+                 * the full plan: the 75% rule binds where there is a
+                 * capacity, and DRAM has none. */
+                int cplan_ok = 0;
+                if (run_seq || run_rnd) {
+                    if (l < 2) {
+                        plan_private(&plan, sz, base_t, topo, max_size);
+                        if (plan.n <= 0) bw_ok = 0;
+                        /* Rounded down to 64 bytes like level_target()
+                         * itself - halving an aligned size can land on
+                         * a half cache line otherwise. */
+                        plan_private(&cplan, (sz / 2) & ~(size_t)63,
+                                     base_t, topo, max_size);
+                    } else if (l == 2) {
+                        if (!l3_ok) bw_ok = 0;
+                        else plan = l3plan;
+                        if (l3_ok && l3c_ok) cplan = l3cplan;
+                    } else {
+                        if (sz > max_size) bw_ok = 0;
+                        else plan_split(&plan, sz, base_t, topo);
+                        cplan = plan;
+                    }
+                    /* A diverging thread count would make the Copy
+                     * value incomparable to Read/Write in the same row;
+                     * the cell then stays empty. Deliberately without
+                     * touching bw_ok - the progress() call happens
+                     * either way, otherwise the counter would drift
+                     * apart from sum_progress_steps(). */
+                    cplan_ok = (bw_ok && cplan.n > 0 && cplan.n == plan.n);
+                } else {
+                    bw_ok = 0;
+                }
+                if (!bw_ok && !run_lat) continue;
+                sum[l].threads  = bw_ok ? plan.n : 0;
+                sum[l].valid    = 1;
+                sum[l].bw.valid = bw_ok;
+
+                char szlbl[16]; fmt_size_precise(szlbl, sz);
+                /* The NT row measures only Write and Copy: there's no
+                 * meaningful non-temporal load on normally cached memory
+                 * (movntdqa only affects write-combining pages), and
+                 * random/latency are unaffected by store semantics. */
+                if (run_seq && bw_ok && l == 4) {
+                    progress(lvlname[l], "Write", szlbl);
+                    sum[l].bw.seq_write = run_write_plan(&plan, seq_write_nt_bench, NULL, buf_a);
+                    progress(lvlname[l], "Copy",  szlbl);
+                    sum[l].bw.seq_copy  = run_copy_plan (&plan, seq_copy_nt_bench,  NULL, buf_b, buf_a);
+                } else if (run_seq && bw_ok) {
+                    progress(lvlname[l], "Read",  szlbl);
+                    sum[l].bw.seq_read  = run_read_plan (&plan, seq_read_bench,  NULL, buf_a);
+                    progress(lvlname[l], "Write", szlbl);
+                    sum[l].bw.seq_write = run_write_plan(&plan, seq_write_bench, NULL, buf_a);
+                    progress(lvlname[l], "Copy",  szlbl);
+                    sum[l].bw.seq_copy  = cplan_ok
+                        ? run_copy_plan (&cplan, seq_copy_bench, NULL, buf_b, buf_a)
+                        : -1.0;
+                }
+                /* Random: no L1 (it has no random bandwidth of its own,
+                 * see the kernel section), register kernels on the
+                 * private L2, the 32-chain set on the shared levels. */
+                if (run_rnd && bw_ok && l != 4 && l != 0) {
+                    const RndSet *ks = (l == 1) ? &RND_SET_PRIV : &RND_SET_SHARED;
+                    progress(lvlname[l], "RRead",  szlbl);
+                    sum[l].bw.rnd_read  = run_read_plan (&plan, ks->rd, ks->rd_prep, buf_a);
+                    progress(lvlname[l], "RWrite", szlbl);
+                    sum[l].bw.rnd_write = run_write_plan(&plan, ks->wr, ks->wr_prep, buf_a);
+                    progress(lvlname[l], "RCopy",  szlbl);
+                    sum[l].bw.rnd_copy  = cplan_ok
+                        ? run_copy_plan (&cplan, ks->cp, ks->cp_prep, buf_b, buf_a)
+                        : -1.0;
+                }
+                if (run_lat && l != 4) {
+                    /* Latency is single-threaded by definition and runs
+                     * on the latency core, at sizes of its own (lat_sz):
+                     * 75% of that core's L1 and L2, 75% of ONE L3 domain
+                     * (a single thread only sees its own, not the sum
+                     * over all of them), and a DRAM point that doesn't
+                     * grow with the bandwidth one. */
+                    char latlbl[16]; fmt_size_precise(latlbl, lat_sz[l]);
+                    progress(lvlname[l], "Latency", latlbl);
+                    sum[l].lat = bench_latency_pinned(lat_sz[l]);
+                }
+            }
+        }
+
+        printf("\033[2K\r");
+
+        if (run_seq && run_sweep) print_bw_section("Sequential Bandwidth  (full-stream, copy = read+write)", rows, 1, cache);
+        if (run_rnd && run_sweep) print_bw_section("Random Bandwidth  (pointer chase, 64 B per access, copy = read+write)", rows, 0, cache);
+        double lats[N_LAT];
+        if (run_lat && run_sweep) {
+            print_latency(max_size, lats, lat_cache, lat_dram_start);
+        } else {
+            /* Read by the summary regardless of the test set -
+             * explicitly set to -1.0 instead of left uninitialized,
+             * otherwise random stack contents would get interpreted as
+             * a latency value. */
+            for (int i = 0; i < N_LAT; i++) lats[i] = -1.0;
+        }
+
+        /* Summary - system info is printed again here, so a screenshot of
+         * just this lower part (without having to scroll back up to the
+         * program start) still shows full hardware context. */
+        sep(1, 80);
+        print_sysinfo(max_mb, cache, threads, threads_manual, topo, 0);
+        printf(BOLD WHITE "  Summary  " GRAY
+               "(L1/L2: private buffer per core, L3/DRAM: shared, "
+               "%d%% of cache size)\n" RESET,
+               100 * LEVEL_FILL_NUM / LEVEL_FILL_DEN);
+        sep(0, 80);
+
+        /* have_bw/have_lat stay separate because in Latency-Only mode
+         * there are no bandwidth values, but the level should still
+         * appear - and vice versa. */
+        int have_bw[SUM_ROWS], have_lat[SUM_ROWS], have[SUM_ROWS];
+        for (int l = 0; l < SUM_ROWS; l++) {
+            have_bw[l]  = sum[l].valid && sum[l].bw.valid && (run_seq || run_rnd);
+            have_lat[l] = sum[l].valid && (sum[l].lat >= 0);
+            have[l]     = have_bw[l] || have_lat[l];
+        }
+        /* The NT row measures only Sequential Write and Copy - without
+         * sequential tests it has no content. */
+        if (!run_seq) have[4] = have_bw[4] = have_lat[4] = 0;
+
+        /* @Size names the bandwidth buffer; a row that only carries a
+         * latency value (Latency Only, or L3 without a valid plan)
+         * shows the size its latency was measured at instead. */
+        char used[SUM_ROWS][16];
+        for (int l = 0; l < SUM_ROWS; l++) {
+            used[l][0] = 'n'; used[l][1] = '/'; used[l][2] = 'a'; used[l][3] = '\0';
+            if (have_bw[l])       fmt_size_precise(used[l], sum[l].size);
+            else if (have_lat[l]) fmt_size_precise(used[l], sum[l].lat_size);
+        }
+
+        /* Both header AND data rows use the same run_seq/run_rnd/run_lat
+         * condition for column selection, otherwise the columns would
+         * shift against each other. Unmeasured column groups are
+         * omitted entirely instead of being padded with "n/a". */
+        printf(GRAY "  %-9s%-9s" RESET BOLD, "", "@Size");
+        if (run_seq) printf("%-10s%-10s%-10s", "SeqRead", "SeqWrite", "SeqCopy");
+        if (run_rnd) printf("%-10s%-10s%-10s", "RndRead", "RndWrite", "RndCopy");
+        if (run_lat) printf("%-9s", "Latency");
+        printf(RESET "\n");
+        sep(0, 80);
+        for (int l = 0; l < SUM_ROWS; l++) {
+            if (!have[l]) continue;
+            const BWRow *r = have_bw[l] ? &sum[l].bw : NULL;
+            const char *col = sum_color[l];
+            double lat = sum[l].lat;
+            printf("  %s%-9s" RESET GRAY "%-9s" RESET, col, sum_name[l], used[l]);
+            if (run_seq) {
+                /* Check individual fields instead of the whole group: the
+                 * NT row has Write and Copy, but no Read. */
+                if (r && r->seq_read  >= 0) printf("%s%7.1f   " RESET, col, r->seq_read);
+                else                        printf(GRAY "%7s   " RESET, "-");
+                if (r && r->seq_write >= 0) printf("%s%7.1f   " RESET, col, r->seq_write);
+                else                        printf(GRAY "%7s   " RESET, "-");
+                if (r && r->seq_copy  >= 0) printf("%s%7.1f   " RESET, col, r->seq_copy);
+                else                        printf(GRAY "%7s   " RESET, "-");
+            }
+            if (run_rnd) {
+                if (r && r->rnd_read  >= 0) printf("%s%7.1f   " RESET, col, r->rnd_read);
+                else                        printf(GRAY "%7s   " RESET, "-");
+                if (r && r->rnd_write >= 0) printf("%s%7.1f   " RESET, col, r->rnd_write);
+                else                        printf(GRAY "%7s   " RESET, "-");
+                if (r && r->rnd_copy  >= 0) printf("%s%7.1f   " RESET, col, r->rnd_copy);
+                else                        printf(GRAY "%7s   " RESET, "-");
+            }
+            if (run_lat) {
+                if (lat >= 0) printf("%s%6.1f ns\n" RESET, col, lat);
+                else          printf(GRAY "       -\n" RESET);
+            } else {
+                printf("\n");
+            }
+        }
+        if (run_seq || run_rnd) {
+            /* The multiple is only named where it was actually reached -
+             * a small size limit caps the point below it. */
+            char dram_note[64];
+            if (!have_bw[3])
+                snprintf(dram_note, sizeof(dram_note), "DRAM = n/a");
+            else if (dram_target == cache->l3_total * DRAM_BW_X_L3)
+                snprintf(dram_note, sizeof(dram_note), "DRAM = %dx total L3 = %s",
+                         DRAM_BW_X_L3, used[3]);
+            else
+                snprintf(dram_note, sizeof(dram_note),
+                         "DRAM = %s (size limit, below %dx total L3)",
+                         used[3], DRAM_BW_X_L3);
+            /* DRAM Only doesn't measure L1/L2 at all - "aggregated over
+             * 0 cores" would be misleading, so the addition is omitted
+             * entirely in that case. */
+            if (have_bw[0] || have_bw[1]) {
+                int priv_t = sum[0].threads > 0 ? sum[0].threads : sum[1].threads;
+                printf(GRAY "  (Bandwidth in GB/s, copy counted as read+write  |  "
+                       "L1/L2 aggregated over %d core%s  |  %s)\n" RESET,
+                       priv_t, priv_t == 1 ? "" : "s", dram_note);
+            } else {
+                printf(GRAY "  (Bandwidth in GB/s, copy counted as read+write  |  "
+                       "%s)\n" RESET, dram_note);
+            }
+            if (run_rnd)
+                printf(GRAY "  (Random: pointer chase, 64 B counted per access%s)\n" RESET,
+                       have[0] ? "  |  L1 is not measured, it has no random "
+                                 "bandwidth of its own" : "");
+            if (have[4])
+                printf(GRAY "  (DRAM NT: non-temporal stores, no "
+                       "read-for-ownership - the figure AIDA64 reports)\n" RESET);
+        }
+        /* Latency has sizes, a core and a page mode of its own; without
+         * this line none of the three would be visible, and all three
+         * move the figures (see lat_block_init()). */
+        {
+            int any_lat = 0;
+            for (int l = 0; l < SUM_ROWS; l++) if (have_lat[l]) any_lat = 1;
+            if (run_lat && any_lat) {
+                char cpu[24];
+                if (g_lat.cpu >= 0) snprintf(cpu, sizeof(cpu), "CPU %d", g_lat.cpu);
+                else                snprintf(cpu, sizeof(cpu), "not pinned");
+                printf(GRAY "  (Latency in ns, one thread on %s  |  ", cpu);
+                int first = 1;
+                for (int l = 0; l < 4; l++) {
+                    if (!have_lat[l]) continue;
+                    char lz[16]; fmt_size_precise(lz, sum[l].lat_size);
+                    const char *lzp = lz; while (*lzp == ' ') lzp++;
+                    printf("%s%s %s", first ? "" : ", ", sum_name[l], lzp);
+                    if (l == 3 && lat_dram == cache->l3_total * DRAM_LAT_X_L3)
+                        printf(" = %dx total L3", DRAM_LAT_X_L3);
+                    first = 0;
+                }
+                printf("  |  buffer on %s)\n" RESET, lat_pages_str());
+                if (g_lat.mode != PAGE_LARGE)
+                    printf(YELLOW "  (Latency buffer is not on large pages - the latency "
+                           "figures include TLB misses and are only comparable to "
+                           "runs with the same page mode)\n" RESET);
+            }
+        }
+        if (run_seq || run_rnd) {
+            /* Spread of the measurement windows, summarized across all
+             * points (interquartile range of the thread aggregate, see
+             * bench_note_spread). The median sits at 1 to 2% on a quiet
+             * machine; from SPREAD_WARN_PCT on, something changed over
+             * time during the measurement - varying external load,
+             * clock changes, thermal throttling. The worst point is
+             * included as its location, since the warning isn't
+             * traceable without it. */
+            int sp = spread_typical();
+            if (sp >= SPREAD_WARN_PCT)
+                printf(YELLOW "  (Run stability: typical window spread %d%% (IQR "
+                       "over %d points), worst %d%% at %s - something varied "
+                       "during the run, re-run before using these figures)\n" RESET,
+                       sp, g_spread_n, g_spread_max_pct,
+                       g_spread_where[0] ? g_spread_where : "an unnamed point");
+        }
+
+
+        /* Logging happens only here: all values are available, the
+         * on-screen output is complete. A failure is reported but doesn't
+         * end the run with an error code - the measurement itself
+         * succeeded and is shown in the terminal. */
+        if (write_logs) {
+            char p_sum[512], p_full[512];
+            int ok = csv_write_logs(rows, lats, sum, cache, lat_cache, topo, threads,
+                                    threads_manual, set, max_mb,
+                                    run_seq, run_rnd, run_lat, run_sweep,
+                                    p_sum, sizeof(p_sum), p_full, sizeof(p_full));
+            printf("\n");
+            if (p_sum[0])  printf(GRAY "  Summary log   " RESET CYAN "%s\n" RESET, p_sum);
+            if (p_full[0]) printf(GRAY "  Complete log  " RESET CYAN "%s\n" RESET, p_full);
+            if (!ok)
+                printf(RED "  Could not write all log files" RESET GRAY
+                       " (check write permissions in the current directory)\n" RESET);
+        }
+
+        printf(GRAY DIM
+               "\n  Tip: for command-line flags & performance tips, see the README\n" RESET);
+        sep(1, 80);
+    }
+
+    mem_free(buf_a, max_size); mem_free(buf_b, max_size);
+    lat_block_free();
+    return 0;
 }
 
 /* ─── main ───────────────────────────────────────────────────────── */
@@ -4724,630 +5369,48 @@ int main(int argc, char *argv[]) {
     /* Menu vs. scripted operation: -y skips the interactive menu and
      * starts directly with the test set chosen via -s (or SET_ALL by
      * default) - e.g. "-y -s rnd" for a fully automated Random-Only run
-     * with no interaction. Without -y, menu_loop() decides both the
-     * set and whether to start at all (EOF, e.g. Ctrl+D, exits cleanly
-     * here without any buffer ever being allocated - since 0.7.6 the
-     * only way out of the menu besides [0] Start Test, since a
-     * dedicated Exit menu item was removed). Since menu_loop() draws
-     * the header+sysinfo itself, they're printed manually once here in
-     * scripted mode (-y) - otherwise automated runs would have no
-     * hardware context in the output at all. */
-    if (skip_menu) {
-        print_header();
-        print_sysinfo(max_mb, &cache, threads, threads_manual, &topo, 1);
-        print_testsettings(set);
-        printf("\n");
-    } else {
-        int hw_threads = detect_core_count();
-        if (hw_threads < 1) hw_threads = 1;
-        if (!menu_loop(max_mb, &cache, &topo, &threads, &threads_manual, hw_threads, &set)) {
-#ifdef _WIN32
-            win_pause_exit();
-#endif
-            return 0;
-        }
-        printf("\n");
-    }
-
-    /* Loaded Latency, R/W Ratio Sweep and Chain Sweep are standalone
-     * modes: they
-     * skip the classic sweep table / 5-row summary / sum_progress_steps()
-     * entirely (that machinery is shaped for run_seq/run_rnd/run_lat +
-     * SUM_ROWS and doesn't fit an injection-level or ratio sweep), and
-     * allocate/free their own buffers instead of the buf_a/buf_b pair
-     * below. Dispatched here, before any of that classic-mode state is
-     * built. */
-    if (set == SET_LOADLAT) {
-        run_loaded_latency_mode(&cache, &topo, dram_target, dram_valid, lat_dram);
-#ifdef _WIN32
-        win_pause_exit();
-#endif
-        return 0;
-    }
-    if (set == SET_CHAINS) {
-        run_chain_sweep_mode(&cache, &topo, threads, dram_target, dram_valid, max_size);
-#ifdef _WIN32
-        win_pause_exit();
-#endif
-        return 0;
-    }
-    if (set == SET_RWMIX) {
-        run_rw_ratio_mode(&topo, threads, dram_target, dram_valid);
-#ifdef _WIN32
-        win_pause_exit();
-#endif
-        return 0;
-    }
-
-    int run_seq = (set == SET_ALL || set == SET_SEQ || set == SET_DRAM
-                   || set == SET_SUM || set == SET_SUM5);
-    int run_rnd = (set == SET_ALL || set == SET_RND || set == SET_DRAM
-                   || set == SET_SUM || set == SET_SUM5);
-    int run_lat = (set == SET_ALL || set == SET_LAT || set == SET_DRAM
-                   || set == SET_SUM || set == SET_SUM5);
-    /* DRAM Only restricts both the sweep table AND the latency curve
-     * to the last point still classified as L1/L2/L3 plus all
-     * following DRAM points (dram_range_start()), and the summary to
-     * the DRAM/DRAM-NT row - L1/L2/L3 are skipped there.
-     * run_seq/run_rnd/run_lat all stay set, since every metric should
-     * still run in the DRAM range just like in All Tests, just not
-     * over the full size range. */
-    int dram_only = (set == SET_DRAM);
-    /* Summary Only and Summary x5 skip the sweep table and latency
-     * curve entirely - only the summary is measured (five times back
-     * to back for x5, see repeat_count below). run_seq/run_rnd/run_lat
-     * stay set because the summary needs all three metric types;
-     * run_sweep separately controls whether the TEST_SIZES/LAT_SIZES
-     * loops run at all. */
-    int run_sweep = (set != SET_SUM && set != SET_SUM5);
-    /* [7] Summary x5: measures the same summary block multiple times
-     * back to back in the same process instead of making the user
-     * manually restart the program five times - e.g. to see how much
-     * individual runs still vary on a supposedly quiet machine. All
-     * other test sets measure exactly once. */
-    int repeat_count = (set == SET_SUM5) ? SUM_REPEAT_COUNT : 1;
-
-    /* The latency block comes first, before buf_a/buf_b (see
-     * lat_block_init()). It is sized for the largest latency point this
-     * run will measure: the summary rows and, if the curve runs, its
-     * largest size within the limit. */
-    if (run_lat) {
-        size_t need = 0;
-        if (!dram_only)
-            for (int l = 0; l < 3; l++) if (lat_sz[l] > need) need = lat_sz[l];
-        if (dram_valid && lat_sz[3] > need) need = lat_sz[3];
-        if (run_sweep)
-            for (int i = 0; i < N_LAT; i++)
-                if (LAT_SIZES[i] <= max_size && LAT_SIZES[i] > need) need = LAT_SIZES[i];
-        if (need > 0 && !lat_block_init(need, topo.lat_cpu)) {
-            fprintf(stderr,"Allocation failed (latency buffer, %zu MiB).\n"
-                    "Use a smaller limit: ./RAMmler <MiB>\n", (size_t)(need / MB));
-#ifdef _WIN32
-            win_pause_exit();
-#endif
-            return 1;
-        }
-    }
-
-    /* Buffers are only allocated if Sequential or Random tests run at
-     * all - in Latency-Only mode the latency block above is all that's
-     * needed; the 2x buffer size otherwise reserved here (default: 2x
-     * 2 GiB) would go completely unused and would needlessly restrict
-     * that mode on RAM-constrained systems. free(NULL) is harmless, so
-     * no special case is needed at the end. */
-    char *buf_a = NULL, *buf_b = NULL;
-    if (run_seq || run_rnd) {
-        buf_a = (char *)mem_alloc(max_size);
-        buf_b = (char *)mem_alloc(max_size);
-        if (!buf_a || !buf_b) {
-            fprintf(stderr,"Allocation failed (%zu MiB).\n"
-                    "Use a smaller limit: ./RAMmler <MiB>\n", max_mb);
-            mem_free(buf_a, max_size); mem_free(buf_b, max_size);
-            lat_block_free();
-#ifdef _WIN32
-            win_pause_exit();
-#endif
-            return 1;
-        }
-        memset(buf_a, 0xAA, max_size);
-        memset(buf_b, 0x55, max_size);
-        /* Only after filling: under Linux the kernel decides whether a
-         * region gets large pages when it's actually faulted in. */
-        page_mode_verify(2 * max_size);
-    } else {
-        /* Latency-Only mode: the latency block is the only buffer, so
-         * the Pages line of the system block describes it. Never call
-         * page_mode_verify() with expect_bytes=0 instead - that would
-         * trivially satisfy its comparison and ALWAYS report "large
-         * pages" (0 >= 0 always holds). */
-        g_page_mode    = g_lat.mode;
-        g_page_thp_pct = g_lat.thp_pct;
-#ifndef _WIN32
-        if (g_lat.mode == PAGE_SMALL && g_page_note[0] == '\0')
-            snprintf(g_page_note, sizeof(g_page_note), "%s",
-                     g_lat.thp_pct == 0
-                     ? "THP not granted - check "
-                       "/sys/kernel/mm/transparent_hugepage/enabled"
-                     : "partial THP - reduced TLB coverage");
-#endif
-    }
-
-    /* DRAM Only: the sweep table and latency curve only start at the
-     * last point still classified as L1/L2/L3 (reference for the
-     * transition), followed by all DRAM points. In every other mode
-     * the start index is 0 - no restriction. */
-    int dram_start     = dram_only ? dram_range_start(TEST_SIZES, N_SIZES, &cache) : 0;
-    int lat_dram_start = dram_only ? dram_range_start(LAT_SIZES,  N_LAT,   &cache) : 0;
-
-    /* Number of latency sizes actually measured - print_latency()
-     * silently skips LAT_SIZES entries above max_size (and, since
-     * 0.7.4, below lat_dram_start) with no progress() call, so a flat
-     * N_LAT would keep the counter from ever fully reaching [N/N]. */
-    int n_lat_valid = 0;
-    if (run_sweep)
-        for (int i = 0; i < N_LAT; i++)
-            if (LAT_SIZES[i] <= max_size && i >= lat_dram_start) n_lat_valid++;
-
-    /* Steps of the sweep table. Sequential is three per size; random
-     * depends on the row, because rows within L1 aren't measured - the
-     * same sweep_rnd_sets() call decides that here and in the loop. */
-    int sweep_steps = 0;
-    if (run_sweep)
-        for (int i = 0; i < N_SIZES; i++) {
-            if (TEST_SIZES[i] > max_mb*MB || i < dram_start) continue;
-            if (run_seq) sweep_steps += 3;
-            if (run_rnd) {
-                WorkPlan plan;
-                const RndSet *ks, *ksc;
-                plan_split(&plan, TEST_SIZES[i], (threads > 1) ? threads : 1, &topo);
-                sweep_rnd_sets(&plan, &topo, &cache, &ks, &ksc);
-                sweep_steps += (ks ? 2 : 0) + (ksc ? 1 : 0);
-            }
-        }
-    /* sum_progress_steps() exactly mirrors the level logic of the
-     * measurement loop (see there) - up to 0.7.3 a flat formula
-     * assumed four equally costly levels and thereby overlooked the
-     * DRAM-NT row as a fifth, partially measured level. */
-    int sum_steps = sum_progress_steps(&cache, &topo, threads, max_size,
-                                       dram_target, dram_valid,
-                                       run_seq, run_rnd, run_lat, dram_only);
-    g_total = sweep_steps + (run_lat ? n_lat_valid : 0) + sum_steps;
-
-    /* Encloses measurement, output, and CSV logging of one complete
-     * run - exactly one pass for every test set except Summary x5.
-     * g_done and the spread bookkeeping (spread_reset()) must restart
-     * PER PASS, otherwise the progress counter and stability message
-     * would be skewed from the second run on - the former would run
-     * past g_total, the latter would show cumulative instead of
-     * per-run values. buf_a/buf_b, cache/topology detection, and the
-     * dram_target/g_total computed above stay unchanged across
-     * all passes - only values that genuinely need to be remeasured
-     * get reset. */
-    for (int rep = 0; rep < repeat_count; rep++) {
-        g_done = 0;
-        spread_reset();
-        if (repeat_count > 1)
-            printf(BOLD WHITE "  Run %d/%d\n" RESET, rep + 1, repeat_count);
-
-        BWRow rows[N_SIZES];
-
-        for (int i = 0; i < N_SIZES; i++) {
-            size_t sz = TEST_SIZES[i];
-            rows[i].valid = 0;
-            /* All metric fields explicitly set to -1.0, not left
-             * uninitialized - the summary reads these fields
-             * regardless of the test set and must be able to cleanly
-             * recognize "not measured" (see the BWRow definition
-             * above). */
-            rows[i].seq_read = rows[i].seq_write = rows[i].seq_copy = -1.0;
-            rows[i].rnd_read = rows[i].rnd_write = rows[i].rnd_copy = -1.0;
-            if (!run_sweep) continue;
-            if (sz > max_mb*MB) continue;
-            if (i < dram_start) continue;
-            rows[i].valid = 1;
-            char szlbl[16]; fmt_size(szlbl, sz);
-
-            /* Multi-threading applies to all cache levels including L1/L2
-             * (default behavior since v4.6, previously only above L2 with
-             * an optional -a flag). L1/L2 are per-core private resources,
-             * but an aggregate multi-core value ("N cores simultaneously
-             * deliver L1-resident throughput") is its own valid metric -
-             * just a different one from "throughput of a single core". */
-            int t = (threads > 1) ? threads : 1;
-            WorkPlan plan;
-            plan_split(&plan, sz, t, &topo);
-
-            if (run_seq) {
-                progress("Sequential","Read",  szlbl); rows[i].seq_read  = run_read_plan (&plan, seq_read_bench,  NULL, buf_a);
-                progress("Sequential","Write", szlbl); rows[i].seq_write = run_write_plan(&plan, seq_write_bench, NULL, buf_a);
-                progress("Sequential","Copy",  szlbl); rows[i].seq_copy  = run_copy_plan (&plan, seq_copy_bench,  NULL, buf_b, buf_a);
-            }
-            if (run_rnd) {
-                /* The prep function builds the pointer chains before the
-                 * start barrier - the build is preparation, not
-                 * measurement. Which kernels a row gets, and whether it
-                 * is measured at all, follows from the working set per
-                 * core (sweep_rnd_sets()). */
-                const RndSet *ks, *ksc;
-                sweep_rnd_sets(&plan, &topo, &cache, &ks, &ksc);
-                if (ks) {
-                    progress("Random",    "Read",  szlbl); rows[i].rnd_read  = run_read_plan (&plan, ks->rd, ks->rd_prep, buf_a);
-                    progress("Random",    "Write", szlbl); rows[i].rnd_write = run_write_plan(&plan, ks->wr, ks->wr_prep, buf_a);
-                }
-                if (ksc) {
-                    progress("Random",    "Copy",  szlbl); rows[i].rnd_copy  = run_copy_plan (&plan, ksc->cp, ksc->cp_prep, buf_b, buf_a);
-                }
-            }
-        }
-
-        /* ─── Summary: level-specific measurement ─────────────────────────
-         *
-         * The sweep table above splits a total size S across T threads,
-         * each getting S/T. That's correct for DRAM, but fundamentally
-         * wrong for L1 and L2: both caches are private per core, so S/T
-         * and not S determines which level gets measured. That's why the
-         * summary has measured independently since v6.0.
-         *
-         * 0.7.0 fixes three things about this:
-         *   1. The private levels run with one thread per PHYSICAL core
-         *      instead of per logical one. Two SMT siblings each with a
-         *      cache-sized buffer overbook L1/L2 by a factor of two and
-         *      thereby measure the next level up - on the 9950X3D this is
-         *      why the L2 row came in BELOW the L3 row.
-         *   2. The measurement is taken at 75% of the level size instead of
-         *      100%, i.e. below the capacity limit (see LEVEL_FILL_*).
-         *   3. L3 is distributed proportionally across the domains, each
-         *      at 75% of its own size (see plan_l3).
-         *
-         * Strategy per level:
-         *   L1, L2   private buffer per physical core, aggregate = sum
-         *            (the model used by AIDA64 and Intel MLC)
-         *   L3       75% of each domain's own L3, distributed across that
-         *            domain's cores - L3 is genuinely split per CCD
-         *   DRAM     shared buffer at 16x aggregate L3 size (latency: 8x)
-         *   DRAM NT  the same point with non-temporal stores, write and
-         *            copy only */
-        /* Five rows instead of four since 0.7.0: DRAM-NT is added as its
-         * own measurement point (explained at seq_write_nt_pass). */
-        SumRow sum[SUM_ROWS];
-        for (int l = 0; l < SUM_ROWS; l++) {
-            sum[l].bw.valid = 0;
-            sum[l].bw.seq_read = sum[l].bw.seq_write = sum[l].bw.seq_copy = -1.0;
-            sum[l].bw.rnd_read = sum[l].bw.rnd_write = sum[l].bw.rnd_copy = -1.0;
-            sum[l].lat = -1.0; sum[l].size = 0; sum[l].threads = 0;
-            sum[l].lat_size = lat_sz[l];
-            sum[l].priv = (l < 2); sum[l].valid = 0;
-        }
-        /* 75% of the level size instead of exactly 100% (see
-         * LEVEL_FILL_*). L1/L2 are sizes PER THREAD, L3/DRAM total sizes. */
-        sum[0].size = level_target(cache.l1);
-        sum[1].size = level_target(cache.l2);
-        sum[2].size = 0;              /* determined by plan_l3() */
-        sum[3].size = dram_target;
-        sum[4].size = dram_target;
-
-        {
-            int base_t = (threads > 1) ? threads : 1;
-            const char *lvlname[SUM_ROWS] = { "Summary L1", "Summary L2",
-                                              "Summary L3", "Summary DRAM",
-                                              "Summary DRAM NT" };
-            WorkPlan l3plan, l3cplan;
-            int l3_ok = plan_l3(&l3plan, &cache, &topo, base_t, max_size, 0);
-            if (l3_ok) sum[2].size = l3plan.total;
-            /* Copy needs src and dst at once, so each buffer only gets
-             * half the level budget - see plan_l3(). sum[2].size stays
-             * the read/write total: it names the working set of the
-             * row, and that is unchanged at 75% of L3. */
-            int l3c_ok = plan_l3(&l3cplan, &cache, &topo, base_t, max_size, 1);
-
-            for (int l = 0; l < SUM_ROWS; l++) {
-                /* DRAM Only shows only the DRAM/DRAM-NT row in the
-                 * summary - must be exactly the same condition as in
-                 * sum_progress_steps(), otherwise the progress counter
-                 * drifts apart again. */
-                if (dram_only && l < 3) continue;
-                if (l >= 3 && !dram_valid) continue;
-                if (l == 2 && !l3_ok && !run_lat) continue;
-                /* Same condition as in sum_progress_steps(): L1 has no
-                 * random columns, so with random alone there is nothing
-                 * to measure in this row. */
-                if (l == 0 && !run_seq && !run_lat) continue;
-                /* Without a valid L3 plan the row only carries latency;
-                 * the size stays set so the loop doesn't skip it. */
-                if (l == 2 && !l3_ok) sum[2].size = level_target(cache.l3);
-                size_t sz = sum[l].size;
-                if (sz == 0) continue;
-
-                WorkPlan plan, cplan;
-                plan.n = 0; cplan.n = 0;
-                int bw_ok = 1;
-                /* Separate plan for Copy on the cache levels: buf_a and
-                 * buf_b each hold half the level size, so src plus dst
-                 * together stay at the 75% fill the row is named after.
-                 * Up to 0.8.4 both buffers held the full size, which
-                 * put Copy at 150% of the level - every Copy column of
-                 * the summary was therefore measuring one level down
-                 * (visible on hybrid Intel: L1 Copy came in BELOW L1
-                 * Write, which no cache can do). DRAM and DRAM NT keep
-                 * the full plan: the 75% rule binds where there is a
-                 * capacity, and DRAM has none. */
-                int cplan_ok = 0;
-                if (run_seq || run_rnd) {
-                    if (l < 2) {
-                        plan_private(&plan, sz, base_t, &topo, max_size);
-                        if (plan.n <= 0) bw_ok = 0;
-                        /* Rounded down to 64 bytes like level_target()
-                         * itself - halving an aligned size can land on
-                         * a half cache line otherwise. */
-                        plan_private(&cplan, (sz / 2) & ~(size_t)63,
-                                     base_t, &topo, max_size);
-                    } else if (l == 2) {
-                        if (!l3_ok) bw_ok = 0;
-                        else plan = l3plan;
-                        if (l3_ok && l3c_ok) cplan = l3cplan;
-                    } else {
-                        if (sz > max_size) bw_ok = 0;
-                        else plan_split(&plan, sz, base_t, &topo);
-                        cplan = plan;
-                    }
-                    /* A diverging thread count would make the Copy
-                     * value incomparable to Read/Write in the same row;
-                     * the cell then stays empty. Deliberately without
-                     * touching bw_ok - the progress() call happens
-                     * either way, otherwise the counter would drift
-                     * apart from sum_progress_steps(). */
-                    cplan_ok = (bw_ok && cplan.n > 0 && cplan.n == plan.n);
-                } else {
-                    bw_ok = 0;
-                }
-                if (!bw_ok && !run_lat) continue;
-                sum[l].threads  = bw_ok ? plan.n : 0;
-                sum[l].valid    = 1;
-                sum[l].bw.valid = bw_ok;
-
-                char szlbl[16]; fmt_size_precise(szlbl, sz);
-                /* The NT row measures only Write and Copy: there's no
-                 * meaningful non-temporal load on normally cached memory
-                 * (movntdqa only affects write-combining pages), and
-                 * random/latency are unaffected by store semantics. */
-                if (run_seq && bw_ok && l == 4) {
-                    progress(lvlname[l], "Write", szlbl);
-                    sum[l].bw.seq_write = run_write_plan(&plan, seq_write_nt_bench, NULL, buf_a);
-                    progress(lvlname[l], "Copy",  szlbl);
-                    sum[l].bw.seq_copy  = run_copy_plan (&plan, seq_copy_nt_bench,  NULL, buf_b, buf_a);
-                } else if (run_seq && bw_ok) {
-                    progress(lvlname[l], "Read",  szlbl);
-                    sum[l].bw.seq_read  = run_read_plan (&plan, seq_read_bench,  NULL, buf_a);
-                    progress(lvlname[l], "Write", szlbl);
-                    sum[l].bw.seq_write = run_write_plan(&plan, seq_write_bench, NULL, buf_a);
-                    progress(lvlname[l], "Copy",  szlbl);
-                    sum[l].bw.seq_copy  = cplan_ok
-                        ? run_copy_plan (&cplan, seq_copy_bench, NULL, buf_b, buf_a)
-                        : -1.0;
-                }
-                /* Random: no L1 (it has no random bandwidth of its own,
-                 * see the kernel section), register kernels on the
-                 * private L2, the 32-chain set on the shared levels. */
-                if (run_rnd && bw_ok && l != 4 && l != 0) {
-                    const RndSet *ks = (l == 1) ? &RND_SET_PRIV : &RND_SET_SHARED;
-                    progress(lvlname[l], "RRead",  szlbl);
-                    sum[l].bw.rnd_read  = run_read_plan (&plan, ks->rd, ks->rd_prep, buf_a);
-                    progress(lvlname[l], "RWrite", szlbl);
-                    sum[l].bw.rnd_write = run_write_plan(&plan, ks->wr, ks->wr_prep, buf_a);
-                    progress(lvlname[l], "RCopy",  szlbl);
-                    sum[l].bw.rnd_copy  = cplan_ok
-                        ? run_copy_plan (&cplan, ks->cp, ks->cp_prep, buf_b, buf_a)
-                        : -1.0;
-                }
-                if (run_lat && l != 4) {
-                    /* Latency is single-threaded by definition and runs
-                     * on the latency core, at sizes of its own (lat_sz):
-                     * 75% of that core's L1 and L2, 75% of ONE L3 domain
-                     * (a single thread only sees its own, not the sum
-                     * over all of them), and a DRAM point that doesn't
-                     * grow with the bandwidth one. */
-                    char latlbl[16]; fmt_size_precise(latlbl, lat_sz[l]);
-                    progress(lvlname[l], "Latency", latlbl);
-                    sum[l].lat = bench_latency_pinned(lat_sz[l]);
-                }
-            }
-        }
-
-        printf("\033[2K\r");
-
-        if (run_seq && run_sweep) print_bw_section("Sequential Bandwidth  (full-stream, copy = read+write)", rows, 1, &cache);
-        if (run_rnd && run_sweep) print_bw_section("Random Bandwidth  (pointer chase, 64 B per access, copy = read+write)", rows, 0, &cache);
-        double lats[N_LAT];
-        if (run_lat && run_sweep) {
-            print_latency(max_size, lats, &lat_cache, lat_dram_start);
-        } else {
-            /* Read by the summary regardless of the test set -
-             * explicitly set to -1.0 instead of left uninitialized,
-             * otherwise random stack contents would get interpreted as
-             * a latency value. */
-            for (int i = 0; i < N_LAT; i++) lats[i] = -1.0;
-        }
-
-        /* Summary - system info is printed again here, so a screenshot of
-         * just this lower part (without having to scroll back up to the
-         * program start) still shows full hardware context. */
-        sep(1, 80);
-        print_sysinfo(max_mb, &cache, threads, threads_manual, &topo, 0);
-        printf(BOLD WHITE "  Summary  " GRAY
-               "(L1/L2: private buffer per core, L3/DRAM: shared, "
-               "%d%% of cache size)\n" RESET,
-               100 * LEVEL_FILL_NUM / LEVEL_FILL_DEN);
-        sep(0, 80);
-
-        /* have_bw/have_lat stay separate because in Latency-Only mode
-         * there are no bandwidth values, but the level should still
-         * appear - and vice versa. */
-        int have_bw[SUM_ROWS], have_lat[SUM_ROWS], have[SUM_ROWS];
-        for (int l = 0; l < SUM_ROWS; l++) {
-            have_bw[l]  = sum[l].valid && sum[l].bw.valid && (run_seq || run_rnd);
-            have_lat[l] = sum[l].valid && (sum[l].lat >= 0);
-            have[l]     = have_bw[l] || have_lat[l];
-        }
-        /* The NT row measures only Sequential Write and Copy - without
-         * sequential tests it has no content. */
-        if (!run_seq) have[4] = have_bw[4] = have_lat[4] = 0;
-
-        /* @Size names the bandwidth buffer; a row that only carries a
-         * latency value (Latency Only, or L3 without a valid plan)
-         * shows the size its latency was measured at instead. */
-        char used[SUM_ROWS][16];
-        for (int l = 0; l < SUM_ROWS; l++) {
-            used[l][0] = 'n'; used[l][1] = '/'; used[l][2] = 'a'; used[l][3] = '\0';
-            if (have_bw[l])       fmt_size_precise(used[l], sum[l].size);
-            else if (have_lat[l]) fmt_size_precise(used[l], sum[l].lat_size);
-        }
-
-        /* Both header AND data rows use the same run_seq/run_rnd/run_lat
-         * condition for column selection, otherwise the columns would
-         * shift against each other. Unmeasured column groups are
-         * omitted entirely instead of being padded with "n/a". */
-        printf(GRAY "  %-9s%-9s" RESET BOLD, "", "@Size");
-        if (run_seq) printf("%-10s%-10s%-10s", "SeqRead", "SeqWrite", "SeqCopy");
-        if (run_rnd) printf("%-10s%-10s%-10s", "RndRead", "RndWrite", "RndCopy");
-        if (run_lat) printf("%-9s", "Latency");
-        printf(RESET "\n");
-        sep(0, 80);
-        for (int l = 0; l < SUM_ROWS; l++) {
-            if (!have[l]) continue;
-            const BWRow *r = have_bw[l] ? &sum[l].bw : NULL;
-            const char *col = sum_color[l];
-            double lat = sum[l].lat;
-            printf("  %s%-9s" RESET GRAY "%-9s" RESET, col, sum_name[l], used[l]);
-            if (run_seq) {
-                /* Check individual fields instead of the whole group: the
-                 * NT row has Write and Copy, but no Read. */
-                if (r && r->seq_read  >= 0) printf("%s%7.1f   " RESET, col, r->seq_read);
-                else                        printf(GRAY "%7s   " RESET, "-");
-                if (r && r->seq_write >= 0) printf("%s%7.1f   " RESET, col, r->seq_write);
-                else                        printf(GRAY "%7s   " RESET, "-");
-                if (r && r->seq_copy  >= 0) printf("%s%7.1f   " RESET, col, r->seq_copy);
-                else                        printf(GRAY "%7s   " RESET, "-");
-            }
-            if (run_rnd) {
-                if (r && r->rnd_read  >= 0) printf("%s%7.1f   " RESET, col, r->rnd_read);
-                else                        printf(GRAY "%7s   " RESET, "-");
-                if (r && r->rnd_write >= 0) printf("%s%7.1f   " RESET, col, r->rnd_write);
-                else                        printf(GRAY "%7s   " RESET, "-");
-                if (r && r->rnd_copy  >= 0) printf("%s%7.1f   " RESET, col, r->rnd_copy);
-                else                        printf(GRAY "%7s   " RESET, "-");
-            }
-            if (run_lat) {
-                if (lat >= 0) printf("%s%6.1f ns\n" RESET, col, lat);
-                else          printf(GRAY "       -\n" RESET);
-            } else {
-                printf("\n");
-            }
-        }
-        if (run_seq || run_rnd) {
-            /* The multiple is only named where it was actually reached -
-             * a small size limit caps the point below it. */
-            char dram_note[64];
-            if (!have_bw[3])
-                snprintf(dram_note, sizeof(dram_note), "DRAM = n/a");
-            else if (dram_target == cache.l3_total * DRAM_BW_X_L3)
-                snprintf(dram_note, sizeof(dram_note), "DRAM = %dx total L3 = %s",
-                         DRAM_BW_X_L3, used[3]);
-            else
-                snprintf(dram_note, sizeof(dram_note),
-                         "DRAM = %s (size limit, below %dx total L3)",
-                         used[3], DRAM_BW_X_L3);
-            /* DRAM Only doesn't measure L1/L2 at all - "aggregated over
-             * 0 cores" would be misleading, so the addition is omitted
-             * entirely in that case. */
-            if (have_bw[0] || have_bw[1]) {
-                int priv_t = sum[0].threads > 0 ? sum[0].threads : sum[1].threads;
-                printf(GRAY "  (Bandwidth in GB/s, copy counted as read+write  |  "
-                       "L1/L2 aggregated over %d core%s  |  %s)\n" RESET,
-                       priv_t, priv_t == 1 ? "" : "s", dram_note);
-            } else {
-                printf(GRAY "  (Bandwidth in GB/s, copy counted as read+write  |  "
-                       "%s)\n" RESET, dram_note);
-            }
-            if (run_rnd)
-                printf(GRAY "  (Random: pointer chase, 64 B counted per access%s)\n" RESET,
-                       have[0] ? "  |  L1 is not measured, it has no random "
-                                 "bandwidth of its own" : "");
-            if (have[4])
-                printf(GRAY "  (DRAM NT: non-temporal stores, no "
-                       "read-for-ownership - the figure AIDA64 reports)\n" RESET);
-        }
-        /* Latency has sizes, a core and a page mode of its own; without
-         * this line none of the three would be visible, and all three
-         * move the figures (see lat_block_init()). */
-        {
-            int any_lat = 0;
-            for (int l = 0; l < SUM_ROWS; l++) if (have_lat[l]) any_lat = 1;
-            if (run_lat && any_lat) {
-                char cpu[24];
-                if (g_lat.cpu >= 0) snprintf(cpu, sizeof(cpu), "CPU %d", g_lat.cpu);
-                else                snprintf(cpu, sizeof(cpu), "not pinned");
-                printf(GRAY "  (Latency in ns, one thread on %s  |  ", cpu);
-                int first = 1;
-                for (int l = 0; l < 4; l++) {
-                    if (!have_lat[l]) continue;
-                    char lz[16]; fmt_size_precise(lz, sum[l].lat_size);
-                    const char *lzp = lz; while (*lzp == ' ') lzp++;
-                    printf("%s%s %s", first ? "" : ", ", sum_name[l], lzp);
-                    if (l == 3 && lat_dram == cache.l3_total * DRAM_LAT_X_L3)
-                        printf(" = %dx total L3", DRAM_LAT_X_L3);
-                    first = 0;
-                }
-                printf("  |  buffer on %s)\n" RESET, lat_pages_str());
-                if (g_lat.mode != PAGE_LARGE)
-                    printf(YELLOW "  (Latency buffer is not on large pages - the latency "
-                           "figures include TLB misses and are only comparable to "
-                           "runs with the same page mode)\n" RESET);
-            }
-        }
-        if (run_seq || run_rnd) {
-            /* Spread of the measurement windows, summarized across all
-             * points (interquartile range of the thread aggregate, see
-             * bench_note_spread). The median sits at 1 to 2% on a quiet
-             * machine; from SPREAD_WARN_PCT on, something changed over
-             * time during the measurement - varying external load,
-             * clock changes, thermal throttling. The worst point is
-             * included as its location, since the warning isn't
-             * traceable without it. */
-            int sp = spread_typical();
-            if (sp >= SPREAD_WARN_PCT)
-                printf(YELLOW "  (Run stability: typical window spread %d%% (IQR "
-                       "over %d points), worst %d%% at %s - something varied "
-                       "during the run, re-run before using these figures)\n" RESET,
-                       sp, g_spread_n, g_spread_max_pct,
-                       g_spread_where[0] ? g_spread_where : "an unnamed point");
-        }
-
-
-        /* Logging happens only here: all values are available, the
-         * on-screen output is complete. A failure is reported but doesn't
-         * end the run with an error code - the measurement itself
-         * succeeded and is shown in the terminal. */
-        if (write_logs) {
-            char p_sum[512], p_full[512];
-            int ok = csv_write_logs(rows, lats, sum, &cache, &lat_cache, &topo, threads,
-                                    threads_manual, set, max_mb,
-                                    run_seq, run_rnd, run_lat, run_sweep,
-                                    p_sum, sizeof(p_sum), p_full, sizeof(p_full));
+     * with no interaction - and exits after that single run. Without
+     * -y, the program returns to the menu after every run, once the
+     * user has confirmed with Enter (wait_return_to_menu()), so test
+     * set and thread count can be changed for the next run without a
+     * restart. menu_loop() decides both the set and whether to start at
+     * all; EOF (e.g. Ctrl+D) in the menu or at the return prompt exits
+     * cleanly with no buffer held - besides closing the window the only
+     * way out, since a dedicated Exit menu item was removed in 0.7.6.
+     * Since menu_loop() draws the header+sysinfo itself, they're
+     * printed manually here in scripted mode (-y) - otherwise automated
+     * runs would have no hardware context in the output at all. */
+    int hw_threads = detect_core_count();
+    if (hw_threads < 1) hw_threads = 1;
+    for (;;) {
+        /* Every pass starts from a clean page-mode state, so the menu
+         * shows "pending" again and the next run is rated on its own
+         * buffers alone. */
+        page_state_reset();
+        if (skip_menu) {
+            print_header();
+            print_sysinfo(max_mb, &cache, threads, threads_manual, &topo, 1);
+            print_testsettings(set);
             printf("\n");
-            if (p_sum[0])  printf(GRAY "  Summary log   " RESET CYAN "%s\n" RESET, p_sum);
-            if (p_full[0]) printf(GRAY "  Complete log  " RESET CYAN "%s\n" RESET, p_full);
-            if (!ok)
-                printf(RED "  Could not write all log files" RESET GRAY
-                       " (check write permissions in the current directory)\n" RESET);
+        } else {
+            if (!menu_loop(max_mb, &cache, &topo, &threads, &threads_manual, hw_threads, &set))
+                break;                              /* EOF */
+            printf("\n");
         }
 
-        printf(GRAY DIM
-               "\n  Tip: for command-line flags & performance tips, see the README\n" RESET);
-        sep(1, 80);
+        int rc = run_test(set, &cache, &lat_cache, &topo, threads, threads_manual,
+                          max_mb, max_size, write_logs,
+                          dram_target, dram_valid, lat_dram, lat_sz);
+        /* -y stays a single run with the exit code of that run -
+         * scripts must not end up waiting in a menu. */
+        if (skip_menu) {
+#ifdef _WIN32
+            win_pause_exit();
+#endif
+            return rc;
+        }
+        if (!wait_return_to_menu()) break;          /* EOF */
     }
-
-    mem_free(buf_a, max_size); mem_free(buf_b, max_size);
-    lat_block_free();
 #ifdef _WIN32
     win_pause_exit();
 #endif
