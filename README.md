@@ -62,6 +62,7 @@ After the system info, a number-driven menu lets you pick the test scope:
   Tools
   --------------------------------------------------------------------------
   [11] Thread Count         Change worker thread count for this run
+  [12] Kernel Width         AVX-512 (switch to AVX2)
 
   Control
   --------------------------------------------------------------------------
@@ -72,7 +73,8 @@ After the system info, a number-driven menu lets you pick the test scope:
 
 `[1]`-`[10]` switch the test set (the current selection is highlighted in
 green and mirrored in the `Actual Testsettings` block), `[11]` changes the
-thread count, `[0]` starts the run. After the run, Enter brings the menu
+thread count, `[12]` switches the sequential kernels between AVX-512 and
+AVX2 (only shown on CPUs with AVX-512), `[0]` starts the run. After the run, Enter brings the menu
 back (screen and scrollback are cleared then - the CSV logs keep the
 result). There is no exit option - closing the window or Ctrl+C does the
 same.
@@ -138,6 +140,12 @@ measures it under concurrent background traffic instead.
   typical large-L3 size). Copy is counted as `2 x size` (bytes read plus
   bytes written), matching STREAM and AIDA64. Each point is the median of
   several windows, which filters out cache warm-up and turbo-ramp outliers.
+  On CPUs with AVX-512 the kernels run with 512-bit vectors, otherwise
+  with AVX2 (chosen at startup, shown in the `Build` line) - with 256-bit
+  loads a Zen 5 L1 delivers no more than its L2, so the L1 row would show
+  the instruction width instead of the cache. `--avx2` starts with the AVX2
+  kernels, menu entry `[12]` switches between both - e.g. for a comparison
+  with CPUs without AVX-512.
 - **Random bandwidth** (pointer chase, several independent chains per
   thread): each chain's next address *is* the value just loaded, so there
   is no address computation and no PRNG in the measured loop - the
@@ -293,7 +301,7 @@ RAMmler <version>  -  RAM Bandwidth & Latency Benchmark
   +- Kernel      Linux 6.9.1-arch1-1
   +- Cache       L1  48 KiB  |  L2   1 MiB  |  L3  96 MiB
   +- Threads     16 (auto-detected)
-  +- Build       x86-64-v3 (AVX2)
+  +- Build       x86-64-v3 (AVX2), sequential kernels AVX-512
   +- Governor    performance
   +- Pages       2 MiB large pages (100% THP)
   `- Max Alloc   2048 MiB
@@ -397,12 +405,12 @@ Two flags are behaviour-relevant and must be present in **every** build
 target, or that target measures something different without it showing in
 the output:
 
-- **`-march=x86-64-v3`** - the sequential kernels are vectorised by the
-  compiler, so this level determines the access width (AVX2: 256 bit) and
-  therefore the measured cache bandwidths. Deliberately **not**
-  `v4`/AVX-512: Intel's 12th to 14th generation has it disabled, so a Zen 5
-  against Raptor Lake comparison would measure instruction width rather
-  than memory.
+- **`-march=x86-64-v3`** - the base level of the whole binary; the
+  sequential kernels are vectorised by the compiler, so it determines
+  their access width (AVX2: 256 bit). Deliberately **not** `v4`/AVX-512:
+  Intel's 12th to 14th generation has it disabled, and a v4 binary would
+  not start there. The 512-bit variants of the sequential kernels are
+  compiled per function and only chosen at runtime on CPUs with AVX-512.
 - **`-fno-tree-loop-distribute-patterns`** - without it, `-O3` may fold
   the write/copy kernels back into `memset()`/`memcpy()` calls, so the
   libc would be measured instead of memory. `make verify` checks this.
@@ -449,6 +457,7 @@ on Windows); they combine freely, e.g. `-fast 1024`.
 ./RAMmler -t 8              # fixed thread count instead of auto-detection
 ./RAMmler --nolog           # do not write CSV log files
 ./RAMmler --nopin           # do not pin worker threads to cores
+./RAMmler --avx2            # start with AVX2 sequential kernels even on CPUs with AVX-512
 ```
 
 `-y`/`--yes` skips the menu entirely and starts with the test set given

@@ -64,6 +64,7 @@ das sich der Testumfang wählen lässt:
   Tools
   --------------------------------------------------------------------------
   [11] Thread Count         Change worker thread count for this run
+  [12] Kernel Width         AVX-512 (switch to AVX2)
 
   Control
   --------------------------------------------------------------------------
@@ -74,7 +75,8 @@ das sich der Testumfang wählen lässt:
 
 `[1]`-`[10]` wechseln das Test-Set (aktuelle Auswahl wird grün hervorgehoben
 und im `Actual Testsettings`-Block gespiegelt), `[11]` ändert die
-Threadzahl, `[0]` startet den Lauf. Nach dem Lauf führt Enter zurück ins
+Threadzahl, `[12]` schaltet die Sequential-Kernel zwischen AVX-512 und
+AVX2 um (nur auf CPUs mit AVX-512 sichtbar), `[0]` startet den Lauf. Nach dem Lauf führt Enter zurück ins
 Menü (Bildschirm und Scrollback werden dabei geleert - die CSV-Logs
 behalten das Ergebnis). Eine Exit-Option gibt es nicht - das Fenster zu
 schließen oder Strg+C erledigt dasselbe.
@@ -145,7 +147,13 @@ Latenz unter gleichzeitiger Hintergrundlast liefert Loaded Latency.
   große-L3-Größe). Copy zählt `2 x Größe` (gelesene plus geschriebene
   Byte), analog zu STREAM und AIDA64. Jeder Punkt ist der Median mehrerer
   Fenster, um Cache-Aufwärmeffekte und Turbo-Boost-Ramp-Ausreißer
-  herauszufiltern.
+  herauszufiltern. Auf CPUs mit AVX-512 laufen die Kernel mit
+  512-Bit-Vektoren, sonst mit AVX2 (beim Start gewählt, steht in der
+  `Build`-Zeile) - mit 256-Bit-Loads liefert der L1 eines Zen 5 nicht
+  mehr als sein L2, die L1-Zeile zeigte dann die Befehlsbreite statt des
+  Caches. `--avx2` startet mit den AVX2-Kerneln, der Menüpunkt `[12]`
+  schaltet zwischen beiden um - etwa für den Vergleich mit CPUs ohne
+  AVX-512.
 - **Random-Bandbreite** (Zeigerjagd, mehrere unabhängige Ketten je
   Thread): die nächste Adresse jeder Kette *ist* der gerade geladene Wert,
   im gemessenen Pfad steckt also weder Adressrechnung noch PRNG - begrenzt
@@ -315,7 +323,7 @@ RAMmler <version>  -  RAM Bandwidth & Latency Benchmark
   +- Kernel      Linux 6.9.1-arch1-1
   +- Cache       L1  48 KiB  |  L2   1 MiB  |  L3  96 MiB
   +- Threads     16 (auto-detected)
-  +- Build       x86-64-v3 (AVX2)
+  +- Build       x86-64-v3 (AVX2), sequential kernels AVX-512
   +- Governor    performance
   +- Pages       2 MiB large pages (100% THP)
   `- Max Alloc   2048 MiB
@@ -424,11 +432,13 @@ Zwei Flags sind verhaltensrelevant und müssen in **jedem** Build-Ziel
 gesetzt sein - fehlt eines, misst dieses Ziel etwas anderes, ohne dass
 man es der Ausgabe ansieht:
 
-- **`-march=x86-64-v3`** - die Sequential-Kernel werden vom Compiler
-  vektorisiert, der Level bestimmt damit die Zugriffsbreite (AVX2: 256 Bit)
-  und die gemessenen Cache-Bandbreiten. Bewusst **nicht** `v4`/AVX-512:
-  Intels 12. bis 14. Generation hat es deaktiviert, ein Vergleich zwischen
-  Zen 5 und Raptor Lake würde damit Befehlsbreite statt Speicher messen.
+- **`-march=x86-64-v3`** - Basis des ganzen Binaries; die
+  Sequential-Kernel werden vom Compiler vektorisiert, der Level bestimmt
+  damit ihre Zugriffsbreite (AVX2: 256 Bit). Bewusst **nicht**
+  `v4`/AVX-512: Intels 12. bis 14. Generation hat es deaktiviert, ein
+  v4-Binary startet dort nicht. Die 512-Bit-Varianten der
+  Sequential-Kernel werden je Funktion übersetzt und nur auf CPUs mit
+  AVX-512 zur Laufzeit gewählt.
 - **`-fno-tree-loop-distribute-patterns`** - ohne dieses Flag darf `-O3`
   die Write-/Copy-Kernel zu `memset()`/`memcpy()`-Aufrufen zurückfalten,
   gemessen würde dann die libc statt des Speichers. `make verify` prüft
@@ -477,6 +487,7 @@ sind vor allem für Skriptläufe gedacht (unter Windows `RAMmler.exe` statt
 ./RAMmler -t 8              # feste Thread-Anzahl statt Auto-Erkennung
 ./RAMmler --nolog           # keine CSV-Logdateien schreiben
 ./RAMmler --nopin           # Worker-Threads nicht auf Kerne pinnen
+./RAMmler --avx2            # mit AVX2-Sequential-Kernel starten, auch auf CPUs mit AVX-512
 ```
 
 `-y`/`--yes` überspringt das Menü komplett und startet direkt mit dem per

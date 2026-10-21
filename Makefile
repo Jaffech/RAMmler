@@ -153,6 +153,42 @@ END {
 endef
 export RND_STACK_AWK
 
+# Prueft die AVX-512-Varianten der Sequential-Kernel (seit 0.9.2, zur
+# Laufzeit gewaehlt): die drei Funktionen mit der heissen Schleife
+# muessen 512-Bit-Register benutzen - ohne prefer-vector-width=512 im
+# target-Attribut bliebe der Compiler bei 256 Bit, und die Variante
+# maesse dasselbe wie AVX2. Ausserdem kein AUSGERICHTETER zmm-Zugriff
+# auf den Stack, solange die Funktion %rsp nicht selbst auf 64 Byte
+# ausrichtet: ein solcher Spill stuerzt ab, sobald der Stack nur auf
+# 16 Byte steht. Unter Linux richtet GCC den Stack aus, MinGW weicht auf
+# vmovdqu aus - beides ist in Ordnung.
+define SEQ512_AWK
+/^[0-9a-f]+ <.*>:$$/ {
+  fn = ""; realigned = 0
+  if ($$2 ~ /^<seq_(read_pass|write_bench|copy_bench)_avx512>:$$/) {
+    fn = $$2; sub(/^</, "", fn); sub(/>:$$/, "", fn); seen[fn] = 0
+  }
+  next
+}
+fn != "" && /and +\$$0xf+c0,%rsp/ { realigned = 1 }
+fn != "" && /zmm/ {
+  seen[fn]++
+  if (/(vmovdqa|vmovap)[^ ]* .*\(%r[sb]p/ && !realigned) {
+    print "  TREFFER in " fn " - ausgerichteter zmm-Zugriff, Stack nicht ausgerichtet"; bad = 1
+  }
+}
+END {
+  for (f in seen) {
+    found++
+    if (seen[f]) print "  OK - " f " (" seen[f] " zmm-Befehle)"
+    else { print "  FEHLT - " f " ohne zmm"; bad = 1 }
+  }
+  if (found != 3) { print "  FEHLT - " found " von 3 Varianten gefunden"; bad = 1 }
+  exit bad
+}
+endef
+export SEQ512_AWK
+
 .PHONY: all clean debug native static windows verify install uninstall
 
 all: $(TARGET)
@@ -208,9 +244,12 @@ verify: $(TARGET)
 	  || { echo "  FEHLT - NT-Kernel nicht vektorisiert"; exit 1; }
 	@echo "--- Random-Registerkernel: heisse Schleife ohne Stack-Verkehr ---"
 	@objdump -d --no-show-raw-insn $(TARGET) | awk "$$RND_STACK_AWK"
+	@echo "--- AVX-512-Varianten der Sequential-Kernel ---"
+	@objdump -d --no-show-raw-insn $(TARGET) | awk "$$SEQ512_AWK"
 	@if [ -f $(WIN_TARGET) ] && command -v x86_64-w64-mingw32-objdump >/dev/null; then \
 	  echo "--- dasselbe in $(WIN_TARGET) ---"; \
-	  x86_64-w64-mingw32-objdump -d --no-show-raw-insn $(WIN_TARGET) | awk "$$RND_STACK_AWK"; \
+	  x86_64-w64-mingw32-objdump -d --no-show-raw-insn $(WIN_TARGET) | awk "$$RND_STACK_AWK" \
+	  && x86_64-w64-mingw32-objdump -d --no-show-raw-insn $(WIN_TARGET) | awk "$$SEQ512_AWK"; \
 	fi
 
 $(WIN_RES): $(WIN_RC) $(WIN_ICO) $(WIN_MANIFEST)

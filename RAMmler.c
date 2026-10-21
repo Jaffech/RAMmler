@@ -1,5 +1,5 @@
 /*
- * RAMmler 0.9.1 - RAM Bandwidth & Latency Benchmark
+ * RAMmler 0.9.2 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy across all test sizes
  *
  * Copyright 2026 Jaffech
@@ -52,7 +52,7 @@
  * as a literal in three places (header, CSV); a version bump that
  * misses one spot would otherwise only surface later, when comparing
  * two runs, not at build time. */
-#define RAMMLER_VERSION "0.9.1"
+#define RAMMLER_VERSION "0.9.2"
 #define BENCH_SEC_DEFAULT  1.5
 static double BENCH_SEC = 1.5;
 #define KB              (1024ULL)
@@ -1993,8 +1993,12 @@ static void bench_rate_spread(int nthreads) {
  * bits, while the quarter variant produces four independent 256-bit
  * reductions with no shuffle. Measured in L1: 218 vs. 130 GB/s. The
  * four accumulators still keep several loads in flight at once, so the
- * loop doesn't end up ILP-limited. */
-static uint64_t seq_read_pass(const uint64_t *p, size_t n) {
+ * loop doesn't end up ILP-limited. The body is shared with the AVX-512
+ * variant: the pass is called three times per bench function and is not
+ * inlined there, so each width needs its own out-of-line copy (see
+ * seq_read_pass_avx512()). */
+static inline __attribute__((always_inline))
+uint64_t seq_read_pass_body(const uint64_t *p, size_t n) {
     size_t q = n / 4;
     uint64_t a0 = 0, a1 = 0, a2 = 0, a3 = 0;
     for (size_t i = 0; i < q; i++) {
@@ -2008,13 +2012,33 @@ static uint64_t seq_read_pass(const uint64_t *p, size_t n) {
     return a;
 }
 
+static uint64_t seq_read_pass(const uint64_t *p, size_t n) {
+    return seq_read_pass_body(p, n);
+}
+
 static inline void seq_write_pass(uint64_t *p, size_t n) {
     for (size_t i = 0; i < n; i++) p[i] = SEQ_PATTERN;
 }
 
+/* Copy moves 128 B per loop iteration (four 256-bit loads, then four
+ * stores), not one element at a time: the plain loop was vectorized to
+ * a single 32-byte load/store pair per iteration, so one iteration per
+ * clock capped a core at 64 B counted per clock - below what L1 and L2
+ * deliver. Copy then measured the loop instead of the cache: L1 Copy
+ * came in below L2 Copy, while two SMT threads per core on the same
+ * L1 reached twice the single-thread figure. The inner loop has a
+ * constant trip count and is unrolled completely before vectorization,
+ * so the width still follows -march (two 512-bit pairs under native).
+ * Read (four accumulators, 128 B) and Write (64 B, unrolled by the
+ * compiler) already carried enough work per iteration. */
+#define SEQ_COPY_UNROLL 16      /* elements per iteration = 128 B */
+
 static inline void seq_copy_pass(uint64_t *__restrict d,
                                  const uint64_t *__restrict s, size_t n) {
-    for (size_t i = 0; i < n; i++) d[i] = s[i];
+    size_t i = 0;
+    for (; i + SEQ_COPY_UNROLL <= n; i += SEQ_COPY_UNROLL)
+        for (size_t k = 0; k < SEQ_COPY_UNROLL; k++) d[i + k] = s[i + k];
+    for (; i < n; i++) d[i] = s[i];
 }
 
 /* ─── Non-temporal variants (summary's DRAM row only) ─────────────────
@@ -2206,6 +2230,65 @@ static double seq_copy_nt_bench(char *dst, char *src, size_t size) {
     size_t n = size / 8;
     SEQ_BENCH(seq_copy_nt_pass(d, s, n), 2 * size)
 }
+
+/* ─── AVX-512 variants of the sequential kernels (runtime-selected) ────
+ *
+ * The binary stays x86-64-v3; only Sequential Read/Write/Copy get a
+ * second translation with 512-bit vectors, chosen once at startup when
+ * CPU and OS support AVX-512 (seq_kernels_use()). The width decides
+ * the L1 figure: Zen 5 issues two vector loads per clock, so 256-bit
+ * loads cap L1 Read at 64 B per clock - exactly what L2 delivers to L1,
+ * and the two rows came out alike. With 512-bit loads L1 Read doubles,
+ * while L2, L3 and DRAM stay where they are (the cache is the limit
+ * there, not the instruction). Random kernels chase pointers with
+ * scalar loads, the NT, R/W-mix and background-load kernels sit behind
+ * DRAM - none of them depends on the width, so they keep one version.
+ *
+ * Same source as the AVX2 path: the pass functions are inlined into the
+ * target-attributed wrappers and vectorized there with the wrapper's
+ * ISA. prefer-vector-width=512 is required - the generic tuning of
+ * x86-64-v3 would otherwise keep 256-bit vectors even with AVX-512
+ * enabled. The "avx512" in the names is what lets the AVX-512 check of
+ * "make static" tell these runtime variants apart from a mistakenly
+ * baked-in AVX-512 code path. --avx2 starts with the AVX2 kernels, and
+ * the menu entry Kernel Width switches between both between runs, e.g.
+ * to compare against CPUs without AVX-512 at the same width. */
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__AVX512F__)
+#define SEQ_HAVE_AVX512_VARIANT 1
+#define SEQ_AVX512_TARGET \
+    __attribute__((target("avx512f,avx512bw,avx512cd,avx512dq,avx512vl," \
+                          "prefer-vector-width=512")))
+
+SEQ_AVX512_TARGET
+static uint64_t seq_read_pass_avx512(const uint64_t *p, size_t n) {
+    return seq_read_pass_body(p, n);
+}
+
+SEQ_AVX512_TARGET
+static double seq_read_bench_avx512(char *buf, size_t size) {
+    volatile uint64_t sink = 0;
+    const uint64_t *p = (const uint64_t *)buf;
+    size_t n = size / 8;
+    SEQ_BENCH_CORE(sink ^= seq_read_pass_avx512(p, n), size);
+    (void)sink;
+    return samples[runs/2];
+}
+
+SEQ_AVX512_TARGET
+static double seq_write_bench_avx512(char *buf, size_t size) {
+    uint64_t *p = (uint64_t *)buf;
+    size_t n = size / 8;
+    SEQ_BENCH(seq_write_pass(p, n), size)
+}
+
+SEQ_AVX512_TARGET
+static double seq_copy_bench_avx512(char *dst, char *src, size_t size) {
+    uint64_t *d = (uint64_t *)dst;
+    const uint64_t *s = (const uint64_t *)src;
+    size_t n = size / 8;
+    SEQ_BENCH(seq_copy_pass(d, s, n), 2 * size)
+}
+#endif
 
 /* ─── R/W ratio mix (since 0.7.8, menu [9]) ────────────────────────────
  *
@@ -2609,6 +2692,54 @@ typedef double (*CopyFn)(char *, char *, size_t);
  * needed for building the random pointer chains. NULL for all
  * sequential kernels. */
 typedef void   (*PrepFn)(char *, size_t);
+
+/* Sequential kernels of the sweep table and the summary. The pointer
+ * only picks the bench function handed to run_*_plan(), which is a
+ * pointer call there anyway - the pass stays inlined inside the bench
+ * loop. Set by seq_kernels_use() before the first measurement and,
+ * from the menu ([N_SETS+2] Kernel Width), only between runs - never
+ * while workers are running. */
+static ReadFn  g_seq_read  = seq_read_bench;
+static WriteFn g_seq_write = seq_write_bench;
+static CopyFn  g_seq_copy  = seq_copy_bench;
+/* 1 = AVX-512 variants active, 0 = AVX2, -1 = AVX-512 available but
+ * turned off (--avx2 or menu). */
+static int     g_seq_avx512 = 0;
+/* CPU and OS support the AVX-512 variants (seq_kernels_detect()). */
+static int     g_seq_avx512_avail = 0;
+
+static void seq_kernels_detect(void) {
+#ifdef SEQ_HAVE_AVX512_VARIANT
+    /* __builtin_cpu_supports() also checks via XGETBV that the OS saves
+     * the AVX-512 state - a CPU flag alone would not be enough. */
+    __builtin_cpu_init();
+    g_seq_avx512_avail = __builtin_cpu_supports("avx512f")
+                      && __builtin_cpu_supports("avx512bw")
+                      && __builtin_cpu_supports("avx512cd")
+                      && __builtin_cpu_supports("avx512dq")
+                      && __builtin_cpu_supports("avx512vl");
+#endif
+}
+
+/* use_avx512 = 1 selects the AVX-512 variants where available; on a CPU
+ * without them the AVX2 kernels stay and the state stays 0. */
+static void seq_kernels_use(int use_avx512) {
+    g_seq_read  = seq_read_bench;
+    g_seq_write = seq_write_bench;
+    g_seq_copy  = seq_copy_bench;
+    if (!g_seq_avx512_avail) { g_seq_avx512 = 0; return; }
+    g_seq_avx512 = -1;
+#ifdef SEQ_HAVE_AVX512_VARIANT
+    if (use_avx512) {
+        g_seq_read  = seq_read_bench_avx512;
+        g_seq_write = seq_write_bench_avx512;
+        g_seq_copy  = seq_copy_bench_avx512;
+        g_seq_avx512 = 1;
+    }
+#else
+    (void)use_avx512;
+#endif
+}
 
 /* The random kernels of one regime, each paired with the chain build
  * of its own chain count. Kernel and build are only ever used through
@@ -3475,17 +3606,21 @@ static void get_os_info(OSInfo *o) {
  * made any platform comparison worthless. Since v6.0 the Makefile sets
  * -march=x86-64-v3 (AVX2, available from Haswell and Excavator on,
  * i.e. on practically every desktop CPU in circulation) for both
- * targets. Deliberately not v4/AVX-512: Intel's 12th through 14th
- * generation has it disabled, so a comparison between Zen5 and Raptor
- * Lake would end up measuring instruction width instead of memory.
+ * targets. The build itself stays below v4/AVX-512 - Intel's 12th
+ * through 14th generation has it disabled, a v4 binary would not start
+ * there. Where AVX-512 exists, only the sequential kernels switch to
+ * their 512-bit variants at runtime (seq_kernels_use()).
  *
  * The level is still displayed because a self-built binary (e.g.
- * "make native") can deviate from it - without this, screenshots from
- * other people's machines wouldn't be interpretable. */
+ * "make native") can deviate from it, and together with it the width
+ * the sequential kernels actually ran with - without this, screenshots
+ * from other people's machines wouldn't be interpretable. */
 static const char *build_isa_level(void) {
 #if defined(__AVX512F__)
     return "x86-64-v4 (AVX-512)";
 #elif defined(__AVX2__)
+    if (g_seq_avx512 > 0)  return "x86-64-v3 (AVX2), sequential kernels AVX-512";
+    if (g_seq_avx512 < 0)  return "x86-64-v3 (AVX2), AVX-512 off";
     return "x86-64-v3 (AVX2)";
 #elif defined(__SSE4_2__)
     return "x86-64-v2 (SSE4.2)";
@@ -3614,7 +3749,9 @@ static void print_testsettings(TestSet set) {
  * that was superfluous. Since 0.7.8, [8]/[9] hold two new test sets
  * (Loaded Latency, R/W Ratio Sweep - [8] used to be reserved/unused),
  * so Thread Count moved from [9] to [10]; since 0.9.0, [10] is the
- * Chain Sweep and Thread Count sits at [11]. */
+ * Chain Sweep and Thread Count sits at [11]; since 0.9.2, [12] Kernel
+ * Width switches the sequential kernels between AVX-512 and AVX2 (only
+ * shown with AVX-512). */
 static void print_menu(TestSet set) {
     sep(0, 80);
     printf(BOLD WHITE "  Test Sets\n" RESET);
@@ -3633,8 +3770,16 @@ static void print_menu(TestSet set) {
     printf("\n");
     printf(BOLD WHITE "  Tools\n" RESET);
     sep(0, 80);
-    printf(GRAY "  [%d] " RESET "%-20s" GRAY " %s\n\n" RESET,
+    printf(GRAY "  [%d] " RESET "%-20s" GRAY " %s\n" RESET,
            N_SETS + 1, "Thread Count", "Change worker thread count for this run");
+    /* Only where there is something to switch: without AVX-512 the
+     * sequential kernels are AVX2 anyway. */
+    if (g_seq_avx512_avail)
+        printf(GRAY "  [%d] " RESET "%-20s " CYAN "%-8s" RESET GRAY "(switch to %s)\n" RESET,
+               N_SETS + 2, "Kernel Width",
+               g_seq_avx512 > 0 ? "AVX-512" : "AVX2",
+               g_seq_avx512 > 0 ? "AVX2" : "AVX-512");
+    printf("\n");
     printf(BOLD WHITE "  Control\n" RESET);
     sep(0, 80);
     printf(GRAY "  [0] " RESET "Start Test\n\n");
@@ -4543,7 +4688,8 @@ static void win_pause_exit(void) {
 
 /* Interactive menu (replaces the old "Start test? [y/N]" prompt) -
  * fully redraws on every input, allows switching the test set via
- * [1]-[N_SETS], Thread Count via [N_SETS+1], starts via [0]. Entered
+ * [1]-[N_SETS], Thread Count via [N_SETS+1], Kernel Width via
+ * [N_SETS+2], starts via [0]. Entered
  * again after every run, with the last set and thread count kept.
  * Return value: 1 = start test, 0 = EOF.
  * EOF handling isn't a nice-to-have: without it, fgets() would return
@@ -4610,6 +4756,10 @@ static int menu_loop(size_t max_mb, const CacheInfo *cache, const Topology *topo
              * confirmed. */
             *threads = nt;
             *threads_manual = (nt != hw_threads);
+        } else if (sel == N_SETS + 2 && g_seq_avx512_avail) {
+            /* Toggles directly, the redraw shows the new width in the
+             * menu entry and in the Build line of the system block. */
+            seq_kernels_use(g_seq_avx512 <= 0);
         } else if (sel == 0) {
             return 1;
         }
@@ -4840,9 +4990,9 @@ static int run_test(TestSet set, const CacheInfo *cache, const CacheInfo *lat_ca
             plan_split(&plan, sz, t, topo);
 
             if (run_seq) {
-                progress("Sequential","Read",  szlbl); rows[i].seq_read  = run_read_plan (&plan, seq_read_bench,  NULL, buf_a);
-                progress("Sequential","Write", szlbl); rows[i].seq_write = run_write_plan(&plan, seq_write_bench, NULL, buf_a);
-                progress("Sequential","Copy",  szlbl); rows[i].seq_copy  = run_copy_plan (&plan, seq_copy_bench,  NULL, buf_b, buf_a);
+                progress("Sequential","Read",  szlbl); rows[i].seq_read  = run_read_plan (&plan, g_seq_read,  NULL, buf_a);
+                progress("Sequential","Write", szlbl); rows[i].seq_write = run_write_plan(&plan, g_seq_write, NULL, buf_a);
+                progress("Sequential","Copy",  szlbl); rows[i].seq_copy  = run_copy_plan (&plan, g_seq_copy,  NULL, buf_b, buf_a);
             }
             if (run_rnd) {
                 /* The prep function builds the pointer chains before the
@@ -4999,12 +5149,12 @@ static int run_test(TestSet set, const CacheInfo *cache, const CacheInfo *lat_ca
                     sum[l].bw.seq_copy  = run_copy_plan (&plan, seq_copy_nt_bench,  NULL, buf_b, buf_a);
                 } else if (run_seq && bw_ok) {
                     progress(lvlname[l], "Read",  szlbl);
-                    sum[l].bw.seq_read  = run_read_plan (&plan, seq_read_bench,  NULL, buf_a);
+                    sum[l].bw.seq_read  = run_read_plan (&plan, g_seq_read,  NULL, buf_a);
                     progress(lvlname[l], "Write", szlbl);
-                    sum[l].bw.seq_write = run_write_plan(&plan, seq_write_bench, NULL, buf_a);
+                    sum[l].bw.seq_write = run_write_plan(&plan, g_seq_write, NULL, buf_a);
                     progress(lvlname[l], "Copy",  szlbl);
                     sum[l].bw.seq_copy  = cplan_ok
-                        ? run_copy_plan (&cplan, seq_copy_bench, NULL, buf_b, buf_a)
+                        ? run_copy_plan (&cplan, g_seq_copy, NULL, buf_b, buf_a)
                         : -1.0;
                 }
                 /* Random: no L1 (it has no random bandwidth of its own,
@@ -5251,6 +5401,9 @@ int main(int argc, char *argv[]) {
      * shouldn't leave anything on the filesystem (read-only directory,
      * repeated script runs, someone else's machine). */
     int     write_logs      = 1;
+    /* --avx2: keep the AVX2 sequential kernels on a CPU with AVX-512,
+     * for comparisons at the same width (see seq_kernels_use()). */
+    int     force_avx2      = 0;
     TestSet set             = SET_ALL;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-fast") == 0 || strcmp(argv[i], "--fast") == 0)
@@ -5259,6 +5412,8 @@ int main(int argc, char *argv[]) {
             write_logs = 0;
         else if (strcmp(argv[i], "--nopin") == 0)
             g_nopin = 1;
+        else if (strcmp(argv[i], "--avx2") == 0)
+            force_avx2 = 1;
         else if (strcmp(argv[i], "-y") == 0 || strcmp(argv[i], "--yes") == 0)
             skip_menu = 1;
         else if ((strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "--threads") == 0)
@@ -5289,6 +5444,9 @@ int main(int argc, char *argv[]) {
             max_mb = (size_t)atoi(argv[i]);
     }
     if (fast) BENCH_SEC = 0.5;
+    /* Before the system block, which shows the selected width. */
+    seq_kernels_detect();
+    seq_kernels_use(!force_avx2);
     /* No more srand(): since 0.7.0 both the latency chain and the
      * random pointer chains use splitmix64 with a fixed, local seed.
      * This keeps the permutations reproducible across runs (regression
