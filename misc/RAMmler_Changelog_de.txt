@@ -3,6 +3,25 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.9.3  -  Übersichtlichere Zusammenfassung, Summary x5 in einer Tabelle
+--------------------------------------------------------------------------------
+  - Die Zusammenfassung passt in 80 Spalten: die Gruppenköpfe
+    "Sequential" und "Random" stehen über Read/Write/Copy, die Einheiten
+    einmal im Titel statt hinter jedem Wert, farbig ist nur noch der
+    Ebenenname. Die Erläuterungen darunter sind umbrochene Notizen statt
+    langer Klammerzeilen, die die Konsole mitten im Wort trennte.
+  - Summary x5 zeigt die fünf Läufe am Ende untereinander unter einem
+    gemeinsamen Kopf, System-Block und Notizen nur einmal; eine
+    Stabilitätswarnung nennt den betroffenen Lauf.
+  - Summary x5 schreibt eine einzige Datei
+    summary_logs/RAMmler_<Zeit>_x5.csv statt fünf Dateipaaren: die
+    Streuung je Lauf als eigener Block, die Zusammenfassungen als eine
+    Tabelle mit der Laufnummer als zusätzlicher Spalte ganz rechts. Die
+    übrigen Spalten stehen wie in den Einzeldateien.
+  - System-Block und Testeinstellungen zeichnen den Baum mit
+    Rahmenzeichen (├─/└─) statt "+-".
+
+--------------------------------------------------------------------------------
 0.9.2  -  AVX-512 für Sequential, Copy-Kernel misst den Cache
 --------------------------------------------------------------------------------
   - Sequential Read/Write/Copy laufen auf CPUs mit AVX-512 mit
@@ -195,36 +214,7 @@
     Bereinigung, keine inhaltliche Änderung.
 
 --------------------------------------------------------------------------------
-0.8.0  -  Loaded Latency und R/W Ratio Sweep
---------------------------------------------------------------------------------
-  - Zwei neue, eigenständige Testsets: [8] Loaded Latency und [9] R/W
-    Ratio Sweep. Beide laufen komplett am klassischen Sweep-/Summary-
-    Rahmen (sum_progress_steps() & Co.) vorbei, haben eigene Konsolen-
-    ausgabe und schreiben (noch) kein CSV.
-  - Loaded Latency misst Pointer-Chasing-Latenz während Hintergrund-
-    Threads (alle physischen Kerne außer dem der Latenzmessung)
-    sequentielle Writes erzeugen, gestaffelt über 0/25/50/75/100 % der
-    verfügbaren Kerne, je einmal für DRAM und die L3-Domain der
-    Latenzmessung - Methodik analog Intel MLCs Loaded Latency.
-  - R/W Ratio Sweep misst sequentielle DRAM-Bandbreite bei fünf festen
-    Lese/Schreib-Verhältnissen (100/0 .. 0/100), Cacheline-weise
-    interleaved, um den Bus-Turnaround-Overhead sichtbar zu machen, den
-    isoliertes Read/Write nicht zeigt. Byte-Zählung: einmal pro
-    berührtem Byte, nicht 2x wie bei Copy.
-  - Menü: [8]/[9] jetzt belegt (zuvor unbelegt/Thread Count), Thread
-    Count auf [10] verschoben - Menü-Eingabe liest jetzt die ganze
-    Zeile per strtol() statt nur das erste Zeichen, damit zweistellige
-    Eingaben möglich sind.
-  - Fix: unter Linux konnte cache.l3_cpu (die für die Latenzmessung
-    gepinnte logische CPU) ein nicht-repräsentativer SMT-Sibling sein,
-    weil das readdir() über /sys/devices/system/cpu keine Sortierung
-    garantiert - brach die Zuordnung zum physischen Kern für den neuen
-    Loaded-Latency-Hintergrundlast-Ausschluss. Behoben über dieselbe
-    thread_siblings_list-Auflösung, die detect_topology() bereits
-    nutzt.
-
---------------------------------------------------------------------------------
- Ältere Versionen (0.7.7 abwärts bis v1.0): siehe GitHub Releases,
+ Ältere Versionen (0.8.0 abwärts bis v1.0): siehe GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - dort trägt jede Version
  seit v1.0 die vollständigen Notes dieses Changelogs.
 --------------------------------------------------------------------------------

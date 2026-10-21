@@ -3,6 +3,25 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.9.3  -  Clearer summary, Summary x5 in one table
+--------------------------------------------------------------------------------
+  - The summary fits into 80 columns: group headers "Sequential" and
+    "Random" sit above Read/Write/Copy, the units appear once in the
+    title instead of after every figure, and only the level name is
+    colored. The explanations below are word-wrapped notes instead of
+    long parenthesized lines the console broke mid-word.
+  - Summary x5 shows the five runs one below the other at the end under
+    a single header, with the system block and the notes only once; a
+    stability warning names the run it concerns.
+  - Summary x5 writes a single file summary_logs/RAMmler_<time>_x5.csv
+    instead of five pairs of files: the spread of each run as a block of
+    its own, the summaries as one table with the run number as an extra
+    rightmost column. All other columns sit where they do in the
+    single-run files.
+  - The system block and test settings draw their tree with box
+    characters (├─/└─) instead of "+-".
+
+--------------------------------------------------------------------------------
 0.9.2  -  AVX-512 for sequential kernels, copy measures the cache
 --------------------------------------------------------------------------------
   - Sequential read/write/copy run with 512-bit vectors on CPUs with
@@ -190,35 +209,7 @@
     behavior change.
 
 --------------------------------------------------------------------------------
-0.8.0  -  Loaded Latency and R/W Ratio Sweep
---------------------------------------------------------------------------------
-  - Two new, standalone test sets: [8] Loaded Latency and [9] R/W Ratio
-    Sweep. Both bypass the classic sweep/summary framework entirely
-    (sum_progress_steps() & co.), have their own console output, and
-    don't write CSV yet.
-  - Loaded Latency measures pointer-chasing latency while background
-    threads (all physical cores except the one the latency measurement
-    is pinned to) generate sequential write traffic, swept across
-    0/25/50/75/100% of the available cores, once for DRAM and once for
-    the latency core's own L3 domain - methodology modeled on Intel
-    MLC's loaded latency.
-  - R/W Ratio Sweep measures sequential DRAM bandwidth at five fixed
-    read/write ratios (100/0, 75/25, ..., 0/100), interleaved per cacheline to
-    surface the bus turnaround overhead that isolated Read/Write never
-    shows. Byte counting: once per touched byte, not 2x like Copy.
-  - Menu: [8]/[9] now occupied (previously unassigned / Thread Count),
-    Thread Count moved to [10] - menu input now parses the whole line
-    via strtol() instead of just the first character, to allow
-    two-digit selection.
-  - Fixed: on Linux, cache.l3_cpu (the logical CPU the latency
-    measurement pins to) could be a non-representative SMT sibling,
-    because readdir() over /sys/devices/system/cpu gives no ordering
-    guarantee - broke the physical-core lookup for Loaded Latency's new
-    background-load exclusion. Resolved via the same
-    thread_siblings_list lookup detect_topology() already uses.
-
---------------------------------------------------------------------------------
- Older versions (0.7.7 down to v1.0): see GitHub Releases,
+ Older versions (0.8.0 down to v1.0): see GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - every version since v1.0
  carries this changelog's full notes there.
 --------------------------------------------------------------------------------

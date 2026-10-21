@@ -42,9 +42,9 @@ After the system info, a number-driven menu lets you pick the test scope:
 
 ```
   Actual Testsettings
-  +- Test Set    All Tests
-  +- Time/Test   1.5s
-  `- Sections    Sequential + Random + Latency
+  ├─ Test Set    All Tests
+  ├─ Time/Test   1.5s
+  └─ Sections    Sequential + Random + Latency
 
   Test Sets
   --------------------------------------------------------------------------
@@ -80,8 +80,10 @@ result). There is no exit option - closing the window or Ctrl+C does the
 same.
 
 - **Summary x5** repeats the summary measurement 5 times in the same
-  process, each with its own summary block and CSV file - useful for
-  seeing how much a single run still varies on a machine that looks idle.
+  process and shows the five summaries one below the other at the end,
+  logged together in one CSV file (`summary_logs/RAMmler_DDMMYY_HHMM_x5.csv`,
+  run number in the rightmost column) - useful for seeing how much a
+  single run still varies on a machine that looks idle.
 - **DRAM Only** restricts the sweep table and the latency curve to the
   last L1/L2/L3 size (as a reference point) plus all larger sizes; the
   summary shows only DRAM and DRAM NT. **Summary Only** skips the sweep
@@ -296,15 +298,15 @@ conditions, so the tool measures and reports the conditions themselves:
 RAMmler <version>  -  RAM Bandwidth & Latency Benchmark
 
   System
-  +- CPU         AMD Ryzen 7 9800X3D
-  +- RAM         96 GiB
-  +- Kernel      Linux 6.9.1-arch1-1
-  +- Cache       L1  48 KiB  |  L2   1 MiB  |  L3  96 MiB
-  +- Threads     16 (auto-detected)
-  +- Build       x86-64-v3 (AVX2), sequential kernels AVX-512
-  +- Governor    performance
-  +- Pages       2 MiB large pages (100% THP)
-  `- Max Alloc   2048 MiB
+  ├─ CPU         AMD Ryzen 7 9800X3D
+  ├─ RAM         96 GiB
+  ├─ Kernel      Linux 6.9.1-arch1-1
+  ├─ Cache       L1  48 KiB  |  L2   1 MiB  |  L3  96 MiB
+  ├─ Threads     16 (auto-detected)
+  ├─ Build       x86-64-v3 (AVX2), sequential kernels AVX-512
+  ├─ Governor    performance
+  ├─ Pages       2 MiB large pages (100% THP)
+  └─ Max Alloc   2048 MiB
 
   ... (Actual Testsettings and menu as shown under Usage)
 
@@ -316,17 +318,26 @@ RAMmler <version>  -  RAM Bandwidth & Latency Benchmark
   System
   ... (identical to the block above, directly before the summary)
 
-  Summary  (L1/L2: private buffer per core, L3/DRAM: shared, 75% of cache size)
-           @Size    SeqRead   SeqWrite  SeqCopy   RndRead   RndWrite  RndCopy   Latency
+  Summary                                      bandwidth in GB/s, latency in ns
+────────────────────────────────────────────────────────────────────────────────
+                    ───── Sequential ─────    ─────── Random ───────
+  Level       Size    Read   Write    Copy      Read   Write    Copy    Latency
+────────────────────────────────────────────────────────────────────────────────
   L1        36 KiB  ...
   L2       768 KiB  ...
   L3        72 MiB  ...
   DRAM     1.5 GiB  ...
   DRAM NT  1.5 GiB  ...
-  (Bandwidth in GB/s, copy counted as read+write  |  L1/L2 aggregated over 8 cores  |  DRAM = 16x total L3 = 1.5 GiB)
-  (Random: pointer chase, 64 B counted per access  |  L1 is not measured, it has no random bandwidth of its own)
-  (DRAM NT: non-temporal stores, no read-for-ownership - the figure AIDA64 reports)
-  (Latency in ns, one thread on CPU 0  |  L1 36 KiB, L2 768 KiB, L3 72 MiB, DRAM 768 MiB = 8x total L3  |  buffer on ...)
+────────────────────────────────────────────────────────────────────────────────
+  · Bandwidth: copy counted as read+write; L1/L2 on a private buffer per core,
+    summed over 8 cores; L3/DRAM shared; caches filled to 75%;
+    DRAM = 16x total L3
+  · Random: pointer chase, 64 B counted per access; L1 is not measured, it has
+    no random bandwidth of its own
+  · DRAM NT: non-temporal stores without read-for-ownership, as AIDA64
+    measures it
+  · Latency: one thread on CPU 0; L1 36 KiB, L2 768 KiB, L3 72 MiB,
+    DRAM 768 MiB (8x total L3); buffer on ...
 
   Summary log   summary_logs/RAMmler_120826_1552.csv
   Complete log  complete_logs/RAMmler_120826_1552.csv
