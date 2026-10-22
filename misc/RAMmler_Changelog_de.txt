@@ -3,6 +3,17 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.9.4  -  Zusammenfassung in Ebenenfarben, Time/Test nur bei -fast
+--------------------------------------------------------------------------------
+  - Die Zeilen der Zusammenfassung tragen die Farbe ihrer Ebene (L1 grün,
+    L2 cyan, L3 gelb, DRAM und DRAM NT orange), nicht nur der Ebenenname -
+    wie in den Sweep-Tabellen. Größenspalte und Platzhalter bleiben grau.
+  - Time/Test steht in den Testeinstellungen nur noch bei -fast: der Wert
+    gilt nur für Random und Latenz (Sequential misst in festen
+    10-ms-Fenstern) und war sonst immer derselbe. Die CSV führt ihn
+    weiterhin.
+
+--------------------------------------------------------------------------------
 0.9.3  -  Übersichtlichere Zusammenfassung, Summary x5 in einer Tabelle
 --------------------------------------------------------------------------------
   - Die Zusammenfassung passt in 80 Spalten: die Gruppenköpfe
@@ -197,24 +208,7 @@
     Zusammenfassung), sonst keine Code-Änderung.
 
 --------------------------------------------------------------------------------
-0.8.1  -  Automatische Admin-Erhöhung unter Windows
---------------------------------------------------------------------------------
-  - Die Windows-Executable trägt jetzt ein eingebettetes Anwendungs-
-    manifest (`requireAdministrator`) - Windows zeigt den UAC-Dialog
-    automatisch beim Start, kein manuelles "Als Administrator ausführen"
-    per Rechtsklick mehr nötig. Große Seiten brauchen ohnehin
-    SeLockMemoryPrivilege und damit Admin-Rechte; das war vorher nur
-    über die manuelle Rechteerhöhung erreichbar.
-  - assets/RAMmler.rc bindet zusätzlich zum Icon jetzt
-    assets/RAMmler.manifest als Ressource ein (Typ 24/RT_MANIFEST), das
-    Makefile-Ziel "windows" hat dafür eine neue Abhängigkeit
-    (WIN_MANIFEST).
-  - Changelog und README (DE) auf korrekte Umlaute (ä/ö/ü/ß) statt
-    ASCII-Ersatzschreibweise (ae/oe/ue/ss) umgestellt - rein sprachliche
-    Bereinigung, keine inhaltliche Änderung.
-
---------------------------------------------------------------------------------
- Ältere Versionen (0.8.0 abwärts bis v1.0): siehe GitHub Releases,
+ Ältere Versionen (0.8.1 abwärts bis v1.0): siehe GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - dort trägt jede Version
  seit v1.0 die vollständigen Notes dieses Changelogs.
 --------------------------------------------------------------------------------

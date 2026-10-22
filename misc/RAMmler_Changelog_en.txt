@@ -3,6 +3,16 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.9.4  -  Summary in level colors, Time/Test only with -fast
+--------------------------------------------------------------------------------
+  - The summary rows carry the color of their level (L1 green, L2 cyan,
+    L3 yellow, DRAM and DRAM NT orange), not just the level name - as in
+    the sweep tables. The size column and placeholders stay gray.
+  - Time/Test appears in the test settings only with -fast: the value
+    only governs Random and Latency (Sequential measures in fixed 10 ms
+    windows) and was otherwise always the same. The CSV still carries it.
+
+--------------------------------------------------------------------------------
 0.9.3  -  Clearer summary, Summary x5 in one table
 --------------------------------------------------------------------------------
   - The summary fits into 80 columns: group headers "Sequential" and
@@ -193,23 +203,7 @@
     summary); no other code change.
 
 --------------------------------------------------------------------------------
-0.8.1  -  Automatic admin elevation on Windows
---------------------------------------------------------------------------------
-  - The Windows executable now carries an embedded application manifest
-    (`requireAdministrator`) - Windows shows the UAC prompt automatically
-    at startup, no more manual "Run as administrator" via right-click.
-    Large pages already required SeLockMemoryPrivilege and thus admin
-    rights; before this, reaching them meant elevating by hand every
-    time.
-  - assets/RAMmler.rc now embeds assets/RAMmler.manifest alongside the
-    icon (resource type 24/RT_MANIFEST); the "windows" Makefile target
-    gained a new dependency (WIN_MANIFEST) for it.
-  - German changelog and README switched from ASCII-substitute spelling
-    (ae/oe/ue/ss) to proper umlauts/ß - pure language cleanup, no
-    behavior change.
-
---------------------------------------------------------------------------------
- Older versions (0.8.0 down to v1.0): see GitHub Releases,
+ Older versions (0.8.1 down to v1.0): see GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - every version since v1.0
  carries this changelog's full notes there.
 --------------------------------------------------------------------------------

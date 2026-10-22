@@ -1,5 +1,5 @@
 /*
- * RAMmler 0.9.3 - RAM Bandwidth & Latency Benchmark
+ * RAMmler 0.9.4 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy across all test sizes
  *
  * Copyright 2026 Jaffech
@@ -53,7 +53,7 @@
  * as a literal in three places (header, CSV); a version bump that
  * misses one spot would otherwise only surface later, when comparing
  * two runs, not at build time. */
-#define RAMMLER_VERSION "0.9.3"
+#define RAMMLER_VERSION "0.9.4"
 #define BENCH_SEC_DEFAULT  1.5
 static double BENCH_SEC = 1.5;
 #define KB              (1024ULL)
@@ -3752,11 +3752,15 @@ static void print_sysinfo(size_t max_mb, const CacheInfo *c, int threads,
  * print_sysinfo(), so both blocks are perceived as visually related.
  * BENCH_SEC is read directly as a global variable (already handled
  * this way in several places in the file, e.g. g_total/g_done), no
- * parameter needed. */
+ * parameter needed. It only governs the Random and Latency measurements
+ * (Sequential runs on fixed 10 ms windows) and differs from the default
+ * only with -fast, so the line appears only then. */
 static void print_testsettings(TestSet set) {
     printf(BOLD WHITE "  Actual Testsettings\n" RESET);
     printf(GRAY "  ├─ " RESET "Test Set    " CYAN "%s\n" RESET, set_name[set]);
-    printf(GRAY "  ├─ " RESET "Time/Test   " CYAN "%.1fs\n" RESET, BENCH_SEC);
+    if (BENCH_SEC != BENCH_SEC_DEFAULT)
+        printf(GRAY "  ├─ " RESET "Time/Test   " CYAN "%.1fs" RESET
+               GRAY "  (-fast)\n" RESET, BENCH_SEC);
     printf(GRAY "  └─ " RESET "Sections    " CYAN "%s\n\n" RESET, set_sections[set]);
 }
 
@@ -4910,8 +4914,9 @@ static void print_note(const char *color, const char *mark, const char *text) {
     printf(RESET "\n");
 }
 
-static void print_sum_cell(double v, int w) {
-    if (v >= 0) printf(WHITE "%*.1f" RESET, w, v);
+/* The figures take the level color of their row, as in the sweep tables. */
+static void print_sum_cell(const char *color, double v, int w) {
+    if (v >= 0) printf("%s%*.1f" RESET, color, w, v);
     else        printf(GRAY "%*s" RESET, w, "-");
 }
 
@@ -5024,19 +5029,19 @@ static void print_summary(const SumRow (*sums)[SUM_ROWS], int n_runs,
             /* Individual fields instead of the whole group: the NT row
              * has Write and Copy, but no Read. */
             if (run_seq) {
-                print_sum_cell(b ? b->seq_read  : -1.0, SUM_W_VAL);
-                print_sum_cell(b ? b->seq_write : -1.0, SUM_W_VAL);
-                print_sum_cell(b ? b->seq_copy  : -1.0, SUM_W_VAL);
+                print_sum_cell(sum_color[l], b ? b->seq_read  : -1.0, SUM_W_VAL);
+                print_sum_cell(sum_color[l], b ? b->seq_write : -1.0, SUM_W_VAL);
+                print_sum_cell(sum_color[l], b ? b->seq_copy  : -1.0, SUM_W_VAL);
             }
             if (run_rnd) {
                 if (run_seq) printf("%*s", SUM_W_GAP, "");
-                print_sum_cell(b ? b->rnd_read  : -1.0, SUM_W_VAL);
-                print_sum_cell(b ? b->rnd_write : -1.0, SUM_W_VAL);
-                print_sum_cell(b ? b->rnd_copy  : -1.0, SUM_W_VAL);
+                print_sum_cell(sum_color[l], b ? b->rnd_read  : -1.0, SUM_W_VAL);
+                print_sum_cell(sum_color[l], b ? b->rnd_write : -1.0, SUM_W_VAL);
+                print_sum_cell(sum_color[l], b ? b->rnd_copy  : -1.0, SUM_W_VAL);
             }
             if (run_lat) {
                 printf("%*s", SUM_W_GAP, "");
-                print_sum_cell(s->lat, SUM_W_LAT);
+                print_sum_cell(sum_color[l], s->lat, SUM_W_LAT);
             }
             printf("\n");
         }

@@ -43,7 +43,6 @@ After the system info, a number-driven menu lets you pick the test scope:
 ```
   Actual Testsettings
   ├─ Test Set    All Tests
-  ├─ Time/Test   1.5s
   └─ Sections    Sequential + Random + Latency
 
   Test Sets

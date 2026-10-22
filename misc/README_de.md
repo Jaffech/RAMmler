@@ -45,7 +45,6 @@ das sich der Testumfang wählen lässt:
 ```
   Actual Testsettings
   ├─ Test Set    All Tests
-  ├─ Time/Test   1.5s
   └─ Sections    Sequential + Random + Latency
 
   Test Sets
