@@ -3,6 +3,19 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.9.5  -  Windows binary without symbols
+--------------------------------------------------------------------------------
+  - The shipped .exe is stripped, like the static Linux binary: no
+    symbol table and no debug sections any more (function, variable and
+    type names, line table, source file name), and it is less than half
+    the size (354 instead of 830 KB). Program and measured values are
+    unchanged.
+  - make windows first links RAMmler_<version>_unstripped.exe and strips
+    it into the .exe. make verify checks the unstripped file - the
+    kernels are found there by function name, same code as in the
+    shipped .exe.
+
+--------------------------------------------------------------------------------
 0.9.4  -  Summary in level colors, Time/Test only with -fast
 --------------------------------------------------------------------------------
   - The summary rows carry the color of their level (L1 green, L2 cyan,
@@ -192,18 +205,7 @@
   - Version constant bumped to 0.8.3; no other code change.
 
 --------------------------------------------------------------------------------
-0.8.2  -  Apache-2.0 license
---------------------------------------------------------------------------------
-  - The project is now under the Apache License 2.0. New files LICENSE
-    (full text) and NOTICE (copyright, note on the third-party-free
-    single-file tree and the statically linked MinGW-w64 runtime of the
-    Windows build).
-  - License section added to both READMEs (DE+EN).
-  - Version constant bumped to 0.8.2 (program header, CSV header,
-    summary); no other code change.
-
---------------------------------------------------------------------------------
- Older versions (0.8.1 down to v1.0): see GitHub Releases,
+ Older versions (0.8.2 down to v1.0): see GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - every version since v1.0
  carries this changelog's full notes there.
 --------------------------------------------------------------------------------

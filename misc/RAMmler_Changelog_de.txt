@@ -3,6 +3,19 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.9.5  -  Windows-Binary ohne Symbole
+--------------------------------------------------------------------------------
+  - Die ausgelieferte .exe wird gestrippt, wie das statische
+    Linux-Binary: keine Symboltabelle und keine Debug-Sektionen mehr
+    (Funktions-, Variablen-, Typnamen, Zeilentabelle, Quelldateiname),
+    sie ist mit 354 statt 830 KB weniger als halb so groß. Programm und
+    Messwerte bleiben unverändert.
+  - make windows linkt zuerst RAMmler_<version>_unstripped.exe und
+    erzeugt daraus per Strip die .exe. make verify prüft die
+    ungestrippte Datei - die Kernel werden dort per Funktionsname
+    gefunden, derselbe Code wie in der ausgelieferten .exe.
+
+--------------------------------------------------------------------------------
 0.9.4  -  Zusammenfassung in Ebenenfarben, Time/Test nur bei -fast
 --------------------------------------------------------------------------------
   - Die Zeilen der Zusammenfassung tragen die Farbe ihrer Ebene (L1 grün,
@@ -197,18 +210,7 @@
   - Versionskonstante auf 0.8.3, sonst keine Code-Änderung.
 
 --------------------------------------------------------------------------------
-0.8.2  -  Apache-2.0-Lizenz
---------------------------------------------------------------------------------
-  - Das Projekt steht jetzt unter der Apache-Lizenz 2.0. Neue Dateien
-    LICENSE (vollständiger Text) und NOTICE (Copyright, Hinweis auf den
-    fremdcodefreien Single-File-Baum und die statisch gelinkte
-    MinGW-w64-Runtime des Windows-Builds).
-  - Lizenzabschnitt in beide READMEs (DE+EN) aufgenommen.
-  - Versionskonstante auf 0.8.2 gezogen (Programmkopf, CSV-Kopf,
-    Zusammenfassung), sonst keine Code-Änderung.
-
---------------------------------------------------------------------------------
- Ältere Versionen (0.8.1 abwärts bis v1.0): siehe GitHub Releases,
+ Ältere Versionen (0.8.2 abwärts bis v1.0): siehe GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - dort trägt jede Version
  seit v1.0 die vollständigen Notes dieses Changelogs.
 --------------------------------------------------------------------------------

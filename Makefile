@@ -51,7 +51,12 @@ LDLIBS  := -lm -lpthread
 VERSION     := $(shell grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+' RAMmler.c)
 WIN_CC      := x86_64-w64-mingw32-gcc
 WIN_WINDRES := x86_64-w64-mingw32-windres
+WIN_STRIP   := x86_64-w64-mingw32-strip
 WIN_TARGET  := RAMmler_$(VERSION).exe
+# Ungestrippte Zwischenstufe: "make verify" sucht die Kernel per
+# Funktionsname im Disassembly, die ausgelieferte .exe hat keine Symbole
+# mehr (wie das statische Linux-Binary). Nicht ins Repo.
+WIN_FULL    := RAMmler_$(VERSION)_unstripped.exe
 WIN_CFLAGS  := -O3 $(ISA) $(KERNEL) -Wall -Wextra -static
 # advapi32 fuer OpenProcessToken/AdjustTokenPrivileges (Large Pages)
 WIN_LDLIBS  := -lm -lpthread -ladvapi32
@@ -246,17 +251,18 @@ verify: $(TARGET)
 	@objdump -d --no-show-raw-insn $(TARGET) | awk "$$RND_STACK_AWK"
 	@echo "--- AVX-512-Varianten der Sequential-Kernel ---"
 	@objdump -d --no-show-raw-insn $(TARGET) | awk "$$SEQ512_AWK"
-	@if [ -f $(WIN_TARGET) ] && command -v x86_64-w64-mingw32-objdump >/dev/null; then \
-	  echo "--- dasselbe in $(WIN_TARGET) ---"; \
-	  x86_64-w64-mingw32-objdump -d --no-show-raw-insn $(WIN_TARGET) | awk "$$RND_STACK_AWK" \
-	  && x86_64-w64-mingw32-objdump -d --no-show-raw-insn $(WIN_TARGET) | awk "$$SEQ512_AWK"; \
+	@if [ -f $(WIN_FULL) ] && command -v x86_64-w64-mingw32-objdump >/dev/null; then \
+	  echo "--- dasselbe in $(WIN_FULL) (vor dem Strip) ---"; \
+	  x86_64-w64-mingw32-objdump -d --no-show-raw-insn $(WIN_FULL) | awk "$$RND_STACK_AWK" \
+	  && x86_64-w64-mingw32-objdump -d --no-show-raw-insn $(WIN_FULL) | awk "$$SEQ512_AWK"; \
 	fi
 
 $(WIN_RES): $(WIN_RC) $(WIN_ICO) $(WIN_MANIFEST)
 	$(WIN_WINDRES) $(WIN_RC) -O coff -o $(WIN_RES)
 
 windows: $(SRC) $(WIN_RES)
-	$(WIN_CC) $(WIN_CFLAGS) -o $(WIN_TARGET) $(SRC) $(WIN_RES) $(WIN_LDLIBS)
+	$(WIN_CC) $(WIN_CFLAGS) -o $(WIN_FULL) $(SRC) $(WIN_RES) $(WIN_LDLIBS)
+	$(WIN_STRIP) --strip-all -o $(WIN_TARGET) $(WIN_FULL)
 	rm -f $(WIN_RES)
 
 # Installiert das statische Binary nach $(BINDIR)/RAMmler, das Logo als
@@ -279,4 +285,4 @@ uninstall:
 	-update-desktop-database $(APPDIR) 2>/dev/null || true
 
 clean:
-	rm -f $(TARGET) $(LINUX_TARGET) $(LINUX_TARGET).trace $(WIN_TARGET) $(WIN_RES)
+	rm -f $(TARGET) $(LINUX_TARGET) $(LINUX_TARGET).trace $(WIN_TARGET) $(WIN_FULL) $(WIN_RES)
