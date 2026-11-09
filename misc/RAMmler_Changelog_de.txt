@@ -3,6 +3,22 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.9.6  -  Mittelwert in Summary x5
+--------------------------------------------------------------------------------
+  - Summary x5 zeigt unter den fünf Läufen einen sechsten Block "Mean of
+    5 runs": das arithmetische Mittel jeder Zelle über alle Läufe, mit
+    denselben Spalten, Ebenenfarben und Notizen wie ein einzelner Lauf.
+    Ein einzelner Lauf schwankt auch auf ruhiger Maschine; der Mittelwert
+    ist die Zahl, die man weitergibt.
+  - Zellen, die ein Lauf nicht gemessen hat (L1 ohne Random, NT ohne
+    Read), gehen nicht als 0 in das Mittel ein: gemittelt wird nur über
+    die Läufe mit Messwert, ohne Messwert in allen Läufen bleibt die
+    Zelle leer.
+  - Die x5-CSV schließt die Tabelle mit den Zeilen des Mittelwerts ab,
+    `Mean` in der Spalte `Run`; Spalten und Reihenfolge der übrigen
+    Zeilen bleiben unverändert, `Macc/s` wird aus dem Mittel berechnet.
+
+--------------------------------------------------------------------------------
 0.9.5  -  Windows-Binary ohne Symbole
 --------------------------------------------------------------------------------
   - Die ausgelieferte .exe wird gestrippt, wie das statische
@@ -190,27 +206,7 @@
   - Versionskonstante auf 0.8.4, sonst keine Code-Änderung.
 
 --------------------------------------------------------------------------------
-0.8.3  -  Statisches Linux-Binary und Desktop-Starter
---------------------------------------------------------------------------------
-  - Neues Ziel `make static`: voll statisch gelinktes, gestripptes
-    Einzeldatei-Binary `RAMmler_<version>_linux` ohne
-    Laufzeitabhängigkeit - das Linux-Gegenstück zur im Repo liegenden
-    `.exe`, wird pro Versionssprung wie diese ausgetauscht.
-  - Neue Ziele `make install`/`make uninstall` (user-lokal, kein sudo,
-    `PREFIX` überschreibbar): statisches Binary nach `~/.local/bin`,
-    Logo als 512-px-Themen-Icon, `assets/RAMmler.desktop` mit absolutem
-    Exec-Pfad und `Terminal=true` nach `~/.local/share/applications` -
-    damit ist RAMmler im Anwendungsmenü und per Doppelklick startbar und
-    öffnet dabei ein Terminal (Dateimanager hängen an ein nacktes
-    Binary sonst kein Terminal an).
-  - Neue Datei `assets/RAMmler.desktop` (spec-konform, `Exec=RAMmler`
-    aus dem `PATH`); von `make install` per `sed` auf den absoluten
-    Pfad gezogen. Kein Einfluss auf den Windows- oder den regulären
-    Linux-Build.
-  - Versionskonstante auf 0.8.3, sonst keine Code-Änderung.
-
---------------------------------------------------------------------------------
- Ältere Versionen (0.8.2 abwärts bis v1.0): siehe GitHub Releases,
+ Ältere Versionen (0.8.3 abwärts bis v1.0): siehe GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - dort trägt jede Version
  seit v1.0 die vollständigen Notes dieses Changelogs.
 --------------------------------------------------------------------------------

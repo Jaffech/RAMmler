@@ -84,7 +84,8 @@ schließen oder Strg+C erledigt dasselbe.
   Prozess und zeigt die fünf Zusammenfassungen am Ende untereinander,
   gemeinsam protokolliert in einer CSV-Datei
   (`summary_logs/RAMmler_TTMMJJ_HHMM_x5.csv`, Laufnummer in der Spalte
-  ganz rechts) - nützlich, um zu sehen, wie stark ein einzelner Lauf auf
+  ganz rechts). Als sechster Block folgt der Mittelwert über alle fünf
+  Läufe (in der CSV als Zeilen mit `Mean` in der Spalte `Run`) - nützlich, um zu sehen, wie stark ein einzelner Lauf auf
   einer vermeintlich ruhigen Maschine noch schwankt.
 - **DRAM Only** beschränkt Sweep-Tabelle und Latenzkurve auf den letzten
   L1/L2/L3-Punkt (als Referenz) plus alle größeren Größen; die

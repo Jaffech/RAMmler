@@ -3,6 +3,20 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.9.6  -  Mean in Summary x5
+--------------------------------------------------------------------------------
+  - Summary x5 shows a sixth block "Mean of 5 runs" below the five runs:
+    the arithmetic mean of every cell over all runs, with the same
+    columns, level colors and notes as a single run. A single run varies
+    even on a quiet machine; the mean is the figure to quote.
+  - Cells a run did not measure (L1 without random, NT without read) do
+    not enter the mean as 0: it averages only the runs that have a
+    value, and a cell with no value in any run stays empty.
+  - The x5 CSV ends its table with the rows of the mean, `Mean` in the
+    `Run` column; the columns and the other rows are unchanged, `Macc/s`
+    is computed from the mean.
+
+--------------------------------------------------------------------------------
 0.9.5  -  Windows binary without symbols
 --------------------------------------------------------------------------------
   - The shipped .exe is stripped, like the static Linux binary: no
@@ -186,26 +200,7 @@
   - Version constant bumped to 0.8.4; no other code change.
 
 --------------------------------------------------------------------------------
-0.8.3  -  Static Linux binary and desktop launcher
---------------------------------------------------------------------------------
-  - New target `make static`: fully static, stripped single-file binary
-    `RAMmler_<version>_linux` with no runtime dependency - the
-    Linux counterpart to the `.exe` in the repo, swapped per version
-    bump the same way.
-  - New targets `make install`/`make uninstall` (user-local, no sudo,
-    `PREFIX` overridable): static binary to `~/.local/bin`, logo as a
-    512 px theme icon, `assets/RAMmler.desktop` with an absolute Exec
-    path and `Terminal=true` to `~/.local/share/applications` - RAMmler
-    then shows up in the application menu and a double-click opens it in
-    a terminal (file managers otherwise attach no terminal to a bare
-    binary).
-  - New file `assets/RAMmler.desktop` (spec-compliant, `Exec=RAMmler`
-    from `PATH`); rewritten to the absolute path by `make install` via
-    `sed`. No effect on the Windows or the regular Linux build.
-  - Version constant bumped to 0.8.3; no other code change.
-
---------------------------------------------------------------------------------
- Older versions (0.8.2 down to v1.0): see GitHub Releases,
+ Older versions (0.8.3 down to v1.0): see GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - every version since v1.0
  carries this changelog's full notes there.
 --------------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 /*
- * RAMmler 0.9.5 - RAM Bandwidth & Latency Benchmark
+ * RAMmler 0.9.6 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy across all test sizes
  *
  * Copyright 2026 Jaffech
@@ -53,7 +53,7 @@
  * as a literal in three places (header, CSV); a version bump that
  * misses one spot would otherwise only surface later, when comparing
  * two runs, not at build time. */
-#define RAMMLER_VERSION "0.9.5"
+#define RAMMLER_VERSION "0.9.6"
 #define BENCH_SEC_DEFAULT  1.5
 static double BENCH_SEC = 1.5;
 #define KB              (1024ULL)
@@ -4504,7 +4504,53 @@ static void csv_write_summary_head(FILE *f, int with_run) {
                "Latency size;Latency bytes%s\n", with_run ? ";Run" : "");
 }
 
-/* run > 0 fills the Run column of csv_write_summary_head(f, 1). */
+/* Mean of one cell over the runs that measured it (negative = not
+ * measured, skipped). -1.0 when no run did. */
+static double mean_cell(const SumRow (*sums)[SUM_ROWS], int n_runs, int l,
+                        size_t off) {
+    double acc = 0.0;
+    int n = 0;
+    for (int r = 0; r < n_runs; r++) {
+        if (!sums[r][l].valid) continue;
+        double v = *(const double *)((const char *)&sums[r][l] + off);
+        if (v < 0) continue;
+        acc += v;
+        n++;
+    }
+    return n > 0 ? acc / n : -1.0;
+}
+
+/* Summary x5: arithmetic mean of every figure over all runs, per cell.
+ * Size, thread count and buffer kind are the same in every run and are
+ * taken from the first run that measured the row. The mean row is a
+ * SumRow like any other, so the console table and the CSV print it with
+ * the code they use for a single run. */
+static void sum_mean(const SumRow (*sums)[SUM_ROWS], int n_runs, SumRow *out) {
+    for (int l = 0; l < SUM_ROWS; l++) {
+        const SumRow *first = NULL;
+        for (int r = 0; r < n_runs && !first; r++)
+            if (sums[r][l].valid) first = &sums[r][l];
+        out[l] = sums[0][l];
+        if (!first) continue;
+        out[l] = *first;
+        out[l].bw.valid = 0;
+        for (int r = 0; r < n_runs; r++)
+            if (sums[r][l].valid && sums[r][l].bw.valid) out[l].bw.valid = 1;
+#define MEAN_OF(field) mean_cell(sums, n_runs, l, \
+            offsetof(SumRow, field))
+        out[l].bw.seq_read  = MEAN_OF(bw.seq_read);
+        out[l].bw.seq_write = MEAN_OF(bw.seq_write);
+        out[l].bw.seq_copy  = MEAN_OF(bw.seq_copy);
+        out[l].bw.rnd_read  = MEAN_OF(bw.rnd_read);
+        out[l].bw.rnd_write = MEAN_OF(bw.rnd_write);
+        out[l].bw.rnd_copy  = MEAN_OF(bw.rnd_copy);
+        out[l].lat          = MEAN_OF(lat);
+#undef MEAN_OF
+    }
+}
+
+/* run > 0 fills the Run column of csv_write_summary_head(f, 1) with the
+ * run number, run < 0 with "Mean" (Summary x5 average). */
 static void csv_write_summary_rows(FILE *f, const SumRow *sum, int run) {
     char sz[32], lsz[32], n1[32], n2[32], n3[32], n4[32], n5[32], n6[32], n7[32];
     char a1[32], a2[32], a3[32];
@@ -4540,7 +4586,8 @@ static void csv_write_summary_rows(FILE *f, const SumRow *sum, int run) {
                     (unsigned long long)sum[l].lat_size);
         else
             fprintf(f, ";");
-        if (run > 0) fprintf(f, ";%d", run);
+        if (run > 0)      fprintf(f, ";%d", run);
+        else if (run < 0) fprintf(f, ";Mean");
         fprintf(f, "\n");
     }
 }
@@ -4679,7 +4726,8 @@ static int csv_write_logs(const BWRow *rows, const double *lats,
 
 /* Summary x5: ONE file for all runs instead of five. The summaries form
  * a single table with the run number as the rightmost column, so it can
- * be filtered and pivoted in a spreadsheet as is; the spread of each
+ * be filtered and pivoted in a spreadsheet as is, closed by the mean
+ * over all runs (Run = "Mean"); the spread of each
  * run gets a block of its own above it. Only summary_logs - without
  * sweep table and latency curve a complete log would hold the same.
  * Return value: 1 = written. */
@@ -4705,6 +4753,9 @@ static int csv_write_sum5_log(const SumRow (*sums)[SUM_ROWS], int n_runs,
     csv_write_summary_head(f, 1);
     for (int r = 0; r < n_runs; r++)
         csv_write_summary_rows(f, sums[r], r + 1);
+    SumRow mean[SUM_ROWS];
+    sum_mean(sums, n_runs, mean);
+    csv_write_summary_rows(f, mean, -1);
     csv_write_summary_notes(f);
     fclose(f);
     return 1;
@@ -4947,9 +4998,18 @@ static void print_summary(const SumRow (*sums)[SUM_ROWS], int n_runs,
      * there are no bandwidth values, but the level should still
      * appear - and vice versa. All runs measure the same levels, so
      * the notes go by the first one. */
-    int have_bw[SUM_REPEAT_COUNT][SUM_ROWS], have_lat[SUM_REPEAT_COUNT][SUM_ROWS];
-    int have[SUM_REPEAT_COUNT][SUM_ROWS];
+    /* With several runs the mean over all of them follows as one more
+     * block, printed and flagged like a run. */
+    SumRow all[SUM_REPEAT_COUNT + 1][SUM_ROWS];
     for (int r = 0; r < n_runs; r++)
+        for (int l = 0; l < SUM_ROWS; l++) all[r][l] = sums[r][l];
+    int n_show = n_runs;
+    if (n_runs > 1) sum_mean(sums, n_runs, all[n_show++]);
+    sums = (const SumRow (*)[SUM_ROWS])all;
+
+    int have_bw[SUM_REPEAT_COUNT + 1][SUM_ROWS], have_lat[SUM_REPEAT_COUNT + 1][SUM_ROWS];
+    int have[SUM_REPEAT_COUNT + 1][SUM_ROWS];
+    for (int r = 0; r < n_show; r++)
         for (int l = 0; l < SUM_ROWS; l++) {
             const SumRow *s = &sums[r][l];
             have_bw[r][l]  = s->valid && s->bw.valid && (run_seq || run_rnd);
@@ -5013,11 +5073,15 @@ static void print_summary(const SumRow (*sums)[SUM_ROWS], int n_runs,
     printf(RESET "\n");
     sep(0, 80);
 
-    for (int r = 0; r < n_runs; r++) {
+    for (int r = 0; r < n_show; r++) {
         if (n_runs > 1) {
+            char head[32];
+            if (r < n_runs) snprintf(head, sizeof(head), "Run %d", r + 1);
+            else            snprintf(head, sizeof(head), "Mean of %d runs", n_runs);
             if (r > 0) printf("\n");
-            printf(GRAY "  Run %d " RESET, r + 1);
-            hrule(tw - 8);
+            printf(r < n_runs ? GRAY : BOLD WHITE);
+            printf("  %s " RESET, head);
+            hrule(tw - 3 - (int)strlen(head));
             printf("\n");
         }
         for (int l = 0; l < SUM_ROWS; l++) {

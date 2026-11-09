@@ -81,7 +81,9 @@ same.
 - **Summary x5** repeats the summary measurement 5 times in the same
   process and shows the five summaries one below the other at the end,
   logged together in one CSV file (`summary_logs/RAMmler_DDMMYY_HHMM_x5.csv`,
-  run number in the rightmost column) - useful for seeing how much a
+  run number in the rightmost column). The mean over all five runs
+  follows as a sixth block (in the CSV as rows with `Mean` in the `Run`
+  column) - useful for seeing how much a
   single run still varies on a machine that looks idle.
 - **DRAM Only** restricts the sweep table and the latency curve to the
   last L1/L2/L3 size (as a reference point) plus all larger sizes; the
