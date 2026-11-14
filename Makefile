@@ -44,7 +44,7 @@ CFLAGS  := -O3 $(ISA) $(KERNEL) -Wall -Wextra
 LDLIBS  := -lm -lpthread
 
 # Version aus der Kopfzeile von RAMmler.c gelesen ("RAMmler 0.7.5 - ...") -
-# das Windows-Ziel erzeugt direkt RAMmler_<version>.exe statt einer
+# das Windows-Ziel erzeugt direkt RAMmler_v<version>.exe statt einer
 # generischen RAMmler.exe, die anschliessend manuell umbenannt werden
 # muesste. Verhindert, dass ein alter, unversionierter Build versehentlich
 # im Repo landet oder verwechselt wird.
@@ -52,11 +52,11 @@ VERSION     := $(shell grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+' RAMmler.c)
 WIN_CC      := x86_64-w64-mingw32-gcc
 WIN_WINDRES := x86_64-w64-mingw32-windres
 WIN_STRIP   := x86_64-w64-mingw32-strip
-WIN_TARGET  := RAMmler_$(VERSION).exe
+WIN_TARGET  := RAMmler_v$(VERSION).exe
 # Ungestrippte Zwischenstufe: "make verify" sucht die Kernel per
 # Funktionsname im Disassembly, die ausgelieferte .exe hat keine Symbole
 # mehr (wie das statische Linux-Binary). Nicht ins Repo.
-WIN_FULL    := RAMmler_$(VERSION)_unstripped.exe
+WIN_FULL    := RAMmler_v$(VERSION)_unstripped.exe
 WIN_CFLAGS  := -O3 $(ISA) $(KERNEL) -Wall -Wextra -static
 # advapi32 fuer OpenProcessToken/AdjustTokenPrivileges (Large Pages)
 WIN_LDLIBS  := -lm -lpthread -ladvapi32
@@ -68,11 +68,11 @@ WIN_RES      := RAMmler_res.o
 
 # Linux-Verteilbinary: voll statisch, keine Laufzeitabhaengigkeit, ein
 # einziges File - das Gegenstueck zur im Repo liegenden .exe. Name traegt
-# die Version (RAMmler_<version>_linux), damit ein heruntergeladenes
+# die Version (RAMmler_v<version>), damit ein heruntergeladenes
 # Release eindeutig bleibt und nicht mit dem unversionierten
 # Entwicklungsbuild "RAMmler" ($(TARGET)) kollidiert. Beide
 # verhaltensrelevanten Flags (ISA + KERNEL) gelten auch hier.
-LINUX_TARGET := RAMmler_$(VERSION)_linux
+LINUX_TARGET := RAMmler_v$(VERSION)
 
 # Statische Bibliotheken fuer "make static". Liegt der Ordner vor, wird
 # ausschliesslich gegen ihn gelinkt (libc, libm, libgcc, Startobjekte),

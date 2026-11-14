@@ -17,8 +17,8 @@ different hardware - 32 or 48 KiB L1, 8 or 24 cores, or a heterogeneous
 multi-CCD design.
 
 **Download:** ready-made binaries are attached to every
-[release](https://github.com/Jaffech/RAMmler/releases) - `RAMmler_<version>.exe`
-for Windows and `RAMmler_<version>_linux` (fully static, no dependencies;
+[release](https://github.com/Jaffech/RAMmler/releases) - `RAMmler_v<version>.exe`
+for Windows and `RAMmler_v<version>` (fully static, no dependencies;
 `chmod +x`, then run it from a terminal). Building from source is only
 needed if you want to modify the code (see Build at the end).
 
@@ -30,10 +30,10 @@ needed if you want to modify the code (see Build at the end).
 
 ## Usage
 
-Double-click `RAMmler.exe` on Windows. After a run the result stays on
+Double-click `RAMmler_v<version>.exe` on Windows. After a run the result stays on
 screen until you press Enter, then the menu returns for the next run -
 test set and thread count stay as last chosen. On Linux,
-make `RAMmler_<version>_linux` executable and open it via right-click
+make `RAMmler_v<version>` executable and open it via right-click
 -> "Open in Console" (wording depends on the file manager). Everything is
 set in the program's menu; the command-line options for scripted runs are
 listed at the end.
@@ -394,9 +394,9 @@ from the [releases](https://github.com/Jaffech/RAMmler/releases).
 
 ```bash
 make                  # Linux release build "RAMmler" (dynamic)
-make static           # fully static RAMmler_<version>_linux - the file shipped with releases
+make static           # fully static RAMmler_v<version> - the file shipped with releases
                        #   (see below for systems with AVX-512 system libraries)
-make windows          # cross-compile via MinGW -> RAMmler_<version>.exe
+make windows          # cross-compile via MinGW -> RAMmler_v<version>.exe
 make install          # user-local (no sudo): static binary -> ~/.local/bin/RAMmler,
                        #   .desktop launcher + icon -> ~/.local/share (application menu)
 make uninstall        # remove those three files again
@@ -449,7 +449,7 @@ packages the script is not needed.
 ## Command-Line Options
 
 Optional - everything below can also be set in the menu. The options are
-mainly useful for scripted runs (use `RAMmler.exe` instead of `./RAMmler`
+mainly useful for scripted runs (use `RAMmler_v<version>.exe` instead of `./RAMmler`
 on Windows); they combine freely, e.g. `-fast 1024`.
 
 ```bash

@@ -17,8 +17,8 @@ Hardware sinnvolle Messpunkte, egal ob 32 oder 48 KiB L1, 8 oder 24
 Kerne, oder ein heterogenes Mehr-CCD-Design.
 
 **Download:** Fertige Binaries hängen an jedem
-[Release](https://github.com/Jaffech/RAMmler/releases) - `RAMmler_<version>.exe`
-für Windows und `RAMmler_<version>_linux` (voll statisch, keine
+[Release](https://github.com/Jaffech/RAMmler/releases) - `RAMmler_v<version>.exe`
+für Windows und `RAMmler_v<version>` (voll statisch, keine
 Abhängigkeiten; `chmod +x`, dann aus einem Terminal starten). Selbst
 bauen ist nur nötig, wenn man den Code ändern will (siehe Build am Ende).
 
@@ -31,10 +31,10 @@ bauen ist nur nötig, wenn man den Code ändern will (siehe Build am Ende).
 
 ## Verwendung
 
-Unter Windows `RAMmler.exe` doppelklicken. Nach einem Lauf bleibt das
+Unter Windows `RAMmler_v<version>.exe` doppelklicken. Nach einem Lauf bleibt das
 Ergebnis stehen, bis Enter gedrückt wird, danach erscheint wieder das
 Menü für den nächsten Lauf - Test-Set und Threadzahl bleiben wie zuletzt
-gewählt. Unter Linux `RAMmler_<version>_linux` ausführbar machen und per
+gewählt. Unter Linux `RAMmler_v<version>` ausführbar machen und per
 Rechtsklick -> "In Konsole öffnen" starten (Bezeichnung je nach
 Dateimanager). Alles wird im Menü des Programms eingestellt; die
 Kommandozeilen-Optionen für Skriptläufe stehen am Ende.
@@ -420,9 +420,9 @@ nehmen.
 
 ```bash
 make                  # Linux-Release-Build "RAMmler" (dynamisch)
-make static           # voll statisches RAMmler_<version>_linux - die Datei aus den Releases
+make static           # voll statisches RAMmler_v<version> - die Datei aus den Releases
                        #   (siehe unten für Systeme mit AVX-512-Systembibliotheken)
-make windows          # Cross-Compile via MinGW -> RAMmler_<version>.exe
+make windows          # Cross-Compile via MinGW -> RAMmler_v<version>.exe
 make install          # user-lokal (kein sudo): statisches Binary -> ~/.local/bin/RAMmler,
                        #   .desktop-Starter + Icon -> ~/.local/share (Anwendungsmenü)
 make uninstall        # diese drei Dateien wieder entfernen
@@ -478,7 +478,7 @@ Skript nicht nötig.
 ## Kommandozeilen-Optionen
 
 Optional - alles Folgende lässt sich auch im Menü einstellen. Die Optionen
-sind vor allem für Skriptläufe gedacht (unter Windows `RAMmler.exe` statt
+sind vor allem für Skriptläufe gedacht (unter Windows `RAMmler_v<version>.exe` statt
 `./RAMmler`); sie lassen sich frei kombinieren, z.B. `-fast 1024`.
 
 ```bash

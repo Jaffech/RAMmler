@@ -3,6 +3,18 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.9.7  -  New icons, binaries named RAMmler_v<version>
+--------------------------------------------------------------------------------
+  - New program icon: the .exe carries a multi-size icon (16 to 512 px)
+    instead of the previous one; the logo in the README and the desktop
+    entry (make install) is the new 512 px artwork.
+  - Binaries are now named RAMmler_v<version> (Linux) and
+    RAMmler_v<version>.exe (Windows), the unstripped intermediate
+    RAMmler_v<version>_unstripped.exe - no architecture suffix, with the
+    same v prefix as the Git tags and GitHub Releases.
+  - Makefile, READMEs (DE+EN) and CLAUDE.md switched to the new names;
+    program and measurements are unchanged.
+--------------------------------------------------------------------------------
 0.9.6  -  Mean in Summary x5
 --------------------------------------------------------------------------------
   - Summary x5 shows a sixth block "Mean of 5 runs" below the five runs:
@@ -191,16 +203,7 @@
     versions.
 
 --------------------------------------------------------------------------------
-0.8.4  -  Copyright header in RAMmler.c
---------------------------------------------------------------------------------
-  - The source file's header comment now carries a copyright line, an
-    SPDX identifier and a pointer to LICENSE/NOTICE (analogous to the
-    RAMpage template) - 0.8.2 added the license files and README
-    sections but left the source file itself without its own notice.
-  - Version constant bumped to 0.8.4; no other code change.
-
---------------------------------------------------------------------------------
- Older versions (0.8.3 down to v1.0): see GitHub Releases,
+ Older versions (0.8.4 down to v1.0): see GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - every version since v1.0
  carries this changelog's full notes there.
 --------------------------------------------------------------------------------

@@ -3,6 +3,18 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.9.7  -  Neue Icons, Binaries als RAMmler_v<Version>
+--------------------------------------------------------------------------------
+  - Neues Programm-Icon: die .exe trägt ein Multi-Size-Icon (16 bis 512
+    px) statt des bisherigen, das Logo in README und Desktop-Eintrag
+    (make install) ist das neue Motiv mit 512 px.
+  - Die Binaries heißen jetzt RAMmler_v<Version> (Linux) und
+    RAMmler_v<Version>.exe (Windows), die ungestrippte Zwischenstufe
+    RAMmler_v<Version>_unstripped.exe - ohne Architektur-Suffix, mit
+    einheitlichem v-Präfix wie die Git-Tags und GitHub Releases.
+  - Makefile, READMEs (DE+EN) und CLAUDE.md auf die neuen Namen
+    umgestellt; Programm und Messwerte bleiben unverändert.
+--------------------------------------------------------------------------------
 0.9.6  -  Mittelwert in Summary x5
 --------------------------------------------------------------------------------
   - Summary x5 zeigt unter den fünf Läufen einen sechsten Block "Mean of
@@ -197,16 +209,7 @@
     GitHub-Releases-Seite für ältere Versionen.
 
 --------------------------------------------------------------------------------
-0.8.4  -  Copyright-Kopfzeile in RAMmler.c
---------------------------------------------------------------------------------
-  - Quelldatei-Kopfkommentar trägt jetzt Copyright-Zeile, SPDX-Kennung
-    und Verweis auf LICENSE/NOTICE (analog zum RAMpage-Vorbild) - bei
-    0.8.2 wurden Lizenzdateien und READMEs ergänzt, die Quelldatei
-    selbst blieb dabei ohne eigenen Hinweis.
-  - Versionskonstante auf 0.8.4, sonst keine Code-Änderung.
-
---------------------------------------------------------------------------------
- Ältere Versionen (0.8.3 abwärts bis v1.0): siehe GitHub Releases,
+ Ältere Versionen (0.8.4 abwärts bis v1.0): siehe GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - dort trägt jede Version
  seit v1.0 die vollständigen Notes dieses Changelogs.
 --------------------------------------------------------------------------------
