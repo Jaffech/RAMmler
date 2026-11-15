@@ -1,5 +1,5 @@
 /*
- * RAMmler 0.9.7 - RAM Bandwidth & Latency Benchmark
+ * RAMmler 0.9.8 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy across all test sizes
  *
  * Copyright 2026 Jaffech
@@ -53,7 +53,7 @@
  * as a literal in three places (header, CSV); a version bump that
  * misses one spot would otherwise only surface later, when comparing
  * two runs, not at build time. */
-#define RAMMLER_VERSION "0.9.7"
+#define RAMMLER_VERSION "0.9.8"
 #define BENCH_SEC_DEFAULT  1.5
 static double BENCH_SEC = 1.5;
 #define KB              (1024ULL)
