@@ -241,7 +241,8 @@ static: $(SRC)
 verify: $(TARGET)
 	@echo "--- Rueckfaltung zu memset/memcpy in den Kerneln ---"
 	@objdump -d $(TARGET) | awk '/^0{8}.*<.*>:$$/{fn=$$2} \
-	  /call.*<mem(set|cpy)(@plt)?>/ && fn ~ /bench|pass|rnd_/ {print "  TREFFER in "fn; found=1} \
+	  /call.*<mem(set|cpy)(@plt)?>/ && fn ~ /bench|pass|rnd_/ && fn !~ /bench_score/ \
+	    {print "  TREFFER in "fn; found=1} \
 	  END{ if (!found) print "  OK - keine Rueckfaltung"; else exit 1 }'
 	@echo "--- Non-Temporal-Stores der DRAM-NT-Zeile ---"
 	@objdump -d $(TARGET) | grep -q vmovntdq \

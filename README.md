@@ -42,17 +42,17 @@ After the system info, a number-driven menu lets you pick the test scope:
 
 ```
   Actual Testsettings
-  ├─ Test Set    All Tests
-  └─ Sections    Sequential + Random + Latency
+  ├─ Test Set    Benchmark
+  └─ Sections    Summary x3 + R/W Mix + Loaded Latency + Score
 
   Test Sets
   --------------------------------------------------------------------------
-  [1] All Tests         Sequential + Random bandwidth + latency curve
-  [2] Sequential Only   Sequential read/write/copy bandwidth
-  [3] Random Only       Random read/write/copy bandwidth
-  [4] Latency Only      Pointer-chasing latency curve
-  [5] DRAM Only         Sequential + Random + latency, DRAM range only
-  [6] Summary Only      Summary block only (no sweep table, no latency curve)
+  [1] Benchmark         Score: summary x3 (median) + R/W mix + loaded latency
+  [2] Sequential Test   Sequential read/write/copy bandwidth
+  [3] Random Test       Random read/write/copy bandwidth
+  [4] Latency Test      Pointer-chasing latency curve
+  [5] DRAM Test         Sequential + Random + latency, DRAM range only
+  [6] Summary Test      Summary block only (no sweep table, no latency curve)
   [7] Summary x5        Summary block, repeated 5x back-to-back
   [8] Loaded Latency    Latency under background memory load (DRAM + L3)
   [9] R/W Ratio Sweep   Sequential bandwidth at fixed read/write ratios (DRAM)
@@ -78,6 +78,29 @@ back (screen and scrollback are cleared then - the CSV logs keep the
 result). There is no exit option - closing the window or Ctrl+C does the
 same.
 
+- **Benchmark** gives one figure for comparing systems, the **RAMmler
+  Score**, in about two minutes. It measures the summary three times and
+  takes the median of every figure, then the DRAM bandwidth with reads and
+  writes mixed per cacheline (R/W mix 75/25, 50/50 and 25/75; 100/0 and
+  0/100 are the summary's sequential read and write) and the DRAM latency
+  while the other cores run a sequential write load, then a read load
+  (unthrottled, and paced to 25/50/75 % of that bandwidth; every level the
+  median of three starts). The score is a weighted geometric mean against
+  a reference system (10000 points): 75 % DRAM (sequential and random
+  bandwidth, R/W mix, latency, loaded latency), 25 % caches (L1/L2/L3,
+  bandwidth and latency half each); shown as total, DRAM and cache score,
+  with the range of the single runs. Sequential read and write weigh less
+  than copy: on a single-CCD Ryzen they stop at the Infinity Fabric link
+  rather than at the memory, so they follow FCLK more than the DRAM
+  timings. It counts as
+  official only with the default settings - a manual thread count,
+  `--nopin`, `--avx2`/Kernel Width, `-fast` or a smaller size limit mark
+  it `unofficial`. Scores are only comparable within the same score
+  version (named in the note below the score). The console shows only the median
+  summary; one CSV file
+  (`summary_logs/RAMmler_DDMMYY_HHMM_bench.csv`) holds all runs, the
+  median, the R/W mix, the loaded latency and every score component with
+  its weight and reference value.
 - **Summary x5** repeats the summary measurement 5 times in the same
   process and shows the five summaries one below the other at the end,
   logged together in one CSV file (`summary_logs/RAMmler_DDMMYY_HHMM_x5.csv`,
@@ -85,11 +108,11 @@ same.
   follows as a sixth block (in the CSV as rows with `Mean` in the `Run`
   column) - useful for seeing how much a
   single run still varies on a machine that looks idle.
-- **DRAM Only** restricts the sweep table and the latency curve to the
+- **DRAM Test** restricts the sweep table and the latency curve to the
   last L1/L2/L3 size (as a reference point) plus all larger sizes; the
-  summary shows only DRAM and DRAM NT. **Summary Only** skips the sweep
+  summary shows only DRAM and DRAM NT. **Summary Test** skips the sweep
   table and latency curve altogether.
-- **Latency Only** allocates no bandwidth buffer, so it also works on
+- **Latency Test** allocates no bandwidth buffer, so it also works on
   systems with little free RAM, where the regular double buffer (default
   2x 2 GiB) would fail.
 
@@ -202,7 +225,7 @@ measures it under concurrent background traffic instead.
     reports - this row gives that number too, for direct comparison.
   - **Latency column**: independent of the bandwidth buffers, measured by
     one thread on the latency core - L1 and L2 at 75 % of *that core's*
-    caches, L3 at 75 % of the largest L3, DRAM at 8x the aggregate L3
+    caches, L3 at the fill of the largest L3, DRAM at 8x the aggregate L3
     (latency keeps rising with the buffer size, so this point stays where
     other tools measure). The latency buffer is allocated once at startup,
     before the bandwidth buffers, and its share of large pages is
@@ -211,15 +234,26 @@ measures it under concurrent background traffic instead.
 
   Each level is measured at 75 % of its size rather than exactly at the
   boundary, where a substantial share of accesses would already miss into
-  the level below. Colors follow the cache level of the test size
+  the level below. L3 drops to 50 % where one of its ways is larger than a
+  2 MiB page (X3D: 6 MiB per way): the physical placement of the pages
+  then decides how evenly the sets fill, and at 75 % single sets overflow
+  differently with every start. L3 bandwidth is the mean over eight buffer
+  placements held at the same time, since a single one still varies
+  between starts. Colors follow the cache level of the test size
   everywhere (L1 green, L2 cyan, L3 yellow, DRAM orange). The system info
   block is repeated directly before the summary, so a screenshot of just
   the lower part still shows the full hardware context.
 - **Loaded Latency** (menu `[8]`, `-s loadlat`): the pointer-chasing
   latency kernel from above, measured while background threads (all
-  physical cores except the latency core) run sequential writes, swept
-  across 0/25/50/75/100 % of the available cores - once for DRAM, once for
-  the latency core's own L3 domain. Methodology modeled on Intel MLC.
+  physical cores except the latency core) run sequential writes, then
+  sequential reads - idle, unthrottled (100 %), and paced to 25/50/75 % of
+  the unthrottled bandwidth, once for DRAM, once for the latency core's
+  own L3 domain. Every level is the median of three starts of the load.
+  On L3, chain and background buffer share the L3 budget half and half,
+  so the load does not evict the chain. Each level shows its target and
+  the bandwidth the background threads actually reach during the timed
+  window. Steps by bandwidth, not by core count, because a few cores
+  already saturate the path to memory. Methodology modeled on Intel MLC.
   Standalone mode, console output only.
 - **R/W Ratio Sweep** (menu `[9]`, `-s rwmix`): sequential DRAM bandwidth
   at five fixed read/write ratios (100/0, 75/25, 50/50, 25/75, 0/100),
@@ -326,19 +360,14 @@ RAMmler <version>  -  RAM Bandwidth & Latency Benchmark
 ────────────────────────────────────────────────────────────────────────────────
   L1        36 KiB  ...
   L2       768 KiB  ...
-  L3        72 MiB  ...
+  L3        48 MiB  ...
   DRAM     1.5 GiB  ...
   DRAM NT  1.5 GiB  ...
 ────────────────────────────────────────────────────────────────────────────────
-  · Bandwidth: copy counted as read+write; L1/L2 on a private buffer per core,
-    summed over 8 cores; L3/DRAM shared; caches filled to 75%;
-    DRAM = 16x total L3
-  · Random: pointer chase, 64 B counted per access; L1 is not measured, it has
-    no random bandwidth of its own
-  · DRAM NT: non-temporal stores without read-for-ownership, as AIDA64
-    measures it
-  · Latency: one thread on CPU 0; L1 36 KiB, L2 768 KiB, L3 72 MiB,
-    DRAM 768 MiB (8x total L3); buffer on ...
+  · Bandwidth: copy = read+write; L1/L2 summed over 8 cores; caches filled
+    to 75%, L3 to 50% (mean of 8 placements); DRAM = 16x total L3
+  · Random: pointer chase, 64 B per access; DRAM NT: non-temporal stores
+  · Latency on CPU 0, DRAM at 768 MiB, 2 MiB large pages (100% THP)
 
   Summary log   summary_logs/RAMmler_120826_1552.csv
   Complete log  complete_logs/RAMmler_120826_1552.csv
@@ -457,9 +486,10 @@ on Windows); they combine freely, e.g. `-fast 1024`.
 ./RAMmler 1024              # max. 1 GiB buffer (e.g. when free RAM is limited)
 ./RAMmler -fast             # faster run, 0.5s instead of 1.5s per test
 ./RAMmler -y                # skip the menu, start immediately (for scripts)
-./RAMmler -s rnd            # pre-select a test set (all/seq/rnd/lat/dram/sum/sum5/loadlat/rwmix/chains), menu still shows
-./RAMmler -y -s rnd         # fully automated random-only run, no interaction
+./RAMmler -s rnd            # pre-select a test set (bench/seq/rnd/lat/dram/sum/sum5/loadlat/rwmix/chains), menu still shows
+./RAMmler -y -s rnd         # fully automated Random Test run, no interaction
 ./RAMmler -s dram           # DRAM range only: last L3 point + all DRAM sizes
+./RAMmler -s bench          # Benchmark: RAMmler Score from summary x3 + loaded latency
 ./RAMmler -s sum            # summary block only, no sweep table or latency curve
 ./RAMmler -s sum5           # summary block, repeated 5x back-to-back
 ./RAMmler -s loadlat        # pointer-chasing latency under background memory load (DRAM + L3)
@@ -473,7 +503,7 @@ on Windows); they combine freely, e.g. `-fast 1024`.
 ```
 
 `-y`/`--yes` skips the menu entirely and starts with the test set given
-via `-s`/`--set` (default `all`); the program exits after that single run
+via `-s`/`--set` (default `bench`); the program exits after that single run
 instead of returning to the menu. For less jitter on a single-threaded run
 you can additionally fix the core (normally unnecessary, since every
 worker is pinned by default):

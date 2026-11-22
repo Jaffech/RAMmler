@@ -3,6 +3,65 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.10.0  -  Benchmark with RAMmler Score
+--------------------------------------------------------------------------------
+  - New test set [1] Benchmark: the summary three times back to back,
+    the median of every figure, plus the DRAM R/W mix 75/25, 50/50 and
+    25/75 (each cacheline read or written; 100/0 and 0/100 are the
+    summary's sequential read and write) and the DRAM latency under
+    write and under read load from the other cores at 25,
+    50, 75 and 100 % - one comparison figure in about two minutes. All
+    Tests is gone, the single tests are called Sequential, Random,
+    Latency, DRAM and Summary Test instead of "Only" (Thread Count [11],
+    Kernel Width [12]); Benchmark is preselected and the default for
+    `-y`, `-s bench` starts it directly.
+  - RAMmler Score: weighted geometric mean of all components against a
+    reference system (10000 points), 75 % DRAM (bandwidth, R/W mix,
+    random, latency, loaded latency), 25 % caches (L1/L2/L3, bandwidth
+    and latency half each). Sequential read and write count less than
+    copy, since on a single-CCD Ryzen they stop at the fabric rather
+    than at the memory. The geometric mean mixes no units, and the ratio
+    of two scores does not depend on the reference values. Shown as
+    total, DRAM and cache score, above them the loaded latency as a
+    table (load levels as rows, write and read load side by side) and
+    the R/W mix.
+  - Median instead of mean, so one disturbed run cannot move the score;
+    the summary shows only the median, the range of the single runs is
+    shown below the score. The notes below summary and score keep to
+    the essentials, the reasoning is in the README. While measuring,
+    every part has a progress line of its own, Test 1/5 to 5/5 (three
+    summary runs, R/W mix, loaded latency), as do the five runs of
+    Summary x5.
+  - Official only under the default conditions: a manual thread count,
+    --nopin, AVX-512 switched off, -fast, a smaller size limit or a
+    missing component mark it "unofficial". Its own score version (v1),
+    scores of different versions are not comparable. One file
+    summary_logs/RAMmler_<stamp>_bench.csv holds all runs, the median,
+    the loaded latency and every score component with weight and
+    reference - the score can be recomputed from it.
+  - Loaded latency (Benchmark and [8]) steps the load by bandwidth
+    instead of core count: 100 % runs unthrottled on all other cores and
+    is measured first, 25/50/75 % pace the same cores to that share of
+    its bandwidth (a few cores already saturate the path to memory, by
+    core count all levels came out alike); target and achieved bandwidth
+    are shown. Read load besides the write load, which on a single-CCD
+    Ryzen stops at the fabric's write limit. Every level is the median
+    of three starts of the load on an existing chain (a single start
+    varied clearly at medium load, a rebuild per level cost a multiple
+    of the measurement at 8x L3). In [8] the L3 chain and the L3
+    background buffer split the L3 budget in half; at full size each,
+    the load evicted the chain and the L3 rows measured DRAM.
+  - L3 filled to 50 % instead of 75 % when one way of the L3 is larger
+    than a large page (X3D: 6 MiB per way): the physical placement of
+    the 2 MiB pages then decides how evenly the sets fill up, and at
+    75 % L3 latency and bandwidth varied with the conflict misses from
+    one process start to the next. Where one way fits into a page
+    (9700X), 75 % stays, as a lower fill would move the share per thread
+    towards L2. L3 bandwidth is also the mean over eight buffer
+    placements held at the same time; a single one varied between starts
+    even without conflict misses.
+
+--------------------------------------------------------------------------------
 0.9.8  -  Revised program icon
 --------------------------------------------------------------------------------
   - New, more restrained program icon: the .exe carries a multi-size
@@ -175,15 +234,7 @@
     four register kernels has no stack access.
 
 --------------------------------------------------------------------------------
-0.8.6  -  Copyright notice in the program header
---------------------------------------------------------------------------------
-  - The program header (menu and test run) shows a copyright notice
-    "Copyright © 2026 Jaffech" below the title line - until now it only
-    appeared in the source file comment, not in the running program.
-  - Version constant bumped to 0.8.6, no other code change.
-
---------------------------------------------------------------------------------
- Older versions (0.8.5 down to v1.0): see GitHub Releases,
+ Older versions (0.8.6 down to v1.0): see GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - every version since v1.0
  carries this changelog's full notes there.
 --------------------------------------------------------------------------------

@@ -44,17 +44,17 @@ das sich der Testumfang wählen lässt:
 
 ```
   Actual Testsettings
-  ├─ Test Set    All Tests
-  └─ Sections    Sequential + Random + Latency
+  ├─ Test Set    Benchmark
+  └─ Sections    Summary x3 + R/W Mix + Loaded Latency + Score
 
   Test Sets
   --------------------------------------------------------------------------
-  [1] All Tests         Sequential + Random bandwidth + latency curve
-  [2] Sequential Only   Sequential read/write/copy bandwidth
-  [3] Random Only       Random read/write/copy bandwidth
-  [4] Latency Only      Pointer-chasing latency curve
-  [5] DRAM Only         Sequential + Random + latency, DRAM range only
-  [6] Summary Only      Summary block only (no sweep table, no latency curve)
+  [1] Benchmark         Score: summary x3 (median) + R/W mix + loaded latency
+  [2] Sequential Test   Sequential read/write/copy bandwidth
+  [3] Random Test       Random read/write/copy bandwidth
+  [4] Latency Test      Pointer-chasing latency curve
+  [5] DRAM Test         Sequential + Random + latency, DRAM range only
+  [6] Summary Test      Summary block only (no sweep table, no latency curve)
   [7] Summary x5        Summary block, repeated 5x back-to-back
   [8] Loaded Latency    Latency under background memory load (DRAM + L3)
   [9] R/W Ratio Sweep   Sequential bandwidth at fixed read/write ratios (DRAM)
@@ -80,6 +80,30 @@ Menü (Bildschirm und Scrollback werden dabei geleert - die CSV-Logs
 behalten das Ergebnis). Eine Exit-Option gibt es nicht - das Fenster zu
 schließen oder Strg+C erledigt dasselbe.
 
+- **Benchmark** liefert eine Zahl zum Vergleichen von Systemen, den
+  **RAMmler Score**, in rund zwei Minuten. Er misst die Zusammenfassung
+  dreimal und nimmt je Messwert den Median, danach die DRAM-Bandbreite
+  mit je Cacheline gemischtem Lesen und Schreiben (R/W Mix 75/25, 50/50
+  und 25/75; 100/0 und 0/100 sind Seq Read und Write der
+  Zusammenfassung) und
+  die DRAM-Latenz, während die übrigen Kerne sequentiell schreiben, dann
+  lesen (ungedrosselt und auf 25/50/75 % dieser Bandbreite getaktet, jede
+  Stufe der Median aus drei Starts). Der Score ist ein gewichtetes
+  geometrisches Mittel gegen ein Referenzsystem (10000 Punkte): 75 % DRAM
+  (sequentielle und Random-Bandbreite, R/W Mix, Latenz, Loaded Latency),
+  25 % Caches (L1/L2/L3, Bandbreite und Latenz je zur Hälfte);
+  ausgewiesen als Gesamt-, DRAM- und Cache-Score, mit der Spanne der
+  Einzelläufe. Sequential Read und Write zählen weniger als Copy: auf
+  Single-CCD-Ryzen enden sie an der Infinity-Fabric-Verbindung statt am
+  Speicher und folgen damit eher dem FCLK als den DRAM-Timings. Offiziell nur mit den
+  Standardeinstellungen - manuelle Threadzahl, `--nopin`,
+  `--avx2`/Kernel Width, `-fast` oder eine kleinere Größengrenze
+  markieren ihn als `unofficial`. Scores sind nur innerhalb derselben
+  Score-Version vergleichbar (steht in der Anmerkung unter dem Score). Die Konsole zeigt
+  nur die Median-Zusammenfassung; eine CSV-Datei
+  (`summary_logs/RAMmler_TTMMJJ_HHMM_bench.csv`) enthält alle Läufe, den
+  Median, den R/W Mix, die Loaded Latency und jede Score-Komponente mit
+  Gewicht und Referenzwert.
 - **Summary x5** wiederholt die Zusammenfassungsmessung 5x im selben
   Prozess und zeigt die fünf Zusammenfassungen am Ende untereinander,
   gemeinsam protokolliert in einer CSV-Datei
@@ -87,11 +111,11 @@ schließen oder Strg+C erledigt dasselbe.
   ganz rechts). Als sechster Block folgt der Mittelwert über alle fünf
   Läufe (in der CSV als Zeilen mit `Mean` in der Spalte `Run`) - nützlich, um zu sehen, wie stark ein einzelner Lauf auf
   einer vermeintlich ruhigen Maschine noch schwankt.
-- **DRAM Only** beschränkt Sweep-Tabelle und Latenzkurve auf den letzten
+- **DRAM Test** beschränkt Sweep-Tabelle und Latenzkurve auf den letzten
   L1/L2/L3-Punkt (als Referenz) plus alle größeren Größen; die
-  Zusammenfassung zeigt nur DRAM und DRAM NT. **Summary Only**
+  Zusammenfassung zeigt nur DRAM und DRAM NT. **Summary Test**
   überspringt Sweep-Tabelle und Latenzkurve ganz.
-- **Latency Only** alloziert keinen Bandbreitenpuffer und ist damit auch
+- **Latency Test** alloziert keinen Bandbreitenpuffer und ist damit auch
   auf Systemen mit wenig freiem RAM nutzbar, wo der reguläre Doppelpuffer
   (Default: 2x 2 GiB) fehlschlagen würde.
 
@@ -216,7 +240,7 @@ Latenz unter gleichzeitiger Hintergrundlast liefert Loaded Latency.
     liefert auch diese Zahl, für den direkten Vergleich.
   - **Latenz-Spalte**: unabhängig von den Bandbreitenpuffern, gemessen von
     einem Thread auf dem Latenz-Kern - L1 und L2 bei 75 % der Caches
-    *dieses Kerns*, L3 bei 75 % des größten L3, DRAM bei der 8-fachen
+    *dieses Kerns*, L3 beim Füllgrad des größten L3, DRAM bei der 8-fachen
     aggregierten L3-Größe (die Latenz steigt mit der Puffergröße weiter,
     der Punkt bleibt deshalb dort, wo andere Werkzeuge messen). Der
     Latenzpuffer wird einmal beim Start vor den Bandbreitenpuffern geholt
@@ -225,17 +249,30 @@ Latenz unter gleichzeitiger Hintergrundlast liefert Loaded Latency.
 
   Jede Ebene wird bei 75 % ihrer Größe gemessen statt genau an der
   Grenze, wo ein erheblicher Teil der Zugriffe bereits in die
-  darunterliegende Ebene fiele. Die Farbgebung folgt überall der
+  darunterliegende Ebene fiele. Der L3 sinkt auf 50 %, wenn einer seiner
+  Wege größer ist als eine 2-MiB-Seite (X3D: 6 MiB je Weg): Dann
+  entscheidet die physische Lage der Seiten, wie gleichmäßig sich die
+  Sets füllen, und bei 75 % laufen bei jedem Start andere Sets über. Die
+  L3-Bandbreite ist der Mittelwert über acht gleichzeitig gehaltene
+  Pufferplatzierungen, weil eine einzelne zwischen den Starts weiter
+  streut. Die Farbgebung folgt überall der
   Cache-Ebene der Testgröße (L1 grün, L2 cyan, L3 gelb, DRAM orange). Der
   System-Info-Block wird direkt vor der Zusammenfassung wiederholt, damit
   ein Screenshot von nur dem unteren Teil trotzdem den vollständigen
   Hardware-Kontext zeigt.
 - **Loaded Latency** (Menü `[8]`, `-s loadlat`): der Pointer-Chasing-
   Latenzkernel von oben, gemessen während Hintergrund-Threads (alle
-  physischen Kerne außer dem der Latenzmessung) sequentielle Writes
-  erzeugen, gestaffelt über 0/25/50/75/100 % der verfügbaren Kerne - je
-  einmal für DRAM und für die L3-Domain der Latenzmessung. Methodik
-  angelehnt an Intel MLC. Eigenständiger Modus, nur Konsolenausgabe.
+  physischen Kerne außer dem der Latenzmessung) sequentiell schreiben,
+  dann sequentiell lesen - ohne Last, ungedrosselt (100 %) und getaktet
+  auf 25/50/75 % der ungedrosselten Bandbreite, je einmal für DRAM und
+  für die L3-Domain der Latenzmessung. Jede Stufe ist der Median aus drei
+  Starts der Last. Im L3 teilen sich Kette und Hintergrundpuffer das
+  L3-Budget je zur Hälfte, damit die Last die Kette nicht verdrängt. Jede
+  Stufe zeigt ihr Ziel und die Bandbreite, die die Hintergrund-Threads im
+  Messfenster tatsächlich erreichen. Gestaffelt nach Bandbreite statt
+  nach Kernzahl, weil schon wenige Kerne den Weg zum Speicher sättigen.
+  Methodik angelehnt an Intel MLC. Eigenständiger Modus, nur
+  Konsolenausgabe.
 - **R/W Ratio Sweep** (Menü `[9]`, `-s rwmix`): sequentielle
   DRAM-Bandbreite bei fünf festen Lese/Schreib-Verhältnissen (100/0,
   75/25, 50/50, 25/75, 0/100), Cacheline-weise (64 Byte) interleaved,
@@ -347,19 +384,14 @@ RAMmler <version>  -  RAM Bandwidth & Latency Benchmark
 ────────────────────────────────────────────────────────────────────────────────
   L1        36 KiB  ...
   L2       768 KiB  ...
-  L3        72 MiB  ...
+  L3        48 MiB  ...
   DRAM     1.5 GiB  ...
   DRAM NT  1.5 GiB  ...
 ────────────────────────────────────────────────────────────────────────────────
-  · Bandwidth: copy counted as read+write; L1/L2 on a private buffer per core,
-    summed over 8 cores; L3/DRAM shared; caches filled to 75%;
-    DRAM = 16x total L3
-  · Random: pointer chase, 64 B counted per access; L1 is not measured, it has
-    no random bandwidth of its own
-  · DRAM NT: non-temporal stores without read-for-ownership, as AIDA64
-    measures it
-  · Latency: one thread on CPU 0; L1 36 KiB, L2 768 KiB, L3 72 MiB,
-    DRAM 768 MiB (8x total L3); buffer on ...
+  · Bandwidth: copy = read+write; L1/L2 summed over 8 cores; caches filled
+    to 75%, L3 to 50% (mean of 8 placements); DRAM = 16x total L3
+  · Random: pointer chase, 64 B per access; DRAM NT: non-temporal stores
+  · Latency on CPU 0, DRAM at 768 MiB, 2 MiB large pages (100% THP)
 
   Summary log   summary_logs/RAMmler_120826_1552.csv
   Complete log  complete_logs/RAMmler_120826_1552.csv
@@ -486,9 +518,10 @@ sind vor allem für Skriptläufe gedacht (unter Windows `RAMmler_v<version>.exe`
 ./RAMmler 1024              # max. 1 GiB Puffer (z.B. bei wenig freiem RAM)
 ./RAMmler -fast             # schneller Durchlauf, 0.5s statt 1.5s pro Test
 ./RAMmler -y                # Menü überspringen, direkt starten (für Skripte)
-./RAMmler -s rnd            # Test-Set vorwählen (all/seq/rnd/lat/dram/sum/sum5/loadlat/rwmix/chains), Menü erscheint trotzdem
-./RAMmler -y -s rnd         # vollautomatischer Random-Only-Lauf ohne Interaktion
+./RAMmler -s rnd            # Test-Set vorwählen (bench/seq/rnd/lat/dram/sum/sum5/loadlat/rwmix/chains), Menü erscheint trotzdem
+./RAMmler -y -s rnd         # vollautomatischer Random-Test-Lauf ohne Interaktion
 ./RAMmler -s dram           # nur DRAM-Bereich: letzter L3-Punkt + alle DRAM-Größen
+./RAMmler -s bench          # Benchmark: RAMmler Score aus Zusammenfassung x3 + Loaded Latency
 ./RAMmler -s sum            # nur Zusammenfassung, keine Sweep-Tabelle/Latenzkurve
 ./RAMmler -s sum5           # Zusammenfassung, 5x hintereinander
 ./RAMmler -s loadlat        # Pointer-Chasing-Latenz unter Hintergrundlast (DRAM + L3)
@@ -502,7 +535,7 @@ sind vor allem für Skriptläufe gedacht (unter Windows `RAMmler_v<version>.exe`
 ```
 
 `-y`/`--yes` überspringt das Menü komplett und startet direkt mit dem per
-`-s`/`--set` vorgewählten Test-Set (Default `all`); nach diesem einen Lauf
+`-s`/`--set` vorgewählten Test-Set (Default `bench`); nach diesem einen Lauf
 endet das Programm, statt ins Menü zurückzukehren. Für weniger Jitter bei
 einem Single-Thread-Lauf lässt sich zusätzlich der Kern festlegen
 (normalerweise unnötig, da jeder Worker ohnehin gepinnt wird):

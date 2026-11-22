@@ -3,6 +3,68 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.10.0  -  Benchmark mit RAMmler Score
+--------------------------------------------------------------------------------
+  - Neues Testset [1] Benchmark: Summary dreimal hintereinander, je
+    Messwert der Median, dazu DRAM R/W Mix 75/25, 50/50 und 25/75 (je
+    Cacheline gelesen oder geschrieben; 100/0 und 0/100 sind Seq Read
+    und Write der Zusammenfassung) und die DRAM-Latenz
+    unter Schreib- und unter Leselast der übrigen Kerne bei 25, 50, 75
+    und 100 % - ein Vergleichswert in rund zwei Minuten. All Tests
+    entfällt, die Einzeltests heißen Sequential, Random, Latency, DRAM
+    und Summary Test statt "Only" (Thread Count [11], Kernel Width
+    [12]); Benchmark ist vorausgewählt und Standard für `-y`, `-s bench`
+    startet ihn direkt.
+  - RAMmler Score: gewichtetes geometrisches Mittel aller Komponenten
+    gegen ein Referenzsystem (10000 Punkte), 75 % DRAM (Bandbreite, R/W
+    Mix, Random, Latenz, Loaded Latency), 25 % Caches (L1/L2/L3,
+    Bandbreite und Latenz je zur Hälfte). Sequential Read und Write
+    zählen weniger als Copy, weil sie auf Single-CCD-Ryzen am Fabric
+    enden statt am Speicher. Das geometrische Mittel mischt keine
+    Einheiten, und das Verhältnis zweier Scores hängt nicht von den
+    Referenzwerten ab. Ausgewiesen als Gesamt-, DRAM- und Cache-Score,
+    darüber Loaded Latency als Tabelle (Laststufen als Zeilen, Schreib-
+    und Leselast nebeneinander) und der R/W Mix.
+  - Median statt Mittelwert, damit ein gestörter Lauf den Score nicht
+    verschiebt; die Zusammenfassung zeigt nur den Median, die Spanne der
+    Einzelläufe steht unter dem Score. Die Hinweise unter Zusammenfassung
+    und Score nennen nur das Nötigste, die Herleitung steht im README.
+    Während der Messung hat jeder Teil eine eigene Fortschrittszeile,
+    Test 1/5 bis 5/5 (drei Summary-Läufe, R/W Mix, Loaded Latency),
+    ebenso die fünf Läufe von Summary x5.
+  - Nur unter Standardbedingungen offiziell: manuelle Threadzahl,
+    --nopin, abgeschaltetes AVX-512, -fast, kleinere Größengrenze oder
+    eine fehlende Komponente markieren ihn als "unofficial". Eigene
+    Score-Version (v1), Scores verschiedener Versionen sind nicht
+    vergleichbar. Eine Datei summary_logs/RAMmler_<stamp>_bench.csv
+    enthält alle Läufe, Median, Loaded Latency und jede Score-Komponente
+    samt Gewicht und Referenz - der Score ist aus der Datei
+    nachrechenbar.
+  - Loaded Latency (Benchmark und [8]) staffelt die Last nach Bandbreite
+    statt nach Kernzahl: 100 % läuft ungedrosselt auf allen übrigen
+    Kernen und wird zuerst gemessen, 25/50/75 % takten dieselben Kerne
+    auf diesen Anteil seiner Bandbreite (schon wenige Kerne sättigen den
+    Weg zum Speicher, nach Kernzahl lagen alle Stufen gleichauf);
+    ausgewiesen werden Ziel- und erreichte Bandbreite. Leselast
+    zusätzlich zur Schreiblast, die auf Single-CCD-Ryzen an der
+    Schreibgrenze des Fabric endet. Jede Stufe ist der Median aus drei
+    Starts der Last auf einer bestehenden Kette (ein einzelner Start
+    schwankte bei mittlerer Last deutlich, ein Neuaufbau je Stufe
+    kostete bei 8x L3 ein Vielfaches der Messung). In [8] teilen sich
+    L3-Kette und L3-Hintergrundpuffer das L3-Budget je zur Hälfte; in
+    voller Größe verdrängte die Last die Kette, und die L3-Zeilen maßen
+    DRAM.
+  - L3 zu 50 % statt 75 % gefüllt, wenn ein Weg des L3 größer ist als
+    eine große Seite (X3D: 6 MiB je Weg): Dann entscheidet die physische
+    Lage der 2-MiB-Seiten, wie gleichmäßig sich die Sets füllen, und bei
+    75 % schwankten L3-Latenz und -Bandbreite mit den Konfliktmisses von
+    Prozessstart zu Prozessstart. Passt ein Weg in eine Seite (9700X),
+    bleibt es bei 75 %, sonst rückte der Anteil je Thread an den L2. Die
+    L3-Bandbreite ist zudem der Mittelwert über acht gleichzeitig
+    gehaltene Pufferplatzierungen, eine einzelne streute auch ohne
+    Konfliktmisses zwischen den Starts.
+
+--------------------------------------------------------------------------------
 0.9.8  -  Überarbeitetes Programm-Icon
 --------------------------------------------------------------------------------
   - Neues, dezenteres Programm-Icon: die .exe trägt ein Multi-Size-Icon
@@ -181,15 +243,7 @@
     heiße Schleife der vier Registerkernel keinen Stack-Zugriff enthält.
 
 --------------------------------------------------------------------------------
-0.8.6  -  Copyright-Hinweis im Programmkopf
---------------------------------------------------------------------------------
-  - Der Programmkopf (Menü und Testlauf) zeigt unter der Titelzeile
-    einen Copyright-Hinweis "Copyright © 2026 Jaffech" - bisher stand
-    er nur im Quelldatei-Kommentar, im laufenden Programm fehlte er.
-  - Versionskonstante auf 0.8.6, sonst keine Code-Änderung.
-
---------------------------------------------------------------------------------
- Ältere Versionen (0.8.5 abwärts bis v1.0): siehe GitHub Releases,
+ Ältere Versionen (0.8.6 abwärts bis v1.0): siehe GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - dort trägt jede Version
  seit v1.0 die vollständigen Notes dieses Changelogs.
 --------------------------------------------------------------------------------
