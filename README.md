@@ -97,8 +97,9 @@ same.
   rather than at the memory, so they follow FCLK more than the DRAM
   timings. It counts as
   official only with the default settings - a manual thread count,
-  `--nopin`, `--avx2`/Kernel Width, `-fast` or a smaller size limit mark
-  it `unofficial`. Scores are only comparable within the same score
+  `--nopin`, `--avx2`/Kernel Width, `-fast`, a smaller size limit or a
+  run without large pages (4 KiB pages, see the `Pages` line) mark it
+  `unofficial`. Scores are only comparable within the same score
   version (named in the note below the score). Below the score a
   comparison list sorts the own system in among known systems, with
   score, DRAM and cache score (default setup with the RAM profile,
@@ -327,11 +328,13 @@ conditions, so the tool measures and reports the conditions themselves:
 - Windows: Windows 10 or newer recommended (ANSI colors in the console) -
   older versions also work, possibly with raw escape codes instead of
   colors. Large pages require administrator rights plus the "Lock pages in
-  memory" policy granted to the user. The executable carries a manifest
-  that requests elevation automatically (UAC prompt at every start), but
-  the policy still has to be granted once via local security policy.
-  Without it, the tool falls back to ordinary 4 KiB pages automatically
-  (see Known Limitations).
+  memory" user right. The executable carries a manifest that requests
+  elevation automatically (UAC prompt at every start). If the account
+  lacks the right, RAMmler offers at startup to assign it - no local
+  security policy needed, so this works on Windows Home too. The right
+  takes effect after signing out and back in once; runs with `-y` never
+  ask and change nothing. Without it, the tool falls back to ordinary
+  4 KiB pages automatically (see Known Limitations).
 - Enough free RAM for the desired buffer (default 2048 MiB, reducible via
   the size argument).
 
@@ -409,8 +412,9 @@ RAMmler <version>  -  RAM Bandwidth & Latency Benchmark
   recorded under the same page mode (visible in the CSV header).
 - `MEM_LARGE_PAGES` can fail even with the privilege granted if physical
   memory is too fragmented - more likely the longer the system has been
-  running. The `Pages` line and the CSV `Pages` field always report the
-  mode actually achieved, not the one requested.
+  running; only a restart helps then. The `Pages` line and the CSV
+  `Pages` field always report the mode actually achieved, not the one
+  requested, and name the reason for a fallback.
 - CPU topology detection (physical cores, SMT siblings, L3 domains) can be
   incomplete on unusual configurations (e.g. more than 64 logical CPUs on
   Windows, where `GetLogicalProcessorInformation()` only sees the first

@@ -39,6 +39,7 @@
   #include <windows.h>
   #include <malloc.h>   /* alloca() lives here under MinGW instead of in alloca.h */
   #include <direct.h>   /* _mkdir() - MinGW has no mkdir(path, mode) */
+  #include <ntsecapi.h> /* LSA: assign "Lock pages in memory" (win_lock_pages_setup()) */
 #else
   #include <unistd.h>
   #include <sys/utsname.h>
@@ -1330,7 +1331,8 @@ static inline uint64_t ns_now(void) {
  * 4096 entries thus cover 8 GiB, and the curve stays flat up to the
  * real L3 boundary. Windows needs MEM_LARGE_PAGES for this, which
  * requires the SeLockMemoryPrivilege privilege ("Lock pages in
- * memory" policy plus admin rights).
+ * memory" user right plus admin rights; RAMmler offers to assign the
+ * right itself, see win_lock_pages_setup()).
  *
  * The fallback is not an edge case: MEM_LARGE_PAGES fails even with
  * the privilege granted once physical memory is too fragmented, which
@@ -1392,14 +1394,140 @@ static int win_enable_lock_pages(void) {
     return (ok && err == ERROR_SUCCESS);
 }
 
+/* The privilege only exists in the token if the account holds the user
+ * right "Lock pages in memory" - admin rights alone don't include it,
+ * and nobody sets a policy in secpol.msc before running a benchmark
+ * (Windows Home has no secpol.msc at all). Running elevated anyway (the
+ * manifest), RAMmler can assign the right to its own account through
+ * the LSA, after asking. Windows builds a token's privileges at logon,
+ * so the right takes effect only after signing out and back in once;
+ * until then the account holds it but the token doesn't (PENDING).
+ * Borrowing a SYSTEM token instead would skip the sign-out, but that is
+ * exactly what malware does and what virus scanners look for.
+ * Only the account's own entry is checked: a right held through a
+ * group (e.g. Administrators) and not yet active reads as MISSING, and
+ * assigning it to the account once more does no harm. */
+typedef enum {
+    LOCKP_UNKNOWN = 0,  /* LSA not reachable (not elevated) */
+    LOCKP_ACTIVE,       /* privilege enabled in the token */
+    LOCKP_PENDING,      /* assigned to the account, active after sign-in */
+    LOCKP_MISSING       /* not assigned */
+} LockPagesState;
+static LockPagesState g_lockp = LOCKP_UNKNOWN;
+
+static WCHAR g_lockp_name[] = L"SeLockMemoryPrivilege";
+
+/* SID of the account the process runs as, copied into buf. With UAC
+ * over-the-shoulder elevation that is the admin account that confirmed
+ * the prompt - the one whose token the elevated RAMmler gets. */
+static PSID win_process_user_sid(BYTE *buf, DWORD bufsz) {
+    HANDLE tok = NULL;
+    union { TOKEN_USER tu; BYTE raw[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; } u;
+    DWORD len = 0;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok))
+        return NULL;
+    BOOL ok = GetTokenInformation(tok, TokenUser, &u, sizeof(u), &len);
+    CloseHandle(tok);
+    if (!ok || !CopySid(bufsz, (PSID)buf, u.tu.User.Sid))
+        return NULL;
+    return (PSID)buf;
+}
+
+/* grant = 0 only looks: PENDING if the account holds the right,
+ * MISSING if not. grant = 1 assigns it: PENDING on success. UNKNOWN
+ * (with the Windows error in *err) if the LSA can't be reached. */
+static LockPagesState win_lock_pages_account(int grant, DWORD *err) {
+    BYTE sidbuf[SECURITY_MAX_SID_SIZE];
+    PSID sid = win_process_user_sid(sidbuf, sizeof(sidbuf));
+    *err = 0;
+    if (!sid) { *err = GetLastError(); return LOCKP_UNKNOWN; }
+
+    LSA_OBJECT_ATTRIBUTES oa;
+    LSA_HANDLE pol = NULL;
+    memset(&oa, 0, sizeof(oa));
+    NTSTATUS st = LsaOpenPolicy(NULL, &oa,
+                                POLICY_LOOKUP_NAMES | POLICY_CREATE_ACCOUNT, &pol);
+    if (st != 0) { *err = LsaNtStatusToWinError(st); return LOCKP_UNKNOWN; }
+
+    LSA_UNICODE_STRING right;
+    right.Buffer        = g_lockp_name;
+    right.Length        = (USHORT)(sizeof(g_lockp_name) - sizeof(WCHAR));
+    right.MaximumLength = (USHORT)sizeof(g_lockp_name);
+
+    LockPagesState res = LOCKP_MISSING;
+    if (grant) {
+        st = LsaAddAccountRights(pol, sid, &right, 1);
+        if (st == 0) res = LOCKP_PENDING;
+        else { *err = LsaNtStatusToWinError(st); res = LOCKP_UNKNOWN; }
+    } else {
+        PLSA_UNICODE_STRING rights = NULL;
+        ULONG n = 0;
+        /* An account without any rights has no LSA entry at all and
+         * reports STATUS_OBJECT_NAME_NOT_FOUND - that is MISSING too. */
+        if (LsaEnumerateAccountRights(pol, sid, &rights, &n) == 0) {
+            for (ULONG i = 0; i < n; i++)
+                if (rights[i].Length == right.Length &&
+                    memcmp(rights[i].Buffer, right.Buffer, right.Length) == 0)
+                    res = LOCKP_PENDING;
+            LsaFreeMemory(rights);
+        }
+    }
+    LsaClose(pol);
+    return res;
+}
+
+/* Called once at startup, before any buffer exists. Interactive starts
+ * (no -y) offer to assign the right; -y runs never change the system
+ * and only report the state in the Pages line. The confirmation waits
+ * for Enter, because the menu clears the screen right afterwards. */
+static void win_lock_pages_setup(int interactive) {
+    g_large_ready = win_enable_lock_pages();
+    if (g_large_ready) { g_lockp = LOCKP_ACTIVE; return; }
+
+    DWORD err;
+    g_lockp = win_lock_pages_account(0, &err);
+    if (g_lockp != LOCKP_MISSING || !interactive) return;
+
+    char line[64];
+    printf("\n" YELLOW "  Large pages are off." RESET
+           " This account lacks the Windows user right\n"
+           "  \"Lock pages in memory\". Without large pages, latencies above about\n"
+           "  16 MiB also measure TLB misses, and the score comes out too low.\n\n"
+           "  RAMmler can assign the right to this account now. It takes effect\n"
+           "  after signing out and back in once (or a restart).\n\n"
+           "  Assign \"Lock pages in memory\" now? [Y/n] ");
+    fflush(stdout);
+    if (!fgets(line, sizeof(line), stdin)) { printf("\n"); return; }   /* EOF */
+    const char *p = line;
+    while (*p == ' ' || *p == '\t') p++;
+    if (!(*p == '\n' || *p == '\r' || *p == '\0' || *p == 'y' || *p == 'Y'))
+        return;
+
+    g_lockp = win_lock_pages_account(1, &err);
+    if (g_lockp == LOCKP_PENDING)
+        printf("\n" GREEN "  Assigned." RESET " Sign out and back in once (or restart), then large\n"
+               "  pages are available. Until then RAMmler runs on 4 KiB pages.\n");
+    else
+        printf("\n" RED "  Could not assign the right (error %lu)." RESET " Assign it manually:\n"
+               "  secpol.msc > Local Policies > User Rights Assignment >\n"
+               "  Lock pages in memory.\n", (unsigned long)err);
+    printf(GRAY "\n  Press Enter to continue..." RESET);
+    fflush(stdout);
+    if (!fgets(line, sizeof(line), stdin)) printf("\n");
+}
+
 static void *mem_alloc(size_t bytes) {
     if (g_large_ready < 0)
         g_large_ready = win_enable_lock_pages();
     /* Checked on every call, not just the first: page_state_reset()
      * clears the note before each run, the missing privilege stays. */
     if (!g_large_ready && g_page_note[0] == '\0')
-        snprintf(g_page_note, sizeof(g_page_note),
-                 "large pages need admin + \"Lock pages in memory\"");
+        snprintf(g_page_note, sizeof(g_page_note), "%s",
+                 g_lockp == LOCKP_PENDING
+                 ? "right assigned - sign out and in once"
+                 : g_lockp == LOCKP_MISSING
+                 ? "\"Lock pages in memory\" missing, start without -y"
+                 : "large pages need admin + \"Lock pages in memory\"");
     if (g_large_ready) {
         SIZE_T lp = GetLargePageMinimum();
         if (lp > 0) {
@@ -1413,7 +1541,7 @@ static void *mem_alloc(size_t bytes) {
                 return p;
             }
             snprintf(g_page_note, sizeof(g_page_note),
-                     "large page allocation failed (memory too fragmented?)");
+                     "alloc failed (fragmented?) - restart helps");
         }
     }
     /* A single fallback is enough to set the mode to "small": the
@@ -3273,9 +3401,32 @@ static double run_copy_plan(const WorkPlan *p, CopyFn fn, PrepFn prep,
 typedef struct {
     int    n;                       /* sets in use, >= 1 */
     char  *a[L3_PLACEMENTS];        /* read/write region and copy source */
-    char  *b[L3_PLACEMENTS];        /* copy destination */
+    char  *b[L3_PLACEMENTS];        /* copy destination (copy_dst_place()) */
+    char  *b_base[L3_PLACEMENTS];   /* allocation behind b[k], for mem_free */
     size_t a_len, b_len;            /* bytes of the extra sets (k >= 1) */
 } L3Places;
+
+/* Where a copy destination sits relative to its source. AMD's L1D way
+ * predictor tags each line with a hash of the virtual address bits
+ * 12-27 (uTag). When dst - src leaves those bits clear, every source
+ * line and its destination line share a set AND a uTag and keep
+ * evicting each other. Windows places two equal large-page allocations
+ * back to back - buf_b = buf_a + 2 GiB - and hit exactly that: on Zen
+ * 4, L1 Copy fell to a third, L2 Copy by 11%, L2 Random Copy by 29%,
+ * with Read and Write unaffected. glibc pads each allocation by 2 MiB
+ * (-2050 MiB), which is why Linux never showed it. Measured on a 7950X
+ * with source and destination in one allocation: every distance with
+ * bit 21 set ran at full speed (2, 14, 258, 2050 MiB), 128 MiB lost
+ * 40%, 256 MiB to 2 GiB two thirds. Each copy destination is therefore
+ * allocated COPY_DST_SHIFT larger and moved up by it when bit 21 of the
+ * distance is clear - adding exactly 2^21 then sets that bit without a
+ * carry, whatever the alignment. Distances that already have it stay
+ * as they are, so Linux keeps its placement. */
+#define COPY_DST_SHIFT (2*MB)
+static char *copy_dst_place(const char *src, char *dst_base) {
+    uintptr_t d = (uintptr_t)dst_base - (uintptr_t)src;
+    return (d & COPY_DST_SHIFT) ? dst_base : dst_base + COPY_DST_SHIFT;
+}
 
 static double run_l3_places(const L3Places *pl, const WorkPlan *p,
                             ReadFn rfn, WriteFn wfn, CopyFn cfn, PrepFn prep) {
@@ -5833,16 +5984,16 @@ typedef struct {
     const char *cpu;
     const char *memory;
     const char *os;
-    const char *note;      /* "EXPO reference", "manually tuned" or empty */
+    const char *note;      /* "EXPO, reference", "EXPO", "manually tuned" */
 } ScoreSystem;
 
 static const ScoreSystem score_systems[] = {
     { 2, 13895.0, 13657.0, 14635.0, "9950X3D", "2x24 GiB DDR5-6600 CL30", "Windows", "manually tuned" },
     { 2, 13796.0, 13490.0, 14760.0, "9950X3D", "2x24 GiB DDR5-6600 CL30", "Linux", "manually tuned" },
     { 2, 11507.0, 11932.0, 10322.0, "9800X3D", "2x16 GiB DDR5-6000 CL28", "Linux", "manually tuned" },
-    { 2, 10000.0, 10000.0, 10000.0, "9800X3D", "2x16 GiB DDR5-6000 CL30", "Linux", "EXPO reference" },
-    { 2,  9975.0,  8831.0, 14378.0, "9950X3D", "2x24 GiB DDR5-6000 CL30", "Windows", "" },
-    { 2,  9894.0,  8703.0, 14538.0, "9950X3D", "2x24 GiB DDR5-6000 CL30", "Linux", "" },
+    { 2, 10000.0, 10000.0, 10000.0, "9800X3D", "2x16 GiB DDR5-6000 CL30", "Linux", "EXPO, reference" },
+    { 2,  9975.0,  8831.0, 14378.0, "9950X3D", "2x24 GiB DDR5-6000 CL30", "Windows", "EXPO" },
+    { 2,  9894.0,  8703.0, 14538.0, "9950X3D", "2x24 GiB DDR5-6000 CL30", "Linux", "EXPO" },
 };
 #define N_SCORE_SYSTEMS ((int)(sizeof(score_systems) / sizeof(score_systems[0])))
 
@@ -5945,6 +6096,13 @@ static void bench_score_compute(const SumRow (*sums)[SUM_ROWS], int n_runs,
     if (BENCH_SEC != BENCH_SEC_DEFAULT)
                                 note_add(u, un, &n, "%sshortened time (-fast)", n ? ", " : "");
     if (max_size < full)        note_add(u, un, &n, "%ssize limit below the default", n ? ", " : "");
+    /* 4 KiB pages under the latency chain or the bandwidth buffers add
+     * page walks above TLB reach: latencies come out too high, the
+     * score too low - not a property of the memory. Only a confirmed
+     * fallback counts; PAGE_UNKNOWN (smaps_rollup unreadable) proves
+     * nothing either way. */
+    if (g_lat.mode == PAGE_SMALL || g_page_mode == PAGE_SMALL)
+                                note_add(u, un, &n, "%sno large pages", n ? ", " : "");
     if (!bs->complete)          note_add(u, un, &n, "%snot every component measured", n ? ", " : "");
 }
 
@@ -6284,23 +6442,27 @@ static int run_test(TestSet set, const CacheInfo *cache, const CacheInfo *lat_ca
      * 2 GiB) would go completely unused and would needlessly restrict
      * that mode on RAM-constrained systems. free(NULL) is harmless, so
      * no special case is needed at the end. */
-    char *buf_a = NULL, *buf_b = NULL;
+    /* buf_b is the copy destination: allocated COPY_DST_SHIFT larger
+     * and placed by copy_dst_place(), buf_b_base is what gets freed. */
+    char *buf_a = NULL, *buf_b = NULL, *buf_b_base = NULL;
     L3Places l3pl;
     memset(&l3pl, 0, sizeof(l3pl));
     l3pl.n = 1;
     g_l3_fill   = l3_fill_pct(topo);
     g_l3_places = 0;
     if (run_seq || run_rnd) {
-        buf_a = (char *)mem_alloc(max_size);
-        buf_b = (char *)mem_alloc(max_size);
-        l3pl.a[0] = buf_a; l3pl.b[0] = buf_b;
-        if (!buf_a || !buf_b) {
+        buf_a      = (char *)mem_alloc(max_size);
+        buf_b_base = (char *)mem_alloc(max_size + COPY_DST_SHIFT);
+        if (!buf_a || !buf_b_base) {
             fprintf(stderr,"Allocation failed (%zu MiB).\n"
                     "Use a smaller limit: ./RAMmler <MiB>\n", max_mb);
-            mem_free(buf_a, max_size); mem_free(buf_b, max_size);
+            mem_free(buf_a, max_size);
+            mem_free(buf_b_base, max_size + COPY_DST_SHIFT);
             lat_block_free();
             return 1;
         }
+        buf_b = copy_dst_place(buf_a, buf_b_base);
+        l3pl.a[0] = buf_a; l3pl.b[0] = buf_b; l3pl.b_base[0] = buf_b_base;
         memset(buf_a, 0xAA, max_size);
         memset(buf_b, 0x55, max_size);
         /* Extra L3 placements (see run_l3_places()), sized to the L3
@@ -6315,15 +6477,19 @@ static int run_test(TestSet set, const CacheInfo *cache, const CacheInfo *lat_ca
                 l3pl.b_len = plan_l3(&pc, cache, topo, base_t, max_size, 1)
                              ? pc.total : 0;
                 while (l3pl.n < L3_PLACEMENTS) {
-                    char *a = (char *)mem_alloc(l3pl.a_len);
-                    char *b = l3pl.b_len ? (char *)mem_alloc(l3pl.b_len) : NULL;
-                    if (!a || (l3pl.b_len && !b)) {
-                        mem_free(a, l3pl.a_len); mem_free(b, l3pl.b_len);
+                    char *a  = (char *)mem_alloc(l3pl.a_len);
+                    char *bb = l3pl.b_len
+                             ? (char *)mem_alloc(l3pl.b_len + COPY_DST_SHIFT) : NULL;
+                    if (!a || (l3pl.b_len && !bb)) {
+                        mem_free(a, l3pl.a_len);
+                        mem_free(bb, l3pl.b_len + COPY_DST_SHIFT);
                         break;
                     }
+                    char *b = bb ? copy_dst_place(a, bb) : NULL;
                     memset(a, 0xAA, l3pl.a_len);
                     if (b) memset(b, 0x55, l3pl.b_len);
                     l3pl.a[l3pl.n] = a; l3pl.b[l3pl.n] = b;
+                    l3pl.b_base[l3pl.n] = bb;
                     l3pl.n++;
                 }
             }
@@ -6770,9 +6936,10 @@ static int run_test(TestSet set, const CacheInfo *cache, const CacheInfo *lat_ca
     sep(1, 80);
 
     for (int k = 1; k < l3pl.n; k++) {
-        mem_free(l3pl.a[k], l3pl.a_len); mem_free(l3pl.b[k], l3pl.b_len);
+        mem_free(l3pl.a[k], l3pl.a_len);
+        mem_free(l3pl.b_base[k], l3pl.b_len + COPY_DST_SHIFT);
     }
-    mem_free(buf_a, max_size); mem_free(buf_b, max_size);
+    mem_free(buf_a, max_size); mem_free(buf_b_base, max_size + COPY_DST_SHIFT);
     lat_block_free();
     return 0;
 }
@@ -6838,6 +7005,11 @@ int main(int argc, char *argv[]) {
             max_mb = (size_t)atoi(argv[i]);
     }
     if (fast) BENCH_SEC = 0.5;
+#ifdef _WIN32
+    /* Before any buffer and before the menu, whose redraw would clear
+     * the prompt. */
+    win_lock_pages_setup(!skip_menu);
+#endif
     /* Before the system block, which shows the selected width. */
     seq_kernels_detect();
     seq_kernels_use(!force_avx2);

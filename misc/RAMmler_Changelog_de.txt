@@ -37,8 +37,9 @@
     Test 1/5 bis 5/5 (drei Summary-Läufe, R/W Mix, Loaded Latency),
     ebenso die fünf Läufe von Summary x5.
   - Nur unter Standardbedingungen offiziell: manuelle Threadzahl,
-    --nopin, abgeschaltetes AVX-512, -fast, kleinere Größengrenze oder
-    eine fehlende Komponente markieren ihn als "unofficial". Eigene
+    --nopin, abgeschaltetes AVX-512, -fast, kleinere Größengrenze,
+    4-KiB- statt großer Seiten oder eine fehlende Komponente markieren
+    ihn als "unofficial". Eigene
     Score-Version, Scores verschiedener Versionen sind nicht
     vergleichbar. Eine Datei summary_logs/RAMmler_<stamp>_bench.csv
     enthält alle Läufe, Median, Loaded Latency und jede Score-Komponente
@@ -69,7 +70,20 @@
     bleibt es bei 75 %, sonst rückte der Anteil je Thread an den L2. Die
     L3-Bandbreite ist zudem der Mittelwert über acht gleichzeitig
     gehaltene Pufferplatzierungen, eine einzelne streute auch ohne
-    Konfliktmisses zwischen den Starts.
+    Konfliktmisses zwischen den Starts. Jedes Copy-Ziel liegt so zu
+    seiner Quelle, dass Bit 21 des Abstands gesetzt ist (sonst um 2 MiB
+    versetzt): Bei gelöschten Bits 12-27 teilen sich Quell- und
+    Zielzeile auf AMD Set und uTag des L1-Way-Predictors und verdrängen
+    sich; Windows legt die beiden 2-GiB-Puffer genau 2 GiB auseinander,
+    auf Zen 4 fiel L1 Copy dort auf ein Drittel.
+  - Große Seiten unter Windows ohne secpol.msc: Fehlt dem Konto das
+    Recht "Lock pages in memory", bietet RAMmler beim Start an, es selbst
+    einzutragen - es läuft ohnehin als Administrator, und so geht es auch
+    unter Windows Home. Wirksam ist das Recht ab der nächsten Anmeldung,
+    weil Windows die Rechte eines Prozesses beim Anmelden festlegt. Mit
+    -y fragt RAMmler nicht und ändert nichts. Die Pages-Zeile nennt den
+    Grund für 4-KiB-Seiten: Recht fehlt, Abmelden steht aus oder der
+    Speicher ist zu zerstückelt (dann hilft ein Neustart).
   - Neues Programm-Icon: die .exe trägt ein Multi-Size-Icon (16 bis 512
     px), das Logo in README und Desktop-Eintrag (make install) ist
     dasselbe Motiv in 512 px. Die Dateinamen der Assets sind

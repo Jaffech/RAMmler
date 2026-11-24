@@ -100,8 +100,9 @@ schließen oder Strg+C erledigt dasselbe.
   Single-CCD-Ryzen enden sie an der Infinity-Fabric-Verbindung statt am
   Speicher und folgen damit eher dem FCLK als den DRAM-Timings. Offiziell nur mit den
   Standardeinstellungen - manuelle Threadzahl, `--nopin`,
-  `--avx2`/Kernel Width, `-fast` oder eine kleinere Größengrenze
-  markieren ihn als `unofficial`. Scores sind nur innerhalb derselben
+  `--avx2`/Kernel Width, `-fast`, eine kleinere Größengrenze oder ein
+  Lauf ohne große Seiten (4-KiB-Seiten, siehe `Pages`-Zeile) markieren
+  ihn als `unofficial`. Scores sind nur innerhalb derselben
   Score-Version vergleichbar (steht in der Anmerkung unter dem Score). Unter
   dem Score reiht eine Vergleichsliste das eigene System zwischen bekannte
   Systeme ein, mit Score, DRAM- und Cache-Score (Standard-Setup mit
@@ -351,12 +352,14 @@ Bedingungen selbst:
 - Windows: Windows 10 oder neuer empfohlen (ANSI-Farbausgabe in der
   Konsole) - läuft auch auf älteren Versionen, dann ggf. mit rohen
   Escape-Codes statt Farben. Große Seiten brauchen Administratorrechte
-  plus die dem Nutzer zugewiesene Richtlinie "Sperren von Seiten im
-  Speicher". Die Executable trägt ein Manifest, das die Rechteerhöhung
-  automatisch anfordert (UAC-Dialog bei jedem Start), die Richtlinie muss
-  aber einmalig über die lokale Sicherheitsrichtlinie vergeben werden.
-  Ohne sie fällt das Tool automatisch auf gewöhnliche 4-KiB-Seiten zurück
-  (siehe Bekannte Einschränkungen).
+  plus das Benutzerrecht "Sperren von Seiten im Speicher" ("Lock pages in
+  memory"). Die Executable trägt ein Manifest, das die Rechteerhöhung
+  automatisch anfordert (UAC-Dialog bei jedem Start). Fehlt dem Konto
+  das Recht, bietet RAMmler beim Start an, es einzutragen - ohne lokale
+  Sicherheitsrichtlinie, also auch unter Windows Home. Wirksam ist es
+  nach einmaligem Ab- und Anmelden; Läufe mit `-y` fragen nie und ändern
+  nichts. Ohne das Recht fällt das Tool automatisch auf gewöhnliche
+  4-KiB-Seiten zurück (siehe Bekannte Einschränkungen).
 - Ausreichend freier RAM für den gewünschten Puffer (Default 2048 MiB,
   über das Größenargument reduzierbar).
 
@@ -436,8 +439,9 @@ RAMmler <version>  -  RAM Bandwidth & Latency Benchmark
   (sichtbar im CSV-Kopf).
 - `MEM_LARGE_PAGES` kann auch bei gewährtem Privileg fehlschlagen, wenn
   der physische Speicher zu fragmentiert ist - wahrscheinlicher, je länger
-  das System läuft. Die `Pages`-Zeile und das CSV-Feld `Pages` melden
-  immer den tatsächlich erreichten Modus, nicht den angeforderten.
+  das System läuft; dann hilft nur ein Neustart. Die `Pages`-Zeile und
+  das CSV-Feld `Pages` melden immer den tatsächlich erreichten Modus,
+  nicht den angeforderten, und nennen den Grund für einen Rückfall.
 - Die CPU-Topologie-Erkennung (physische Kerne, SMT-Geschwister,
   L3-Domains) kann bei ungewöhnlichen Konfigurationen unvollständig sein
   (z.B. mehr als 64 logische CPUs unter Windows, wo

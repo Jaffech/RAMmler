@@ -36,8 +36,8 @@
     summary runs, R/W mix, loaded latency), as do the five runs of
     Summary x5.
   - Official only under the default conditions: a manual thread count,
-    --nopin, AVX-512 switched off, -fast, a smaller size limit or a
-    missing component mark it "unofficial". Its own score version,
+    --nopin, AVX-512 switched off, -fast, a smaller size limit, 4 KiB
+    instead of large pages or a missing component mark it "unofficial". Its own score version,
     scores of different versions are not comparable. One file
     summary_logs/RAMmler_<stamp>_bench.csv holds all runs, the median,
     the loaded latency and every score component with weight and
@@ -65,7 +65,20 @@
     (9700X), 75 % stays, as a lower fill would move the share per thread
     towards L2. L3 bandwidth is also the mean over eight buffer
     placements held at the same time; a single one varied between starts
-    even without conflict misses.
+    even without conflict misses. Every copy destination sits so that
+    bit 21 of its distance to the source is set (otherwise moved by
+    2 MiB): with bits 12-27 clear, source and destination line share
+    the set and the uTag of AMD's L1 way predictor and evict each other;
+    Windows places the two 2 GiB buffers exactly 2 GiB apart, and on
+    Zen 4 L1 Copy fell to a third there.
+  - Large pages on Windows without secpol.msc: if the account lacks the
+    "Lock pages in memory" right, RAMmler offers at startup to assign it
+    itself - it runs as administrator anyway, and this works on Windows
+    Home too. The right takes effect at the next sign-in, because Windows
+    fixes a process's privileges at logon. With -y RAMmler doesn't ask
+    and changes nothing. The Pages line names the reason for 4 KiB
+    pages: right missing, sign-out pending, or memory too fragmented
+    (then a restart helps).
   - New program icon: the .exe carries a multi-size icon (16 to 512 px),
     the logo in the README and the desktop entry (make install) is the
     same artwork at 512 px. Asset file names are unchanged, so the
