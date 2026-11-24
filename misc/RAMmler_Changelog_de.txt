@@ -18,8 +18,11 @@
   - RAMmler Score: gewichtetes geometrisches Mittel aller Komponenten
     gegen ein Referenzsystem (10000 Punkte), 75 % DRAM (Bandbreite, R/W
     Mix, Random, Latenz, Loaded Latency), 25 % Caches (L1/L2/L3,
-    Bandbreite und Latenz je zur Hälfte). Sequential Read und Write
-    zählen weniger als Copy, weil sie auf Single-CCD-Ryzen am Fabric
+    Bandbreite und Latenz je zur Hälfte). Die Latenz bei 100 % Last
+    wird gezeigt, zählt aber nicht: Ungedrosselt füllt sich die
+    Warteschlange vor dem Speicher je nach Zahl der Hintergrundkerne,
+    die Latenz folgt dann der Kernzahl statt dem Speicher. Sequential
+    Read und Write zählen weniger als Copy, weil sie auf Single-CCD-Ryzen am Fabric
     enden statt am Speicher. Das geometrische Mittel mischt keine
     Einheiten, und das Verhältnis zweier Scores hängt nicht von den
     Referenzwerten ab. Ausgewiesen als Gesamt-, DRAM- und Cache-Score,
@@ -36,12 +39,14 @@
   - Nur unter Standardbedingungen offiziell: manuelle Threadzahl,
     --nopin, abgeschaltetes AVX-512, -fast, kleinere Größengrenze oder
     eine fehlende Komponente markieren ihn als "unofficial". Eigene
-    Score-Version (v1), Scores verschiedener Versionen sind nicht
+    Score-Version, Scores verschiedener Versionen sind nicht
     vergleichbar. Eine Datei summary_logs/RAMmler_<stamp>_bench.csv
     enthält alle Läufe, Median, Loaded Latency und jede Score-Komponente
     samt Gewicht und Referenz - der Score ist aus der Datei
     nachrechenbar. Eine Vergleichsliste unter dem Score reiht das eigene
-    System zwischen bekannte Systeme derselben Score-Version ein.
+    System zwischen bekannte Systeme derselben Score-Version ein. Der
+    CPU-Name steht in Konsole und CSV ohne die Leerzeichen, mit denen
+    Windows ihn auf feste Länge auffüllt.
   - Loaded Latency (Benchmark und [8]) staffelt die Last nach Bandbreite
     statt nach Kernzahl: 100 % läuft ungedrosselt auf allen übrigen
     Kernen und wird zuerst gemessen, 25/50/75 % takten dieselben Kerne

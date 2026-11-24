@@ -1227,7 +1227,21 @@ static int detect_core_count(void) {
  * Windows: the CPU model isn't directly available via an API -> a
  * registry value that Windows itself fills in from CPUID at boot
  * (identical string to Task Manager, no need for our own CPUID
- * parsing). RAM size via GlobalMemoryStatusEx(). */
+ * parsing). RAM size via GlobalMemoryStatusEx(). Both sources may pad
+ * the name with blanks (Windows fills the CPUID brand string to its
+ * fixed 48 characters), so it's trimmed on both ends. */
+static void cpu_model_trim(char *s) {
+    char *p = s;
+    while (*p == ' ' || *p == '\t') p++;
+    size_t len = strlen(p);
+    while (len > 0 && (p[len-1] == ' ' || p[len-1] == '\t' ||
+                       p[len-1] == '\n' || p[len-1] == '\r'))
+        len--;
+    memmove(s, p, len);
+    s[len] = '\0';
+    if (!*s) strcpy(s, "unknown");
+}
+
 #ifdef _WIN32
 static void detect_cpu_model(char *out, size_t outsz) {
     HKEY hkey;
@@ -1236,13 +1250,13 @@ static void detect_cpu_model(char *out, size_t outsz) {
     out[outsz - 1] = '\0';
     if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &hkey) != ERROR_SUCCESS)
         return;
-    DWORD len = (DWORD)outsz;
+    DWORD len = (DWORD)(outsz - 1);
     if (RegQueryValueExA(hkey, "ProcessorNameString", NULL, NULL,
-                          (LPBYTE)out, &len) != ERROR_SUCCESS) {
+                          (LPBYTE)out, &len) != ERROR_SUCCESS)
         strncpy(out, "unknown", outsz - 1);
-        out[outsz - 1] = '\0';
-    }
+    out[outsz - 1] = '\0';
     RegCloseKey(hkey);
+    cpu_model_trim(out);
 }
 
 static double detect_ram_gib(void) {
@@ -1262,13 +1276,9 @@ static void detect_cpu_model(char *out, size_t outsz) {
         if (strncmp(line, "model name", 10) == 0) {
             char *colon = strchr(line, ':');
             if (colon) {
-                colon++;
-                while (*colon == ' ' || *colon == '\t') colon++;
-                size_t len = strlen(colon);
-                while (len > 0 && (colon[len-1] == '\n' || colon[len-1] == '\r'))
-                    colon[--len] = '\0';
-                strncpy(out, colon, outsz - 1);
+                strncpy(out, colon + 1, outsz - 1);
                 out[outsz - 1] = '\0';
+                cpu_model_trim(out);
             }
             break;
         }
@@ -5711,8 +5721,8 @@ static void print_summary(const SumRow (*sums)[SUM_ROWS], int n_runs,
  *   DRAM   sequential read 7.5, write 5, copy 7.5, R/W mix 5 (75/25,
  *          50/50 and 25/75 one third each);
  *          random read, write, copy 5 each; latency 20; loaded latency
- *          1.875 per level and load kind (write and read load, each at
- *          25/50/75% of its unthrottled bandwidth and 100%)
+ *          2.5 per level and load kind (write and read load, each at
+ *          25/50/75% of its unthrottled bandwidth)
  *   caches L1, L2, L3 one third each, half bandwidth (all sequential
  *          and random columns of the row, equal shares), half latency
  * Sequential read and write carry less than copy: on a single-CCD Ryzen
@@ -5725,12 +5735,18 @@ static void print_summary(const SumRow (*sums)[SUM_ROWS], int n_runs,
  * it. The ratios name the program's accesses; with the read-for-
  * ownership of every written line the bus carries about 80/20, 67/33
  * and 57/43 (read/write).
- * DRAM NT stays out (it would count the write path twice).
+ * DRAM NT stays out (it would count the write path twice). So does the
+ * latency at 100% load: it is still measured and shown (the paced
+ * levels need its bandwidth), but unthrottled the queue in front of
+ * the memory fills up to however many background cores there are, and
+ * the latency follows the core count rather than the memory - from
+ * about 1.5x the reference on a 16-core Zen 5 to 8x on a 16-core Zen 4
+ * with the same RAM speed, while 25/50/75% stay close on both.
  *
  * SCORE_VERSION goes up with every change to components, weights,
  * references or the kernels behind them: scores are only comparable
  * within one score version. */
-#define SCORE_VERSION    1
+#define SCORE_VERSION    2
 #define SCORE_REF_POINTS 10000.0
 
 typedef enum {
@@ -5770,14 +5786,12 @@ static const ScoreComp score_comp[] = {
     { "DRAM Rnd Write",       0, 3, SC_RND_W,  5.0,   26.751 },
     { "DRAM Rnd Copy",        0, 3, SC_RND_C,  5.0,   39.022 },
     { "DRAM Latency",         0, 3, SC_LAT,   20.0,   70.358 },
-    { "DRAM Latency 25% write load",  0, 0, SC_LOAD, 1.875,  89.417 },
-    { "DRAM Latency 50% write load",  0, 1, SC_LOAD, 1.875, 112.039 },
-    { "DRAM Latency 75% write load",  0, 2, SC_LOAD, 1.875, 122.894 },
-    { "DRAM Latency 100% write load", 0, 3, SC_LOAD, 1.875, 141.064 },
-    { "DRAM Latency 25% read load",   0, 4, SC_LOAD, 1.875,  88.385 },
-    { "DRAM Latency 50% read load",   0, 5, SC_LOAD, 1.875,  96.988 },
-    { "DRAM Latency 75% read load",   0, 6, SC_LOAD, 1.875, 115.596 },
-    { "DRAM Latency 100% read load",  0, 7, SC_LOAD, 1.875, 153.509 },
+    { "DRAM Latency 25% write load",  0, 0, SC_LOAD, 2.5,  89.417 },
+    { "DRAM Latency 50% write load",  0, 1, SC_LOAD, 2.5, 112.039 },
+    { "DRAM Latency 75% write load",  0, 2, SC_LOAD, 2.5, 122.894 },
+    { "DRAM Latency 25% read load",   0, 4, SC_LOAD, 2.5,  88.385 },
+    { "DRAM Latency 50% read load",   0, 5, SC_LOAD, 2.5,  96.988 },
+    { "DRAM Latency 75% read load",   0, 6, SC_LOAD, 2.5, 115.596 },
     { "L1 Seq Read",          1, 0, SC_SEQ_R, 25.0 / 18, 4888.290 },
     { "L1 Seq Write",         1, 0, SC_SEQ_W, 25.0 / 18, 2297.600 },
     { "L1 Seq Copy",          1, 0, SC_SEQ_C, 25.0 / 18, 3497.658 },
@@ -5823,8 +5837,12 @@ typedef struct {
 } ScoreSystem;
 
 static const ScoreSystem score_systems[] = {
-    { 1, 11535.0, 11970.0, 10322.0, "9800X3D", "2x16 GiB DDR5-6000 CL28", "Linux", "manually tuned" },
-    { 1, 10000.0, 10000.0, 10000.0, "9800X3D", "2x16 GiB DDR5-6000 CL30", "Linux", "EXPO reference" },
+    { 2, 13895.0, 13657.0, 14635.0, "9950X3D", "2x24 GiB DDR5-6600 CL30", "Windows", "manually tuned" },
+    { 2, 13796.0, 13490.0, 14760.0, "9950X3D", "2x24 GiB DDR5-6600 CL30", "Linux", "manually tuned" },
+    { 2, 11507.0, 11932.0, 10322.0, "9800X3D", "2x16 GiB DDR5-6000 CL28", "Linux", "manually tuned" },
+    { 2, 10000.0, 10000.0, 10000.0, "9800X3D", "2x16 GiB DDR5-6000 CL30", "Linux", "EXPO reference" },
+    { 2,  9975.0,  8831.0, 14378.0, "9950X3D", "2x24 GiB DDR5-6000 CL30", "Windows", "" },
+    { 2,  9894.0,  8703.0, 14538.0, "9950X3D", "2x24 GiB DDR5-6000 CL30", "Linux", "" },
 };
 #define N_SCORE_SYSTEMS ((int)(sizeof(score_systems) / sizeof(score_systems[0])))
 
@@ -6018,7 +6036,10 @@ static void print_bench_score(const BenchScore *bs, const BenchExtra *ex,
                 printf("%*s", k ? LL_W_GAP : 0, "");
                 if (pt->bg_gbps >= 0) printf(GRAY "%*.1f" RESET, LL_W_VAL, pt->bg_gbps);
                 else                  printf(GRAY "%*s" RESET, LL_W_VAL, "-");
-                if (pt->lat_ns > 0)   printf(ORANGE "%*.1f" RESET, LL_W_VAL, pt->lat_ns);
+                /* 100% is shown but not scored (see score_comp[]): gray. */
+                if (pt->lat_ns > 0)   printf("%s%*.1f" RESET,
+                                             load_pct[j] == 100 ? GRAY : ORANGE,
+                                             LL_W_VAL, pt->lat_ns);
                 else                  printf(GRAY "%*s" RESET, LL_W_VAL, "-");
             }
             printf("\n");
@@ -6061,8 +6082,8 @@ static void print_bench_score(const BenchScore *bs, const BenchExtra *ex,
     size_t n = 0;
     /* Method and loaded latency pacing are in the README; here only
      * what a comparison needs: the version and the single runs. */
-    note_add(note, sizeof(note), &n, "Score version~%d (reference~%.0f)",
-             SCORE_VERSION, SCORE_REF_POINTS);
+    note_add(note, sizeof(note), &n, "Score version~%d (reference~%.0f, 100%%~load "
+             "not scored)", SCORE_VERSION, SCORE_REF_POINTS);
     if (bs->n_runs > 1 && bs->total > 0) {
         double lo = bs->run_total[0], hi = bs->run_total[0];
         note_add(note, sizeof(note), &n, "; runs");

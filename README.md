@@ -89,7 +89,10 @@ same.
   a reference system (10000 points): 75 % DRAM (sequential and random
   bandwidth, R/W mix, latency, loaded latency), 25 % caches (L1/L2/L3,
   bandwidth and latency half each); shown as total, DRAM and cache score,
-  with the range of the single runs. Sequential read and write weigh less
+  with the range of the single runs. The latency at 100 % load is shown
+  but not scored: unthrottled, the queue in front of the memory fills up
+  with however many background cores there are, so it follows the core
+  count rather than the memory. Sequential read and write weigh less
   than copy: on a single-CCD Ryzen they stop at the Infinity Fabric link
   rather than at the memory, so they follow FCLK more than the DRAM
   timings. It counts as

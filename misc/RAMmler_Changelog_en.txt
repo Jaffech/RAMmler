@@ -18,8 +18,11 @@
   - RAMmler Score: weighted geometric mean of all components against a
     reference system (10000 points), 75 % DRAM (bandwidth, R/W mix,
     random, latency, loaded latency), 25 % caches (L1/L2/L3, bandwidth
-    and latency half each). Sequential read and write count less than
-    copy, since on a single-CCD Ryzen they stop at the fabric rather
+    and latency half each). The latency at 100 % load is shown but not
+    scored: unthrottled, the queue in front of the memory fills up with
+    however many background cores there are, and the latency follows
+    the core count rather than the memory. Sequential read and write
+    count less than copy, since on a single-CCD Ryzen they stop at the fabric rather
     than at the memory. The geometric mean mixes no units, and the ratio
     of two scores does not depend on the reference values. Shown as
     total, DRAM and cache score, above them the loaded latency as a
@@ -34,13 +37,14 @@
     Summary x5.
   - Official only under the default conditions: a manual thread count,
     --nopin, AVX-512 switched off, -fast, a smaller size limit or a
-    missing component mark it "unofficial". Its own score version (v1),
+    missing component mark it "unofficial". Its own score version,
     scores of different versions are not comparable. One file
     summary_logs/RAMmler_<stamp>_bench.csv holds all runs, the median,
     the loaded latency and every score component with weight and
     reference - the score can be recomputed from it. A comparison list
     below the score sorts the own system in among known systems of the
-    same score version.
+    same score version. The CPU name appears in console and CSV without
+    the blanks Windows pads it to a fixed length with.
   - Loaded latency (Benchmark and [8]) steps the load by bandwidth
     instead of core count: 100 % runs unthrottled on all other cores and
     is measured first, 25/50/75 % pace the same cores to that share of

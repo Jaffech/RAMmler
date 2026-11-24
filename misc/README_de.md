@@ -93,7 +93,10 @@ schließen oder Strg+C erledigt dasselbe.
   (sequentielle und Random-Bandbreite, R/W Mix, Latenz, Loaded Latency),
   25 % Caches (L1/L2/L3, Bandbreite und Latenz je zur Hälfte);
   ausgewiesen als Gesamt-, DRAM- und Cache-Score, mit der Spanne der
-  Einzelläufe. Sequential Read und Write zählen weniger als Copy: auf
+  Einzelläufe. Die Latenz bei 100 % Last wird gezeigt, zählt aber nicht:
+  Ungedrosselt füllt sich die Warteschlange vor dem Speicher je nach Zahl
+  der Hintergrundkerne, sie folgt also der Kernzahl statt dem Speicher.
+  Sequential Read und Write zählen weniger als Copy: auf
   Single-CCD-Ryzen enden sie an der Infinity-Fabric-Verbindung statt am
   Speicher und folgen damit eher dem FCLK als den DRAM-Timings. Offiziell nur mit den
   Standardeinstellungen - manuelle Threadzahl, `--nopin`,
