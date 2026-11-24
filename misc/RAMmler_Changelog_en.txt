@@ -38,7 +38,9 @@
     scores of different versions are not comparable. One file
     summary_logs/RAMmler_<stamp>_bench.csv holds all runs, the median,
     the loaded latency and every score component with weight and
-    reference - the score can be recomputed from it.
+    reference - the score can be recomputed from it. A comparison list
+    below the score sorts the own system in among known systems of the
+    same score version.
   - Loaded latency (Benchmark and [8]) steps the load by bandwidth
     instead of core count: 100 % runs unthrottled on all other cores and
     is measured first, 25/50/75 % pace the same cores to that share of
@@ -60,6 +62,10 @@
     towards L2. L3 bandwidth is also the mean over eight buffer
     placements held at the same time; a single one varied between starts
     even without conflict misses.
+  - New program icon: the .exe carries a multi-size icon (16 to 512 px),
+    the logo in the README and the desktop entry (make install) is the
+    same artwork at 512 px. Asset file names are unchanged, so the
+    resource file, Makefile and READMEs keep pointing at them.
 
 --------------------------------------------------------------------------------
 0.9.8  -  Revised program icon

@@ -27,8 +27,9 @@
     und Leselast nebeneinander) und der R/W Mix.
   - Median statt Mittelwert, damit ein gestörter Lauf den Score nicht
     verschiebt; die Zusammenfassung zeigt nur den Median, die Spanne der
-    Einzelläufe steht unter dem Score. Die Hinweise unter Zusammenfassung
-    und Score nennen nur das Nötigste, die Herleitung steht im README.
+    Einzelläufe steht unter dem Score. Die Hinweise unter
+    Zusammenfassung und Score nennen nur das Nötigste, die Herleitung
+    steht im README.
     Während der Messung hat jeder Teil eine eigene Fortschrittszeile,
     Test 1/5 bis 5/5 (drei Summary-Läufe, R/W Mix, Loaded Latency),
     ebenso die fünf Läufe von Summary x5.
@@ -39,7 +40,8 @@
     vergleichbar. Eine Datei summary_logs/RAMmler_<stamp>_bench.csv
     enthält alle Läufe, Median, Loaded Latency und jede Score-Komponente
     samt Gewicht und Referenz - der Score ist aus der Datei
-    nachrechenbar.
+    nachrechenbar. Eine Vergleichsliste unter dem Score reiht das eigene
+    System zwischen bekannte Systeme derselben Score-Version ein.
   - Loaded Latency (Benchmark und [8]) staffelt die Last nach Bandbreite
     statt nach Kernzahl: 100 % läuft ungedrosselt auf allen übrigen
     Kernen und wird zuerst gemessen, 25/50/75 % takten dieselben Kerne
@@ -63,6 +65,11 @@
     L3-Bandbreite ist zudem der Mittelwert über acht gleichzeitig
     gehaltene Pufferplatzierungen, eine einzelne streute auch ohne
     Konfliktmisses zwischen den Starts.
+  - Neues Programm-Icon: die .exe trägt ein Multi-Size-Icon (16 bis 512
+    px), das Logo in README und Desktop-Eintrag (make install) ist
+    dasselbe Motiv in 512 px. Die Dateinamen der Assets sind
+    unverändert, Ressourcendatei, Makefile und READMEs zeigen weiter
+    darauf.
 
 --------------------------------------------------------------------------------
 0.9.8  -  Überarbeitetes Programm-Icon

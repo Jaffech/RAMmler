@@ -5750,7 +5750,7 @@ typedef struct {
 } ScoreComp;
 
 /* Reference values: medians of three Benchmark runs on the reference
- * system (9800X3D, 2x16 GiB EXPO 6000 CL30, FCLK 2000, Gear Down Mode
+ * system (9800X3D, 2x16 GiB DDR5-6000 30-38-38, FCLK 2000, Gear Down Mode
  * on, Curve Optimizer off, no tuning, CachyOS), so a default system
  * lands near 10000 points. The L3 rows are derived instead of measured:
  * medians of ten process starts with the L3 rule of l3_target() and
@@ -5799,6 +5799,34 @@ static const ScoreComp score_comp[] = {
 };
 #define N_SCORE_COMP ((int)(sizeof(score_comp) / sizeof(score_comp[0])))
 static const char *score_group_name[2] = { "DRAM", "Cache" };
+
+/* Known systems for the comparison list below the score, so a user sees
+ * at once where the own system stands. Only official Benchmark runs:
+ * default setup (RAM profile on, everything else at factory settings)
+ * unless the note says "manually tuned". The score is the median of three
+ * Benchmark starts, recomputed from the components of their logs; the
+ * DRAM and cache score come from the same start, so the three stay
+ * consistent (total = DRAM^0.75 x cache^0.25). CPU as model number
+ * only, the row has to fit 80 columns next to the three scores.
+ * An entry counts only for the score version it was measured with:
+ * after raising SCORE_VERSION the old entries drop out of the list
+ * until they are recomputed or measured again. */
+typedef struct {
+    int         version;   /* SCORE_VERSION the score belongs to */
+    double      score;
+    double      dram;      /* DRAM score */
+    double      cache;     /* cache score */
+    const char *cpu;
+    const char *memory;
+    const char *os;
+    const char *note;      /* "EXPO reference", "manually tuned" or empty */
+} ScoreSystem;
+
+static const ScoreSystem score_systems[] = {
+    { 1, 11535.0, 11970.0, 10322.0, "9800X3D", "2x16 GiB DDR5-6000 CL28", "Linux", "manually tuned" },
+    { 1, 10000.0, 10000.0, 10000.0, "9800X3D", "2x16 GiB DDR5-6000 CL30", "Linux", "EXPO reference" },
+};
+#define N_SCORE_SYSTEMS ((int)(sizeof(score_systems) / sizeof(score_systems[0])))
 
 typedef struct {
     double total;                        /* -1 = not computable */
@@ -5902,6 +5930,47 @@ static void bench_score_compute(const SumRow (*sums)[SUM_ROWS], int n_runs,
     if (!bs->complete)          note_add(u, un, &n, "%snot every component measured", n ? ", " : "");
 }
 
+/* Comparison list below the score: the known systems of this score
+ * version, highest first, with the own score sorted in (above an equal
+ * one). Left out when there is no score. */
+static void print_score_compare(const BenchScore *bs) {
+    if (!(bs->total > 0)) return;
+    int idx[N_SCORE_SYSTEMS + 1], n = 0;
+    for (int i = 0; i < N_SCORE_SYSTEMS; i++)
+        if (score_systems[i].version == SCORE_VERSION) idx[n++] = i;
+    if (n == 0) return;
+    for (int i = 1; i < n; i++)            /* insertion sort, descending */
+        for (int j = i; j > 0 && score_systems[idx[j]].score > score_systems[idx[j - 1]].score; j--) {
+            int t = idx[j]; idx[j] = idx[j - 1]; idx[j - 1] = t;
+        }
+    printf(BOLD WHITE "  Comparison" RESET GRAY
+           "   score version %d, default setup (RAM profile) unless noted\n" RESET,
+           SCORE_VERSION);
+    printf(BOLD WHITE "  %5s  " RESET ORANGE "%5s  " RESET CYAN "%5s  " RESET
+           BOLD WHITE "%-9s%-25s%-8s%s\n" RESET,
+           "Score", "DRAM", "Cache", "CPU", "Memory", "OS", "Note");
+    const char *own_col = bs->unofficial[0] ? YELLOW : GREEN;
+    int own_done = 0;
+    for (int k = 0; k <= n; k++) {
+        if (!own_done && (k == n || bs->total >= score_systems[idx[k]].score)) {
+            printf(BOLD "%s> %5.0f  " RESET, own_col, bs->total);
+            for (int g = 0; g < 2; g++) {
+                if (bs->group[g] > 0) printf("%s%5.0f  " RESET, g ? CYAN : ORANGE, bs->group[g]);
+                else                  printf(GRAY "%5s  " RESET, "-");
+            }
+            printf(BOLD WHITE "%-*s" RESET "%s\n", bs->unofficial[0] ? 42 : 0, "This system",
+                   bs->unofficial[0] ? YELLOW "unofficial" RESET : "");
+            own_done = 1;
+        }
+        if (k == n) break;
+        const ScoreSystem *s = &score_systems[idx[k]];
+        printf("  %5.0f  " ORANGE "%5.0f  " RESET CYAN "%5.0f  " RESET
+               "%-9s%-25s%-8s" GRAY "%s" RESET "\n",
+               s->score, s->dram, s->cache, s->cpu, s->memory, s->os, s->note);
+    }
+    sep(0, 80);
+}
+
 /* Score block below the summary: the loaded latency points and the R/W
  * mix (they have no column in the summary table), the score with its
  * two groups, and the notes that make it checkable - how it is formed,
@@ -5986,6 +6055,7 @@ static void print_bench_score(const BenchScore *bs, const BenchExtra *ex,
         printf(GRAY "   %2d%%  %s\n" RESET, gw[g], gdesc[g]);
     }
     sep(0, 80);
+    print_score_compare(bs);
 
     char note[400];
     size_t n = 0;

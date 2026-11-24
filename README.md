@@ -96,7 +96,10 @@ same.
   official only with the default settings - a manual thread count,
   `--nopin`, `--avx2`/Kernel Width, `-fast` or a smaller size limit mark
   it `unofficial`. Scores are only comparable within the same score
-  version (named in the note below the score). The console shows only the median
+  version (named in the note below the score). Below the score a
+  comparison list sorts the own system in among known systems, with
+  score, DRAM and cache score (default setup with the RAM profile,
+  unless marked `manually tuned`). The console shows only the median
   summary; one CSV file
   (`summary_logs/RAMmler_DDMMYY_HHMM_bench.csv`) holds all runs, the
   median, the R/W mix, the loaded latency and every score component with
@@ -288,8 +291,10 @@ conditions, so the tool measures and reports the conditions themselves:
   cache level was being measured.
 - The **Governor** line (Linux) reports the frequency governor. Under
   `powersave`/`schedutil` the clock ramp-up latency co-determines the
-  result; `performance` removes that variable:
-  `sudo cpupower frequency-set -g performance`
+  result; `performance` removes that variable. With power-profiles-daemon
+  (e.g. KDE, GNOME) set the power profile to performance (tray or
+  `powerprofilesctl set performance`) - it overrides a governor set by
+  hand. Without it: `sudo cpupower frequency-set -g performance`
 - On Windows, the process raises its own priority to `ABOVE_NORMAL` at
   startup to lower the chance of the scheduler preempting a measurement
   window - no admin rights needed, reverts automatically on exit.

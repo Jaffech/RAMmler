@@ -99,8 +99,11 @@ schließen oder Strg+C erledigt dasselbe.
   Standardeinstellungen - manuelle Threadzahl, `--nopin`,
   `--avx2`/Kernel Width, `-fast` oder eine kleinere Größengrenze
   markieren ihn als `unofficial`. Scores sind nur innerhalb derselben
-  Score-Version vergleichbar (steht in der Anmerkung unter dem Score). Die Konsole zeigt
-  nur die Median-Zusammenfassung; eine CSV-Datei
+  Score-Version vergleichbar (steht in der Anmerkung unter dem Score). Unter
+  dem Score reiht eine Vergleichsliste das eigene System zwischen bekannte
+  Systeme ein, mit Score, DRAM- und Cache-Score (Standard-Setup mit
+  RAM-Profil, sofern nicht als `manually tuned` markiert). Die Konsole
+  zeigt nur die Median-Zusammenfassung; eine CSV-Datei
   (`summary_logs/RAMmler_TTMMJJ_HHMM_bench.csv`) enthält alle Läufe, den
   Median, den R/W Mix, die Loaded Latency und jede Score-Komponente mit
   Gewicht und Referenzwert.
@@ -309,7 +312,10 @@ Bedingungen selbst:
   wechseln konnte.
 - Die Zeile **Governor** (Linux) weist den Frequenzgouverneur aus. Unter
   `powersave`/`schedutil` bestimmt die Hochtaktlatenz das Ergebnis mit,
-  `performance` nimmt diese Variable heraus:
+  `performance` nimmt diese Variable heraus. Mit power-profiles-daemon
+  (etwa KDE, GNOME) das Energieprofil auf Höchstleistung stellen
+  (Taskleiste oder `powerprofilesctl set performance`) - es überschreibt
+  einen von Hand gesetzten Governor. Ohne ihn:
   `sudo cpupower frequency-set -g performance`
 - Unter Windows hebt sich der Prozess beim Start selbst auf
   `ABOVE_NORMAL`-Priorität - senkt das Risiko, dass der Scheduler ein
