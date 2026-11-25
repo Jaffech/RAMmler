@@ -44,8 +44,11 @@
     vergleichbar. Eine Datei summary_logs/RAMmler_<stamp>_bench.csv
     enthält alle Läufe, Median, Loaded Latency und jede Score-Komponente
     samt Gewicht und Referenz - der Score ist aus der Datei
-    nachrechenbar. Eine Vergleichsliste unter dem Score reiht das eigene
-    System zwischen bekannte Systeme derselben Score-Version ein. Der
+    nachrechenbar. Unter dem Score steht das eigene System in einem
+    eigenen Block, mit den letzten drei Benchmarks derselben CPU aus
+    summary_logs und der Abweichung zum neuesten (in die Liste einsortiert
+    musste man es suchen), darunter die bekannten Systeme derselben
+    Score-Version. Der
     CPU-Name steht in Konsole und CSV ohne die Leerzeichen, mit denen
     Windows ihn auf feste Länge auffüllt.
   - Loaded Latency (Benchmark und [8]) staffelt die Last nach Bandbreite

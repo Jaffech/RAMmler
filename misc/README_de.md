@@ -104,9 +104,12 @@ schließen oder Strg+C erledigt dasselbe.
   Lauf ohne große Seiten (4-KiB-Seiten, siehe `Pages`-Zeile) markieren
   ihn als `unofficial`. Scores sind nur innerhalb derselben
   Score-Version vergleichbar (steht in der Anmerkung unter dem Score). Unter
-  dem Score reiht eine Vergleichsliste das eigene System zwischen bekannte
-  Systeme ein, mit Score, DRAM- und Cache-Score (Standard-Setup mit
-  RAM-Profil, sofern nicht als `manually tuned` markiert). Die Konsole
+  dem Score steht das eigene System in einem eigenen Block, zusammen mit
+  den letzten drei Benchmarks derselben CPU (neueste `_bench.csv` der
+  aktuellen Score-Version in `summary_logs/` des Arbeitsverzeichnisses)
+  und der Abweichung zum neuesten. Darunter eine Liste bekannter Systeme mit Score, DRAM-
+  und Cache-Score (Standard-Setup mit RAM-Profil, sofern nicht als
+  `hard tuned` oder `slightly tuned` markiert). Die Konsole
   zeigt nur die Median-Zusammenfassung; eine CSV-Datei
   (`summary_logs/RAMmler_TTMMJJ_HHMM_bench.csv`) enthält alle Läufe, den
   Median, den R/W Mix, die Loaded Latency und jede Score-Komponente mit

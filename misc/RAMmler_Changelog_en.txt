@@ -41,9 +41,12 @@
     scores of different versions are not comparable. One file
     summary_logs/RAMmler_<stamp>_bench.csv holds all runs, the median,
     the loaded latency and every score component with weight and
-    reference - the score can be recomputed from it. A comparison list
-    below the score sorts the own system in among known systems of the
-    same score version. The CPU name appears in console and CSV without
+    reference - the score can be recomputed from it. Below the score
+    the own system stands in a block of its own, with the last three
+    Benchmarks of the same CPU from summary_logs and the change to the
+    newest (sorted into
+    the list it had to be searched for), below that the known systems of
+    the same score version. The CPU name appears in console and CSV without
     the blanks Windows pads it to a fixed length with.
   - Loaded latency (Benchmark and [8]) steps the load by bandwidth
     instead of core count: 100 % runs unthrottled on all other cores and

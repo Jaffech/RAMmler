@@ -100,11 +100,15 @@ same.
   `--nopin`, `--avx2`/Kernel Width, `-fast`, a smaller size limit or a
   run without large pages (4 KiB pages, see the `Pages` line) mark it
   `unofficial`. Scores are only comparable within the same score
-  version (named in the note below the score). Below the score a
-  comparison list sorts the own system in among known systems, with
-  score, DRAM and cache score (default setup with the RAM profile,
-  unless marked `manually tuned`). The console shows only the median
-  summary; one CSV file
+  version (named in the note below the score). Below the score the own
+  system stands in a block of its own, together with the last three
+  Benchmarks of the same CPU (newest `_bench.csv` files of the current
+  score version in `summary_logs/` of the working directory) and the
+  change to the newest of them.
+  Below that a list of known systems with score, DRAM and cache score
+  (default setup with the RAM profile, unless marked `hard tuned` or
+  `slightly tuned`). The console shows
+  only the median summary; one CSV file
   (`summary_logs/RAMmler_DDMMYY_HHMM_bench.csv`) holds all runs, the
   median, the R/W mix, the loaded latency and every score component with
   its weight and reference value.

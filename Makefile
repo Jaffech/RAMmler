@@ -43,12 +43,13 @@ SRC     := RAMmler.c
 CFLAGS  := -O3 $(ISA) $(KERNEL) -Wall -Wextra
 LDLIBS  := -lm -lpthread
 
-# Version aus der Kopfzeile von RAMmler.c gelesen ("RAMmler 0.7.5 - ...") -
+# Version aus der Kopfzeile von RAMmler.c gelesen ("RAMmler 0.7.5 - ...",
+# mit Suffix fuer Vorab-Builds wie "0.10.0-pre") -
 # das Windows-Ziel erzeugt direkt RAMmler_v<version>.exe statt einer
 # generischen RAMmler.exe, die anschliessend manuell umbenannt werden
 # muesste. Verhindert, dass ein alter, unversionierter Build versehentlich
 # im Repo landet oder verwechselt wird.
-VERSION     := $(shell grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+' RAMmler.c)
+VERSION     := $(shell grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9]+)?' RAMmler.c)
 WIN_CC      := x86_64-w64-mingw32-gcc
 WIN_WINDRES := x86_64-w64-mingw32-windres
 WIN_STRIP   := x86_64-w64-mingw32-strip

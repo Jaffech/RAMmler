@@ -1,5 +1,5 @@
 /*
- * RAMmler 0.10.0 - RAM Bandwidth & Latency Benchmark
+ * RAMmler 0.10.0-pre - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy across all test sizes
  *
  * Copyright 2026 Jaffech
@@ -54,7 +54,7 @@
  * as a literal in three places (header, CSV); a version bump that
  * misses one spot would otherwise only surface later, when comparing
  * two runs, not at build time. */
-#define RAMMLER_VERSION "0.10.0"
+#define RAMMLER_VERSION "0.10.0-pre"
 #define BENCH_SEC_DEFAULT  1.5
 static double BENCH_SEC = 1.5;
 #define KB              (1024ULL)
@@ -5968,7 +5968,7 @@ static const char *score_group_name[2] = { "DRAM", "Cache" };
 /* Known systems for the comparison list below the score, so a user sees
  * at once where the own system stands. Only official Benchmark runs:
  * default setup (RAM profile on, everything else at factory settings)
- * unless the note says "manually tuned". The score is the median of three
+ * unless the note says "hard tuned" or "slightly tuned". The score is the median of three
  * Benchmark starts, recomputed from the components of their logs; the
  * DRAM and cache score come from the same start, so the three stay
  * consistent (total = DRAM^0.75 x cache^0.25). CPU as model number
@@ -5984,16 +5984,23 @@ typedef struct {
     const char *cpu;
     const char *memory;
     const char *os;
-    const char *note;      /* "EXPO, reference", "EXPO", "manually tuned" */
+    const char *note;      /* "EXPO, reference", "EXPO", "hard tuned",
+                              "slightly tuned" */
 } ScoreSystem;
 
 static const ScoreSystem score_systems[] = {
-    { 2, 13895.0, 13657.0, 14635.0, "9950X3D", "2x24 GiB DDR5-6600 CL30", "Windows", "manually tuned" },
-    { 2, 13796.0, 13490.0, 14760.0, "9950X3D", "2x24 GiB DDR5-6600 CL30", "Linux", "manually tuned" },
-    { 2, 11507.0, 11932.0, 10322.0, "9800X3D", "2x16 GiB DDR5-6000 CL28", "Linux", "manually tuned" },
+    { 2, 13895.0, 13657.0, 14635.0, "9950X3D", "2x24 GiB DDR5-6600 CL30", "Windows", "hard tuned" },
+    { 2, 13796.0, 13490.0, 14760.0, "9950X3D", "2x24 GiB DDR5-6600 CL30", "Linux", "hard tuned" },
+    { 2, 12319.0, 12328.0, 12295.0, "7950X",   "4x16 GiB DDR5-6000 CL34", "Linux", "slightly tuned" },
+    { 2, 12215.0, 12163.0, 12371.0, "7950X",   "4x16 GiB DDR5-6000 CL34", "Windows", "slightly tuned" },
+    { 2, 11766.0, 13803.0,  7288.0, "8700F",   "2x16 GiB DDR5-9000 CL40", "Windows", "hard tuned" },
+    { 2, 11507.0, 11932.0, 10322.0, "9800X3D", "2x16 GiB DDR5-6000 CL28", "Linux", "hard tuned" },
+    { 2, 11048.0, 10671.0, 12262.0, "7950X",   "4x16 GiB DDR5-6000 CL34", "Linux", "EXPO" },
+    { 2, 10882.0, 10431.0, 12355.0, "7950X",   "4x16 GiB DDR5-6000 CL34", "Windows", "EXPO" },
     { 2, 10000.0, 10000.0, 10000.0, "9800X3D", "2x16 GiB DDR5-6000 CL30", "Linux", "EXPO, reference" },
     { 2,  9975.0,  8831.0, 14378.0, "9950X3D", "2x24 GiB DDR5-6000 CL30", "Windows", "EXPO" },
     { 2,  9894.0,  8703.0, 14538.0, "9950X3D", "2x24 GiB DDR5-6000 CL30", "Linux", "EXPO" },
+    { 2,  9783.0, 10592.0,  7708.0, "8700F",   "2x16 GiB DDR5-6000 CL30", "Windows", "EXPO" },
 };
 #define N_SCORE_SYSTEMS ((int)(sizeof(score_systems) / sizeof(score_systems[0])))
 
@@ -6106,43 +6113,186 @@ static void bench_score_compute(const SumRow (*sums)[SUM_ROWS], int n_runs,
     if (!bs->complete)          note_add(u, un, &n, "%snot every component measured", n ? ", " : "");
 }
 
-/* Comparison list below the score: the known systems of this score
- * version, highest first, with the own score sorted in (above an equal
- * one). Left out when there is no score. */
+/* The previous Benchmarks of this machine, for the "Last runs" rows of
+ * the comparison: the LAST_RUNS newest summary_logs/RAMmler_*_bench*.csv
+ * with the same CPU and the current score version, newest first. Newest
+ * by the Timestamp line, not by file time (copying a log changes that).
+ * Looked up before the own log is written, so it never finds the current
+ * run. Logs from another working directory are not seen - the logs live
+ * relative to it. */
+#define LAST_RUNS 3
+typedef struct {
+    double    total, group[2];   /* -1 = cell empty */
+    int       official;
+    char      when[20];          /* "DD.MM.YYYY HH:MM" */
+    long long key;               /* timestamp as YYYYMMDDhhmmss */
+} LastRun;
+typedef struct {
+    int     n;
+    LastRun r[LAST_RUNS];        /* r[0] = newest */
+} LastRuns;
+
+static int bench_log_name(const char *n) {
+    size_t l = strlen(n);
+    return strncmp(n, "RAMmler_", 8) == 0 && l > 4 && strcmp(n + l - 4, ".csv") == 0 &&
+           strstr(n, "_bench") != NULL;
+}
+
+/* Number cell with a decimal comma (csv_num()), -1 if empty. */
+static double csv_cell_num(const char *s) {
+    char buf[64];
+    size_t i = 0;
+    for (; s[i] && i + 1 < sizeof(buf); i++) buf[i] = (s[i] == ',') ? '.' : s[i];
+    buf[i] = '\0';
+    char *end;
+    double v = strtod(buf, &end);
+    return (end == buf) ? -1.0 : v;
+}
+
+static void last_run_read(const char *path, const char *cpu, LastRuns *lr) {
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char line[512];
+    int ver = -1, ts = 0, cpu_ok = 0, official = 0;
+    int d = 0, mo = 0, y = 0, h = 0, mi = 0, s = 0;
+    double tot = -1.0, grp[2] = { -1.0, -1.0 };
+    while (fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = '\0';
+        if (strncmp(line, "Timestamp;", 10) == 0)
+            ts = sscanf(line + 10, "%d.%d.%d %d:%d:%d", &d, &mo, &y, &h, &mi, &s) == 6;
+        else if (strncmp(line, "CPU;", 4) == 0)
+            cpu_ok = strcmp(line + 4, cpu) == 0;
+        else if (strncmp(line, "Score (version ", 15) == 0)
+            ver = atoi(line + 15);
+        else if (strncmp(line, "Score;Total;", 12) == 0) tot    = csv_cell_num(line + 12);
+        else if (strncmp(line, "Score;DRAM;", 11) == 0)  grp[0] = csv_cell_num(line + 11);
+        else if (strncmp(line, "Score;Cache;", 12) == 0) grp[1] = csv_cell_num(line + 12);
+        else if (strcmp(line, "Official;yes") == 0)       official = 1;
+    }
+    fclose(f);
+    if (!ts || !cpu_ok || ver != SCORE_VERSION || !(tot > 0)) return;
+    long long key = (((((long long)y * 100 + mo) * 100 + d) * 100 + h) * 100 + mi) * 100 + s;
+    int pos = lr->n;                         /* insert sorted, newest first */
+    while (pos > 0 && key > lr->r[pos - 1].key) pos--;
+    if (pos >= LAST_RUNS) return;
+    int last = (lr->n < LAST_RUNS) ? lr->n : LAST_RUNS - 1;
+    for (int i = last; i > pos; i--) lr->r[i] = lr->r[i - 1];
+    if (lr->n < LAST_RUNS) lr->n++;
+    LastRun *e = &lr->r[pos];
+    e->key      = key;
+    e->total    = tot;
+    e->group[0] = grp[0];
+    e->group[1] = grp[1];
+    e->official = official;
+    snprintf(e->when, sizeof(e->when), "%02d.%02d.%04d %02d:%02d", d, mo, y, h, mi);
+}
+
+static void last_run_find(LastRuns *lr) {
+    memset(lr, 0, sizeof(*lr));
+    char model[128], cpu[192], path[512];
+    detect_cpu_model(model, sizeof(model));
+    csv_text(cpu, sizeof(cpu), model);       /* as csv_write_meta() writes it */
+#ifdef _WIN32
+    WIN32_FIND_DATAA fd;
+    HANDLE hf = FindFirstFileA(LOG_DIR_SUMMARY "\\RAMmler_*.csv", &fd);
+    if (hf == INVALID_HANDLE_VALUE) return;
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !bench_log_name(fd.cFileName))
+            continue;
+        snprintf(path, sizeof(path), "%s/%s", LOG_DIR_SUMMARY, fd.cFileName);
+        last_run_read(path, cpu, lr);
+    } while (FindNextFileA(hf, &fd));
+    FindClose(hf);
+#else
+    DIR *dir = opendir(LOG_DIR_SUMMARY);
+    if (!dir) return;
+    struct dirent *e;
+    while ((e = readdir(dir)) != NULL) {
+        if (!bench_log_name(e->d_name)) continue;
+        snprintf(path, sizeof(path), "%s/%s", LOG_DIR_SUMMARY, e->d_name);
+        last_run_read(path, cpu, lr);
+    }
+    closedir(dir);
+#endif
+}
+
+/* Comparison below the score, in two parts. On top the own system in a
+ * block of its own - sorted into the list it had to be searched for -
+ * with the last Benchmarks of this machine (last_run_find()) and the
+ * change to the newest of them, so a tuning step shows as a number. Below the known
+ * systems of this score version, highest first. Left out when there is
+ * no score. Both parts fit 80 columns. */
+enum { CMP_W_LABEL = 14, CMP_W_DELTA = 8 };
+
 static void print_score_compare(const BenchScore *bs) {
     if (!(bs->total > 0)) return;
-    int idx[N_SCORE_SYSTEMS + 1], n = 0;
-    for (int i = 0; i < N_SCORE_SYSTEMS; i++)
-        if (score_systems[i].version == SCORE_VERSION) idx[n++] = i;
-    if (n == 0) return;
-    for (int i = 1; i < n; i++)            /* insertion sort, descending */
-        for (int j = i; j > 0 && score_systems[idx[j]].score > score_systems[idx[j - 1]].score; j--) {
-            int t = idx[j]; idx[j] = idx[j - 1]; idx[j - 1] = t;
-        }
+    LastRuns lr;
+    last_run_find(&lr);
+    const char *gcol[2] = { ORANGE, CYAN };
+    const char *own_col = bs->unofficial[0] ? YELLOW : GREEN;
+
     printf(BOLD WHITE "  Comparison" RESET GRAY
            "   score version %d, default setup (RAM profile) unless noted\n" RESET,
            SCORE_VERSION);
-    printf(BOLD WHITE "  %5s  " RESET ORANGE "%5s  " RESET CYAN "%5s  " RESET
-           BOLD WHITE "%-9s%-25s%-8s%s\n" RESET,
-           "Score", "DRAM", "Cache", "CPU", "Memory", "OS", "Note");
-    const char *own_col = bs->unofficial[0] ? YELLOW : GREEN;
-    int own_done = 0;
-    for (int k = 0; k <= n; k++) {
-        if (!own_done && (k == n || bs->total >= score_systems[idx[k]].score)) {
-            printf(BOLD "%s> %5.0f  " RESET, own_col, bs->total);
-            for (int g = 0; g < 2; g++) {
-                if (bs->group[g] > 0) printf("%s%5.0f  " RESET, g ? CYAN : ORANGE, bs->group[g]);
-                else                  printf(GRAY "%5s  " RESET, "-");
-            }
-            printf(BOLD WHITE "%-*s" RESET "%s\n", bs->unofficial[0] ? 42 : 0, "This system",
-                   bs->unofficial[0] ? YELLOW "unofficial" RESET : "");
-            own_done = 1;
+    printf(BOLD WHITE "  %-*s%5s  " RESET ORANGE "%5s  " RESET CYAN "%5s" RESET,
+           CMP_W_LABEL, "", "Score", "DRAM", "Cache");
+    if (lr.n) {
+        printf("%*s", 5, "");
+        print_group_rule("Change to last run", 3 * CMP_W_DELTA - 2);
+    }
+    printf("\n");
+
+    printf(BOLD "  %s%-*s%5.0f  " RESET, own_col, CMP_W_LABEL, "This system", bs->total);
+    for (int g = 0; g < 2; g++) {
+        if (bs->group[g] > 0) printf(BOLD "%s%5.0f  " RESET, gcol[g], bs->group[g]);
+        else                  printf(GRAY "%5s  " RESET, "-");
+    }
+    if (lr.n) {
+        printf("%*s", 1, "");
+        double now[3]  = { bs->total, bs->group[0], bs->group[1] };
+        double last[3] = { lr.r[0].total, lr.r[0].group[0], lr.r[0].group[1] };
+        const char *dcol[3] = { own_col, ORANGE, CYAN };
+        for (int i = 0; i < 3; i++) {
+            if (now[i] > 0 && last[i] > 0)
+                printf("%s%+*.0f" RESET, dcol[i], CMP_W_DELTA, floor(now[i] + 0.5) - floor(last[i] + 0.5));
+            else
+                printf(GRAY "%*s" RESET, CMP_W_DELTA, "-");
         }
-        if (k == n) break;
-        const ScoreSystem *s = &score_systems[idx[k]];
-        printf("  %5.0f  " ORANGE "%5.0f  " RESET CYAN "%5.0f  " RESET
-               "%-9s%-25s%-8s" GRAY "%s" RESET "\n",
-               s->score, s->dram, s->cache, s->cpu, s->memory, s->os, s->note);
+    }
+    printf("%s\n", bs->unofficial[0] ? YELLOW "   unofficial" RESET : "");
+
+    for (int k = 0; k < lr.n; k++) {
+        const LastRun *e = &lr.r[k];
+        printf(GRAY "  %-*s" RESET "%5.0f  ", CMP_W_LABEL, k ? "" : "Last runs", e->total);
+        for (int g = 0; g < 2; g++) {
+            if (e->group[g] > 0) printf("%s%5.0f  " RESET, gcol[g], e->group[g]);
+            else                 printf(GRAY "%5s  " RESET, "-");
+        }
+        printf(GRAY "   %s" RESET "%s\n", e->when,
+               e->official ? "" : YELLOW "   unofficial" RESET);
+    }
+    if (lr.n == 0) {
+        printf(GRAY "  %-*s" "no earlier Benchmark of this CPU in " LOG_DIR_SUMMARY "\n" RESET,
+               CMP_W_LABEL, "Last runs");
+    }
+
+    int idx[N_SCORE_SYSTEMS], n = 0;
+    for (int i = 0; i < N_SCORE_SYSTEMS; i++)
+        if (score_systems[i].version == SCORE_VERSION) idx[n++] = i;
+    if (n > 0) {
+        for (int i = 1; i < n; i++)        /* insertion sort, descending */
+            for (int j = i; j > 0 && score_systems[idx[j]].score > score_systems[idx[j - 1]].score; j--) {
+                int t = idx[j]; idx[j] = idx[j - 1]; idx[j - 1] = t;
+            }
+        printf("\n" BOLD WHITE "  %5s  " RESET ORANGE "%5s  " RESET CYAN "%5s  " RESET
+               BOLD WHITE "%-9s%-25s%-8s%s\n" RESET,
+               "Score", "DRAM", "Cache", "CPU", "Memory", "OS", "Note");
+        for (int k = 0; k < n; k++) {
+            const ScoreSystem *s = &score_systems[idx[k]];
+            printf("  %5.0f  " ORANGE "%5.0f  " RESET CYAN "%5.0f  " RESET
+                   "%-9s%-25s%-8s" GRAY "%s" RESET "\n",
+                   s->score, s->dram, s->cache, s->cpu, s->memory, s->os, s->note);
+        }
     }
     sep(0, 80);
 }
