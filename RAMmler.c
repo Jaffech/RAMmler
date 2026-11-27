@@ -5897,7 +5897,7 @@ static void print_summary(const SumRow (*sums)[SUM_ROWS], int n_runs,
  * SCORE_VERSION goes up with every change to components, weights,
  * references or the kernels behind them: scores are only comparable
  * within one score version. */
-#define SCORE_VERSION    2
+#define SCORE_VERSION    1
 #define SCORE_REF_POINTS 10000.0
 
 typedef enum {
@@ -5989,18 +5989,18 @@ typedef struct {
 } ScoreSystem;
 
 static const ScoreSystem score_systems[] = {
-    { 2, 13895.0, 13657.0, 14635.0, "9950X3D", "2x24 GiB DDR5-6600 CL30", "Windows", "hard tuned" },
-    { 2, 13796.0, 13490.0, 14760.0, "9950X3D", "2x24 GiB DDR5-6600 CL30", "Linux", "hard tuned" },
-    { 2, 12319.0, 12328.0, 12295.0, "7950X",   "4x16 GiB DDR5-6000 CL34", "Linux", "slightly tuned" },
-    { 2, 12215.0, 12163.0, 12371.0, "7950X",   "4x16 GiB DDR5-6000 CL34", "Windows", "slightly tuned" },
-    { 2, 11766.0, 13803.0,  7288.0, "8700F",   "2x16 GiB DDR5-9000 CL40", "Windows", "hard tuned" },
-    { 2, 11507.0, 11932.0, 10322.0, "9800X3D", "2x16 GiB DDR5-6000 CL28", "Linux", "hard tuned" },
-    { 2, 11048.0, 10671.0, 12262.0, "7950X",   "4x16 GiB DDR5-6000 CL34", "Linux", "EXPO" },
-    { 2, 10882.0, 10431.0, 12355.0, "7950X",   "4x16 GiB DDR5-6000 CL34", "Windows", "EXPO" },
-    { 2, 10000.0, 10000.0, 10000.0, "9800X3D", "2x16 GiB DDR5-6000 CL30", "Linux", "EXPO, reference" },
-    { 2,  9975.0,  8831.0, 14378.0, "9950X3D", "2x24 GiB DDR5-6000 CL30", "Windows", "EXPO" },
-    { 2,  9894.0,  8703.0, 14538.0, "9950X3D", "2x24 GiB DDR5-6000 CL30", "Linux", "EXPO" },
-    { 2,  9783.0, 10592.0,  7708.0, "8700F",   "2x16 GiB DDR5-6000 CL30", "Windows", "EXPO" },
+    { 1, 13895.0, 13657.0, 14635.0, "9950X3D", "2x24 GiB DDR5-6600 CL30", "Windows", "hard tuned" },
+    { 1, 13796.0, 13490.0, 14760.0, "9950X3D", "2x24 GiB DDR5-6600 CL30", "Linux", "hard tuned" },
+    { 1, 12319.0, 12328.0, 12295.0, "7950X",   "4x16 GiB DDR5-6000 CL34", "Linux", "slightly tuned" },
+    { 1, 12215.0, 12163.0, 12371.0, "7950X",   "4x16 GiB DDR5-6000 CL34", "Windows", "slightly tuned" },
+    { 1, 11766.0, 13803.0,  7288.0, "8700F",   "2x16 GiB DDR5-9000 CL40", "Windows", "hard tuned" },
+    { 1, 11507.0, 11932.0, 10322.0, "9800X3D", "2x16 GiB DDR5-6000 CL28", "Linux", "hard tuned" },
+    { 1, 11048.0, 10671.0, 12262.0, "7950X",   "4x16 GiB DDR5-6000 CL34", "Linux", "EXPO" },
+    { 1, 10882.0, 10431.0, 12355.0, "7950X",   "4x16 GiB DDR5-6000 CL34", "Windows", "EXPO" },
+    { 1, 10000.0, 10000.0, 10000.0, "9800X3D", "2x16 GiB DDR5-6000 CL30", "Linux", "EXPO, reference" },
+    { 1,  9975.0,  8831.0, 14378.0, "9950X3D", "2x24 GiB DDR5-6000 CL30", "Windows", "EXPO" },
+    { 1,  9894.0,  8703.0, 14538.0, "9950X3D", "2x24 GiB DDR5-6000 CL30", "Linux", "EXPO" },
+    { 1,  9783.0, 10592.0,  7708.0, "8700F",   "2x16 GiB DDR5-6000 CL30", "Windows", "EXPO" },
 };
 #define N_SCORE_SYSTEMS ((int)(sizeof(score_systems) / sizeof(score_systems[0])))
 

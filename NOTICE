@@ -12,6 +12,17 @@ which is distributed under its own permissive terms (mostly public domain and
 BSD-style, with the MinGW-w64 winpthreads component under the zlib/libpng
 licence).
 
+The Linux release binary (RAMmler_v<version>) is statically linked against the
+GNU C Library (glibc, including libm) and libgcc, taken from the x86-64-v3
+packages of CachyOS (fetched by misc/static_libs.sh). glibc is licensed under
+the GNU Lesser General Public License, version 2.1 or later; its source code is
+available at https://sourceware.org/glibc/ and from the CachyOS package
+sources. libgcc is covered by the GNU General Public License with the GCC
+Runtime Library Exception, which permits this use. The complete source code and
+build files of RAMmler are published with it, so the binary can be relinked
+against a modified glibc with "make static" (static libraries from
+toolchain/x86-64-v3/), as the LGPL requires.
+
 The Windows executable additionally embeds an application icon
 (assets/RAMmler.ico) and a side-by-side manifest (assets/RAMmler.manifest),
 both original to this project and covered by the same license.
