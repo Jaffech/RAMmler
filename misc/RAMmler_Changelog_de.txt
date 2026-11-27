@@ -5,93 +5,38 @@
 --------------------------------------------------------------------------------
 0.10.0  -  Benchmark mit RAMmler Score
 --------------------------------------------------------------------------------
-  - Neues Testset [1] Benchmark: Summary dreimal hintereinander, je
-    Messwert der Median, dazu DRAM R/W Mix 75/25, 50/50 und 25/75 (je
-    Cacheline gelesen oder geschrieben; 100/0 und 0/100 sind Seq Read
-    und Write der Zusammenfassung) und die DRAM-Latenz
-    unter Schreib- und unter Leselast der übrigen Kerne bei 25, 50, 75
-    und 100 % - ein Vergleichswert in rund zwei Minuten. All Tests
-    entfällt, die Einzeltests heißen Sequential, Random, Latency, DRAM
-    und Summary Test statt "Only" (Thread Count [11], Kernel Width
-    [12]); Benchmark ist vorausgewählt und Standard für `-y`, `-s bench`
-    startet ihn direkt.
+  - Neues Testset [1] Benchmark (vorausgewählt, Standard für -y,
+    -s bench): drei Summary-Läufe als Median, DRAM R/W Mix 75/25, 50/50
+    und 25/75 sowie Loaded Latency unter Schreib- und Leselast bei 25,
+    50, 75 und 100 %. All Tests entfällt, die Einzeltests heißen
+    Sequential, Random, Latency, DRAM und Summary Test.
   - RAMmler Score: gewichtetes geometrisches Mittel aller Komponenten
-    gegen ein Referenzsystem (10000 Punkte), 75 % DRAM (Bandbreite, R/W
-    Mix, Random, Latenz, Loaded Latency), 25 % Caches (L1/L2/L3,
-    Bandbreite und Latenz je zur Hälfte). Die Latenz bei 100 % Last
-    wird gezeigt, zählt aber nicht: Ungedrosselt füllt sich die
-    Warteschlange vor dem Speicher je nach Zahl der Hintergrundkerne,
-    die Latenz folgt dann der Kernzahl statt dem Speicher. Sequential
-    Read und Write zählen weniger als Copy, weil sie auf Single-CCD-Ryzen am Fabric
-    enden statt am Speicher. Das geometrische Mittel mischt keine
-    Einheiten, und das Verhältnis zweier Scores hängt nicht von den
-    Referenzwerten ab. Ausgewiesen als Gesamt-, DRAM- und Cache-Score,
-    darüber Loaded Latency als Tabelle (Laststufen als Zeilen, Schreib-
-    und Leselast nebeneinander) und der R/W Mix.
-  - Median statt Mittelwert, damit ein gestörter Lauf den Score nicht
-    verschiebt; die Zusammenfassung zeigt nur den Median, die Spanne der
-    Einzelläufe steht unter dem Score. Die Hinweise unter
-    Zusammenfassung und Score nennen nur das Nötigste, die Herleitung
-    steht im README.
-    Während der Messung hat jeder Teil eine eigene Fortschrittszeile,
-    Test 1/5 bis 5/5 (drei Summary-Läufe, R/W Mix, Loaded Latency),
-    ebenso die fünf Läufe von Summary x5.
-  - Nur unter Standardbedingungen offiziell: manuelle Threadzahl,
-    --nopin, abgeschaltetes AVX-512, -fast, kleinere Größengrenze,
-    4-KiB- statt großer Seiten oder eine fehlende Komponente markieren
-    ihn als "unofficial". Eigene
-    Score-Version, Scores verschiedener Versionen sind nicht
-    vergleichbar. Eine Datei summary_logs/RAMmler_<stamp>_bench.csv
-    enthält alle Läufe, Median, Loaded Latency und jede Score-Komponente
-    samt Gewicht und Referenz - der Score ist aus der Datei
-    nachrechenbar. Unter dem Score steht das eigene System in einem
-    eigenen Block, mit den letzten drei Benchmarks derselben CPU aus
-    summary_logs und der Abweichung zum neuesten (in die Liste einsortiert
-    musste man es suchen), darunter die bekannten Systeme derselben
-    Score-Version. Der
-    CPU-Name steht in Konsole und CSV ohne die Leerzeichen, mit denen
-    Windows ihn auf feste Länge auffüllt.
-  - Loaded Latency (Benchmark und [8]) staffelt die Last nach Bandbreite
-    statt nach Kernzahl: 100 % läuft ungedrosselt auf allen übrigen
-    Kernen und wird zuerst gemessen, 25/50/75 % takten dieselben Kerne
-    auf diesen Anteil seiner Bandbreite (schon wenige Kerne sättigen den
-    Weg zum Speicher, nach Kernzahl lagen alle Stufen gleichauf);
-    ausgewiesen werden Ziel- und erreichte Bandbreite. Leselast
-    zusätzlich zur Schreiblast, die auf Single-CCD-Ryzen an der
-    Schreibgrenze des Fabric endet. Jede Stufe ist der Median aus drei
-    Starts der Last auf einer bestehenden Kette (ein einzelner Start
-    schwankte bei mittlerer Last deutlich, ein Neuaufbau je Stufe
-    kostete bei 8x L3 ein Vielfaches der Messung). In [8] teilen sich
-    L3-Kette und L3-Hintergrundpuffer das L3-Budget je zur Hälfte; in
-    voller Größe verdrängte die Last die Kette, und die L3-Zeilen maßen
-    DRAM.
-  - L3 zu 50 % statt 75 % gefüllt, wenn ein Weg des L3 größer ist als
-    eine große Seite (X3D: 6 MiB je Weg): Dann entscheidet die physische
-    Lage der 2-MiB-Seiten, wie gleichmäßig sich die Sets füllen, und bei
-    75 % schwankten L3-Latenz und -Bandbreite mit den Konfliktmisses von
-    Prozessstart zu Prozessstart. Passt ein Weg in eine Seite (9700X),
-    bleibt es bei 75 %, sonst rückte der Anteil je Thread an den L2. Die
-    L3-Bandbreite ist zudem der Mittelwert über acht gleichzeitig
-    gehaltene Pufferplatzierungen, eine einzelne streute auch ohne
-    Konfliktmisses zwischen den Starts. Jedes Copy-Ziel liegt so zu
-    seiner Quelle, dass Bit 21 des Abstands gesetzt ist (sonst um 2 MiB
-    versetzt): Bei gelöschten Bits 12-27 teilen sich Quell- und
-    Zielzeile auf AMD Set und uTag des L1-Way-Predictors und verdrängen
-    sich; Windows legt die beiden 2-GiB-Puffer genau 2 GiB auseinander,
-    auf Zen 4 fiel L1 Copy dort auf ein Drittel.
-  - Große Seiten unter Windows ohne secpol.msc: Fehlt dem Konto das
-    Recht "Lock pages in memory", bietet RAMmler beim Start an, es selbst
-    einzutragen - es läuft ohnehin als Administrator, und so geht es auch
-    unter Windows Home. Wirksam ist das Recht ab der nächsten Anmeldung,
-    weil Windows die Rechte eines Prozesses beim Anmelden festlegt. Mit
-    -y fragt RAMmler nicht und ändert nichts. Die Pages-Zeile nennt den
-    Grund für 4-KiB-Seiten: Recht fehlt, Abmelden steht aus oder der
-    Speicher ist zu zerstückelt (dann hilft ein Neustart).
-  - Neues Programm-Icon: die .exe trägt ein Multi-Size-Icon (16 bis 512
-    px), das Logo in README und Desktop-Eintrag (make install) ist
-    dasselbe Motiv in 512 px. Die Dateinamen der Assets sind
-    unverändert, Ressourcendatei, Makefile und READMEs zeigen weiter
-    darauf.
+    gegen ein Referenzsystem (10000 Punkte), 75 % DRAM, 25 % Caches,
+    ausgewiesen als Gesamt-, DRAM- und Cache-Score. Die Laststufe 100 %
+    zählt nicht (folgt der Kernzahl statt dem Speicher), Sequential Read
+    und Write wiegen weniger als Copy (enden auf Single-CCD-Ryzen am
+    Fabric). Offiziell nur unter Standardbedingungen, sonst
+    "unofficial"; eigene Score-Version.
+  - Unter dem Score steht das eigene System in einem eigenen Block, mit
+    den letzten drei Benchmarks derselben CPU und der Abweichung zum
+    neuesten, darunter eine Vergleichsliste bekannter Systeme. Das Log
+    summary_logs/RAMmler_<stamp>_bench.csv enthält alle Läufe und
+    Komponenten samt Gewicht und Referenz, der Score ist daraus
+    nachrechenbar.
+  - Loaded Latency (auch [8]) staffelt die Last nach Bandbreite statt
+    nach Kernzahl, als Schreib- und als Leselast; jede Stufe ist der
+    Median aus drei Starts der Last auf derselben Kette. In [8] teilen
+    sich L3-Kette und Hintergrundpuffer das L3-Budget, sonst verdrängt
+    die Last die Kette.
+  - L3-Werte stabil über Prozessstarts: Füllgrad 50 % statt 75 %, wenn
+    ein L3-Weg größer ist als eine 2-MiB-Seite, Bandbreite als
+    Mittelwert über acht Pufferplatzierungen. Copy-Ziele liegen mit
+    gesetztem Bit 21 im Abstand zur Quelle, sonst teilen sich Quell- und
+    Zielzeile unter Windows den uTag des AMD-L1-Way-Predictors.
+  - Windows: Fehlt das Recht "Lock pages in memory", trägt RAMmler es auf
+    Nachfrage selbst ein (wirksam ab der nächsten Anmeldung, mit -y keine
+    Änderung); die Pages-Zeile nennt den Grund für 4-KiB-Seiten. Neues
+    Programm-Icon.
 
 --------------------------------------------------------------------------------
 0.9.8  -  Überarbeitetes Programm-Icon

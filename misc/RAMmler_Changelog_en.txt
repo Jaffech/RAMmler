@@ -5,87 +5,37 @@
 --------------------------------------------------------------------------------
 0.10.0  -  Benchmark with RAMmler Score
 --------------------------------------------------------------------------------
-  - New test set [1] Benchmark: the summary three times back to back,
-    the median of every figure, plus the DRAM R/W mix 75/25, 50/50 and
-    25/75 (each cacheline read or written; 100/0 and 0/100 are the
-    summary's sequential read and write) and the DRAM latency under
-    write and under read load from the other cores at 25,
-    50, 75 and 100 % - one comparison figure in about two minutes. All
-    Tests is gone, the single tests are called Sequential, Random,
-    Latency, DRAM and Summary Test instead of "Only" (Thread Count [11],
-    Kernel Width [12]); Benchmark is preselected and the default for
-    `-y`, `-s bench` starts it directly.
+  - New test set [1] Benchmark (preselected, default for -y,
+    -s bench): three summary runs as median, DRAM R/W mix 75/25, 50/50
+    and 25/75, and loaded latency under write and read load at 25, 50,
+    75 and 100 %. All Tests is gone, the single tests are called
+    Sequential, Random, Latency, DRAM and Summary Test.
   - RAMmler Score: weighted geometric mean of all components against a
-    reference system (10000 points), 75 % DRAM (bandwidth, R/W mix,
-    random, latency, loaded latency), 25 % caches (L1/L2/L3, bandwidth
-    and latency half each). The latency at 100 % load is shown but not
-    scored: unthrottled, the queue in front of the memory fills up with
-    however many background cores there are, and the latency follows
-    the core count rather than the memory. Sequential read and write
-    count less than copy, since on a single-CCD Ryzen they stop at the fabric rather
-    than at the memory. The geometric mean mixes no units, and the ratio
-    of two scores does not depend on the reference values. Shown as
-    total, DRAM and cache score, above them the loaded latency as a
-    table (load levels as rows, write and read load side by side) and
-    the R/W mix.
-  - Median instead of mean, so one disturbed run cannot move the score;
-    the summary shows only the median, the range of the single runs is
-    shown below the score. The notes below summary and score keep to
-    the essentials, the reasoning is in the README. While measuring,
-    every part has a progress line of its own, Test 1/5 to 5/5 (three
-    summary runs, R/W mix, loaded latency), as do the five runs of
-    Summary x5.
-  - Official only under the default conditions: a manual thread count,
-    --nopin, AVX-512 switched off, -fast, a smaller size limit, 4 KiB
-    instead of large pages or a missing component mark it "unofficial". Its own score version,
-    scores of different versions are not comparable. One file
-    summary_logs/RAMmler_<stamp>_bench.csv holds all runs, the median,
-    the loaded latency and every score component with weight and
-    reference - the score can be recomputed from it. Below the score
-    the own system stands in a block of its own, with the last three
-    Benchmarks of the same CPU from summary_logs and the change to the
-    newest (sorted into
-    the list it had to be searched for), below that the known systems of
-    the same score version. The CPU name appears in console and CSV without
-    the blanks Windows pads it to a fixed length with.
-  - Loaded latency (Benchmark and [8]) steps the load by bandwidth
-    instead of core count: 100 % runs unthrottled on all other cores and
-    is measured first, 25/50/75 % pace the same cores to that share of
-    its bandwidth (a few cores already saturate the path to memory, by
-    core count all levels came out alike); target and achieved bandwidth
-    are shown. Read load besides the write load, which on a single-CCD
-    Ryzen stops at the fabric's write limit. Every level is the median
-    of three starts of the load on an existing chain (a single start
-    varied clearly at medium load, a rebuild per level cost a multiple
-    of the measurement at 8x L3). In [8] the L3 chain and the L3
-    background buffer split the L3 budget in half; at full size each,
-    the load evicted the chain and the L3 rows measured DRAM.
-  - L3 filled to 50 % instead of 75 % when one way of the L3 is larger
-    than a large page (X3D: 6 MiB per way): the physical placement of
-    the 2 MiB pages then decides how evenly the sets fill up, and at
-    75 % L3 latency and bandwidth varied with the conflict misses from
-    one process start to the next. Where one way fits into a page
-    (9700X), 75 % stays, as a lower fill would move the share per thread
-    towards L2. L3 bandwidth is also the mean over eight buffer
-    placements held at the same time; a single one varied between starts
-    even without conflict misses. Every copy destination sits so that
-    bit 21 of its distance to the source is set (otherwise moved by
-    2 MiB): with bits 12-27 clear, source and destination line share
-    the set and the uTag of AMD's L1 way predictor and evict each other;
-    Windows places the two 2 GiB buffers exactly 2 GiB apart, and on
-    Zen 4 L1 Copy fell to a third there.
-  - Large pages on Windows without secpol.msc: if the account lacks the
-    "Lock pages in memory" right, RAMmler offers at startup to assign it
-    itself - it runs as administrator anyway, and this works on Windows
-    Home too. The right takes effect at the next sign-in, because Windows
-    fixes a process's privileges at logon. With -y RAMmler doesn't ask
-    and changes nothing. The Pages line names the reason for 4 KiB
-    pages: right missing, sign-out pending, or memory too fragmented
-    (then a restart helps).
-  - New program icon: the .exe carries a multi-size icon (16 to 512 px),
-    the logo in the README and the desktop entry (make install) is the
-    same artwork at 512 px. Asset file names are unchanged, so the
-    resource file, Makefile and READMEs keep pointing at them.
+    reference system (10000 points), 75 % DRAM, 25 % caches, shown as
+    total, DRAM and cache score. The 100 % load level is not scored (it
+    follows the core count rather than the memory), sequential read and
+    write weigh less than copy (they stop at the fabric on single-CCD
+    Ryzen). Official only under default conditions, otherwise
+    "unofficial"; its own score version.
+  - Below the score the own system stands in a block of its own, with
+    the last three Benchmarks of the same CPU and the change to the
+    newest, followed by a comparison list of known systems. The log
+    summary_logs/RAMmler_<stamp>_bench.csv holds all runs and components
+    with weight and reference, the score can be recomputed from it.
+  - Loaded latency (also [8]) steps the load by bandwidth instead of core
+    count, as write and as read load; every level is the median of three
+    starts of the load on the same chain. In [8] the L3 chain and the
+    background buffer share the L3 budget, otherwise the load evicts the
+    chain.
+  - L3 figures stable across process starts: 50 % instead of 75 % fill
+    when one L3 way is larger than a 2 MiB page, bandwidth as the mean
+    over eight buffer placements. Copy destinations sit with bit 21 of
+    their distance to the source set, otherwise source and destination
+    line share the uTag of AMD's L1 way predictor on Windows.
+  - Windows: if the "Lock pages in memory" right is missing, RAMmler
+    assigns it itself on request (effective from the next sign-in, no
+    change with -y); the Pages line names the reason for 4 KiB pages.
+    New program icon.
 
 --------------------------------------------------------------------------------
 0.9.8  -  Revised program icon
