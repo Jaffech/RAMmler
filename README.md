@@ -18,7 +18,7 @@ multi-CCD design.
 
 **Download:** ready-made binaries are attached to every
 [release](https://github.com/Jaffech/RAMmler/releases) - `RAMmler_v<version>.exe`
-for Windows and `RAMmler_v<version>` (fully static, no dependencies;
+for Windows and `RAMmler_v<version>_linux` (fully static, no dependencies;
 `chmod +x`, then run it from a terminal). Building from source is only
 needed if you want to modify the code (see Build at the end).
 
@@ -33,7 +33,7 @@ needed if you want to modify the code (see Build at the end).
 Double-click `RAMmler_v<version>.exe` on Windows. After a run the result stays on
 screen until you press Enter, then the menu returns for the next run -
 test set and thread count stay as last chosen. On Linux,
-make `RAMmler_v<version>` executable and open it via right-click
+make `RAMmler_v<version>_linux` executable and open it via right-click
 -> "Open in Console" (wording depends on the file manager). Everything is
 set in the program's menu; the command-line options for scripted runs are
 listed at the end.
@@ -61,7 +61,8 @@ After the system info, a number-driven menu lets you pick the test scope:
   Tools
   --------------------------------------------------------------------------
   [11] Thread Count         Change worker thread count for this run
-  [12] Kernel Width         AVX-512 (switch to AVX2)
+  [12] Score List           Known systems and your last Benchmarks
+  [13] Kernel Width         AVX-512 (switch to AVX2)
 
   Control
   --------------------------------------------------------------------------
@@ -72,8 +73,9 @@ After the system info, a number-driven menu lets you pick the test scope:
 
 `[1]`-`[10]` switch the test set (the current selection is highlighted in
 green and mirrored in the `Actual Testsettings` block), `[11]` changes the
-thread count, `[12]` switches the sequential kernels between AVX-512 and
-AVX2 (only shown on CPUs with AVX-512), `[0]` starts the run. After the run, Enter brings the menu
+thread count, `[12]` shows the score list (see Benchmark), `[13]`
+switches the sequential kernels between AVX-512 and AVX2 (only shown on
+CPUs with AVX-512), `[0]` starts the run. After the run, Enter brings the menu
 back (screen and scrollback are cleared then - the CSV logs keep the
 result). There is no exit option - closing the window or Ctrl+C does the
 same.
@@ -104,10 +106,12 @@ same.
   system stands in a block of its own, together with the last three
   Benchmarks of the same CPU (newest `_bench.csv` files of the current
   score version in `summary_logs/` of the working directory) and the
-  change to the newest of them.
-  Below that a list of known systems with score, DRAM and cache score
-  (default setup with the RAM profile, unless marked `hard tuned` or
-  `slightly tuned`). The console shows
+  change to the newest of them. The list of known systems with score,
+  DRAM and cache score (default setup with the RAM profile, unless
+  marked `hard tuned` or `slightly tuned`) is not part of the result, so
+  a screenshot stays compact: `S` + Enter at the prompt after the run
+  appends it below, menu entry `[12] Score List` shows it any time,
+  together with the last Benchmarks of this CPU. The console shows
   only the median summary; one CSV file
   (`summary_logs/RAMmler_DDMMYY_HHMM_bench.csv`) holds all runs, the
   median, the R/W mix, the loaded latency and every score component with
@@ -181,7 +185,7 @@ measures it under concurrent background traffic instead.
   with AVX2 (chosen at startup, shown in the `Build` line) - with 256-bit
   loads a Zen 5 L1 delivers no more than its L2, so the L1 row would show
   the instruction width instead of the cache. `--avx2` starts with the AVX2
-  kernels, menu entry `[12]` switches between both - e.g. for a comparison
+  kernels, menu entry `[13]` switches between both - e.g. for a comparison
   with CPUs without AVX-512.
 - **Random bandwidth** (pointer chase, several independent chains per
   thread): each chain's next address *is* the value just loaded, so there
@@ -439,7 +443,7 @@ from the [releases](https://github.com/Jaffech/RAMmler/releases).
 
 ```bash
 make                  # Linux release build "RAMmler" (dynamic)
-make static           # fully static RAMmler_v<version> - the file shipped with releases
+make static           # fully static RAMmler_v<version>_linux - the file shipped with releases
                        #   (see below for systems with AVX-512 system libraries)
 make windows          # cross-compile via MinGW -> RAMmler_v<version>.exe
 make install          # user-local (no sudo): static binary -> ~/.local/bin/RAMmler,

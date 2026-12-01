@@ -69,11 +69,14 @@ WIN_RES      := RAMmler_res.o
 
 # Linux-Verteilbinary: voll statisch, keine Laufzeitabhaengigkeit, ein
 # einziges File - das Gegenstueck zur im Repo liegenden .exe. Name traegt
-# die Version (RAMmler_v<version>), damit ein heruntergeladenes
+# die Version (RAMmler_v<version>_linux), damit ein heruntergeladenes
 # Release eindeutig bleibt und nicht mit dem unversionierten
-# Entwicklungsbuild "RAMmler" ($(TARGET)) kollidiert. Beide
-# verhaltensrelevanten Flags (ISA + KERNEL) gelten auch hier.
-LINUX_TARGET := RAMmler_v$(VERSION)
+# Entwicklungsbuild "RAMmler" ($(TARGET)) kollidiert. "_linux" am Ende,
+# weil ein Name auf ".1" bis ".9" (z. B. 0.10.1) per shared-mime-info
+# als Handbuchseite gilt - Dolphin & Co. oeffneten das Binary sonst im
+# Manpage-Betrachter. Beide verhaltensrelevanten Flags (ISA + KERNEL)
+# gelten auch hier.
+LINUX_TARGET := RAMmler_v$(VERSION)_linux
 
 # Statische Bibliotheken fuer "make static". Liegt der Ordner vor, wird
 # ausschliesslich gegen ihn gelinkt (libc, libm, libgcc, Startobjekte),

@@ -1,5 +1,5 @@
 /*
- * RAMmler 0.10.0 - RAM Bandwidth & Latency Benchmark
+ * RAMmler 0.10.1 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy across all test sizes
  *
  * Copyright 2026 Jaffech
@@ -54,7 +54,7 @@
  * as a literal in three places (header, CSV); a version bump that
  * misses one spot would otherwise only surface later, when comparing
  * two runs, not at build time. */
-#define RAMMLER_VERSION "0.10.0"
+#define RAMMLER_VERSION "0.10.1"
 #define BENCH_SEC_DEFAULT  1.5
 static double BENCH_SEC = 1.5;
 #define KB              (1024ULL)
@@ -2931,7 +2931,7 @@ typedef void   (*PrepFn)(char *, size_t);
  * only picks the bench function handed to run_*_plan(), which is a
  * pointer call there anyway - the pass stays inlined inside the bench
  * loop. Set by seq_kernels_use() before the first measurement and,
- * from the menu ([N_SETS+2] Kernel Width), only between runs - never
+ * from the menu ([N_SETS+3] Kernel Width), only between runs - never
  * while workers are running. */
 static ReadFn  g_seq_read  = seq_read_bench;
 static WriteFn g_seq_write = seq_write_bench;
@@ -4298,7 +4298,9 @@ static void print_testsettings(TestSet set) {
  * Chain Sweep and Thread Count sits at [11]; since 0.9.2, [12] Kernel
  * Width switches the sequential kernels between AVX-512 and AVX2 (only
  * shown with AVX-512). Since 0.10.0, [1] is the Benchmark and All
- * Tests is gone (Thread Count [11], Kernel Width [12]) - the tools
+ * Tests is gone (Thread Count [11], Kernel Width [12]). Since 0.10.1,
+ * [12] is the Score List (always there) and Kernel Width sits at [13],
+ * so CPUs without AVX-512 have no gap in the numbering - the tools
  * follow N_SETS, nothing else is numbered by hand. */
 static void print_menu(TestSet set) {
     sep(0, 80);
@@ -4320,11 +4322,13 @@ static void print_menu(TestSet set) {
     sep(0, 80);
     printf(GRAY "  [%d] " RESET "%-20s" GRAY " %s\n" RESET,
            N_SETS + 1, "Thread Count", "Change worker thread count for this run");
+    printf(GRAY "  [%d] " RESET "%-20s" GRAY " %s\n" RESET,
+           N_SETS + 2, "Score List", "Known systems and your last Benchmarks");
     /* Only where there is something to switch: without AVX-512 the
      * sequential kernels are AVX2 anyway. */
     if (g_seq_avx512_avail)
         printf(GRAY "  [%d] " RESET "%-20s " CYAN "%-8s" RESET GRAY "(switch to %s)\n" RESET,
-               N_SETS + 2, "Kernel Width",
+               N_SETS + 3, "Kernel Width",
                g_seq_avx512 > 0 ? "AVX-512" : "AVX2",
                g_seq_avx512 > 0 ? "AVX2" : "AVX-512");
     printf("\n");
@@ -5438,8 +5442,8 @@ static void win_pause_exit(void) {
 
 /* Interactive menu (replaces the old "Start test? [y/N]" prompt) -
  * fully redraws on every input, allows switching the test set via
- * [1]-[N_SETS], Thread Count via [N_SETS+1], Kernel Width via
- * [N_SETS+2], starts via [0]. Entered
+ * [1]-[N_SETS], Thread Count via [N_SETS+1], Score List via
+ * [N_SETS+2], Kernel Width via [N_SETS+3], starts via [0]. Entered
  * again after every run, with the last set and thread count kept.
  * Return value: 1 = start test, 0 = EOF.
  * EOF handling isn't a nice-to-have: without it, fgets() would return
@@ -5472,6 +5476,9 @@ static int prompt_thread_count(int current, int hw_threads) {
     if (end == line || v < 1 || v > MAX_THREADS) return current;
     return (int)v;
 }
+
+static int show_score_list(void);     /* with the score code below */
+static void print_score_list(void);
 
 static int menu_loop(size_t max_mb, const CacheInfo *cache, const Topology *topo,
                      int *threads,
@@ -5506,7 +5513,11 @@ static int menu_loop(size_t max_mb, const CacheInfo *cache, const Topology *topo
              * confirmed. */
             *threads = nt;
             *threads_manual = (nt != hw_threads);
-        } else if (sel == N_SETS + 2 && g_seq_avx512_avail) {
+        } else if (sel == N_SETS + 2) {
+            clear_screen();
+            print_header();
+            if (!show_score_list()) return 0;       /* EOF */
+        } else if (sel == N_SETS + 3 && g_seq_avx512_avail) {
             /* Toggles directly, the redraw shows the new width in the
              * menu entry and in the Build line of the system block. */
             seq_kernels_use(g_seq_avx512 <= 0);
@@ -5522,16 +5533,28 @@ static int menu_loop(size_t max_mb, const CacheInfo *cache, const Topology *topo
  * (clear_screen()), so this prompt is the last moment to read or
  * screenshot them; the CSV files keep them either way. Reads up to the
  * end of the line, so overlong input doesn't spill into the menu as a
- * selection. Return value: 1 = back to the menu, 0 = EOF. */
-static int wait_return_to_menu(void) {
+ * selection. offer_list (after a Benchmark): S + Enter appends the
+ * list of known systems below the result and asks again - the result
+ * itself stays free of it for a screenshot. Return value: 1 = back to
+ * the menu, 0 = EOF. */
+static int wait_return_to_menu(int offer_list) {
     char line[64];
-    printf(BOLD YELLOW "\n  Press Enter to return to the menu" RESET
-           GRAY "  (Ctrl+C exits)" RESET);
-    fflush(stdout);
-    do {
+    for (;;) {
+        printf(BOLD YELLOW "\n  Press Enter to return to the menu" RESET GRAY "%s" RESET,
+               offer_list ? "  (S + Enter: score list, Ctrl+C exits)" : "  (Ctrl+C exits)");
+        fflush(stdout);
         if (!fgets(line, sizeof(line), stdin)) return 0;
-    } while (!strchr(line, '\n'));
-    return 1;
+        const char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        int show = offer_list && (*p == 's' || *p == 'S');
+        while (!strchr(line, '\n'))
+            if (!fgets(line, sizeof(line), stdin)) return 0;
+        if (!show) return 1;
+        offer_list = 0;                         /* shown once is enough */
+        printf("\n");
+        sep(0, 80);
+        print_score_list();
+    }
 }
 
 /* ─── Summary block ───────────────────────────────────────────────────
@@ -6216,53 +6239,60 @@ static void last_run_find(LastRuns *lr) {
 #endif
 }
 
-/* Comparison below the score, in two parts. On top the own system in a
- * block of its own - sorted into the list it had to be searched for -
- * with the last Benchmarks of this machine (last_run_find()) and the
- * change to the newest of them, so a tuning step shows as a number. Below the known
- * systems of this score version, highest first. Left out when there is
- * no score. Both parts fit 80 columns. */
+/* Comparison below the score: the own system in a block of its own -
+ * sorted into a list it had to be searched for - with the last
+ * Benchmarks of this machine (last_run_find()) and the change to the
+ * newest of them, so a tuning step shows as a number. The list of known
+ * systems is not part of it: it took half a screen and pushed the result
+ * out of a screenshot. It is shown on demand instead (print_score_list():
+ * S at the return prompt after a Benchmark, menu entry Score List).
+ * Fits 80 columns. */
 enum { CMP_W_LABEL = 14, CMP_W_DELTA = 8 };
 
-static void print_score_compare(const BenchScore *bs) {
-    if (!(bs->total > 0)) return;
-    LastRuns lr;
-    last_run_find(&lr);
-    const char *gcol[2] = { ORANGE, CYAN };
-    const char *own_col = bs->unofficial[0] ? YELLOW : GREEN;
-
+static void print_score_own_head(void) {
     printf(BOLD WHITE "  Comparison" RESET GRAY
-           "   score version %d, default setup (RAM profile) unless noted\n" RESET,
+           "   score version %d, earlier Benchmarks of this CPU\n" RESET,
            SCORE_VERSION);
+}
+
+/* The own rows: bs == NULL (menu entry, no run) shows only the last
+ * runs, without the "This system" row and the change column. */
+static void print_score_own(const BenchScore *bs, const LastRuns *lr) {
+    const char *gcol[2] = { ORANGE, CYAN };
+    int delta = bs && lr->n;
+
     printf(BOLD WHITE "  %-*s%5s  " RESET ORANGE "%5s  " RESET CYAN "%5s" RESET,
            CMP_W_LABEL, "", "Score", "DRAM", "Cache");
-    if (lr.n) {
+    if (delta) {
         printf("%*s", 5, "");
         print_group_rule("Change to last run", 3 * CMP_W_DELTA - 2);
     }
     printf("\n");
 
-    printf(BOLD "  %s%-*s%5.0f  " RESET, own_col, CMP_W_LABEL, "This system", bs->total);
-    for (int g = 0; g < 2; g++) {
-        if (bs->group[g] > 0) printf(BOLD "%s%5.0f  " RESET, gcol[g], bs->group[g]);
-        else                  printf(GRAY "%5s  " RESET, "-");
-    }
-    if (lr.n) {
-        printf("%*s", 1, "");
-        double now[3]  = { bs->total, bs->group[0], bs->group[1] };
-        double last[3] = { lr.r[0].total, lr.r[0].group[0], lr.r[0].group[1] };
-        const char *dcol[3] = { own_col, ORANGE, CYAN };
-        for (int i = 0; i < 3; i++) {
-            if (now[i] > 0 && last[i] > 0)
-                printf("%s%+*.0f" RESET, dcol[i], CMP_W_DELTA, floor(now[i] + 0.5) - floor(last[i] + 0.5));
-            else
-                printf(GRAY "%*s" RESET, CMP_W_DELTA, "-");
+    if (bs) {
+        const char *own_col = bs->unofficial[0] ? YELLOW : GREEN;
+        printf(BOLD "  %s%-*s%5.0f  " RESET, own_col, CMP_W_LABEL, "This system", bs->total);
+        for (int g = 0; g < 2; g++) {
+            if (bs->group[g] > 0) printf(BOLD "%s%5.0f  " RESET, gcol[g], bs->group[g]);
+            else                  printf(GRAY "%5s  " RESET, "-");
         }
+        if (delta) {
+            printf("%*s", 1, "");
+            double now[3]  = { bs->total, bs->group[0], bs->group[1] };
+            double last[3] = { lr->r[0].total, lr->r[0].group[0], lr->r[0].group[1] };
+            const char *dcol[3] = { own_col, ORANGE, CYAN };
+            for (int i = 0; i < 3; i++) {
+                if (now[i] > 0 && last[i] > 0)
+                    printf("%s%+*.0f" RESET, dcol[i], CMP_W_DELTA, floor(now[i] + 0.5) - floor(last[i] + 0.5));
+                else
+                    printf(GRAY "%*s" RESET, CMP_W_DELTA, "-");
+            }
+        }
+        printf("%s\n", bs->unofficial[0] ? YELLOW "   unofficial" RESET : "");
     }
-    printf("%s\n", bs->unofficial[0] ? YELLOW "   unofficial" RESET : "");
 
-    for (int k = 0; k < lr.n; k++) {
-        const LastRun *e = &lr.r[k];
+    for (int k = 0; k < lr->n; k++) {
+        const LastRun *e = &lr->r[k];
         printf(GRAY "  %-*s" RESET "%5.0f  ", CMP_W_LABEL, k ? "" : "Last runs", e->total);
         for (int g = 0; g < 2; g++) {
             if (e->group[g] > 0) printf("%s%5.0f  " RESET, gcol[g], e->group[g]);
@@ -6271,20 +6301,39 @@ static void print_score_compare(const BenchScore *bs) {
         printf(GRAY "   %s" RESET "%s\n", e->when,
                e->official ? "" : YELLOW "   unofficial" RESET);
     }
-    if (lr.n == 0) {
+    if (lr->n == 0) {
         printf(GRAY "  %-*s" "no earlier Benchmark of this CPU in " LOG_DIR_SUMMARY "\n" RESET,
                CMP_W_LABEL, "Last runs");
     }
+}
 
+/* Comparison block below the score of a run. Left out without a score. */
+static void print_score_compare(const BenchScore *bs) {
+    if (!(bs->total > 0)) return;
+    LastRuns lr;
+    last_run_find(&lr);
+    print_score_own_head();
+    print_score_own(bs, &lr);
+    sep(0, 80);
+}
+
+/* The known systems of this score version, highest first, ends with a
+ * separator. */
+static void print_score_list(void) {
+    printf(BOLD WHITE "  Score List" RESET GRAY
+           "   score version %d, default setup (RAM profile) unless noted\n" RESET,
+           SCORE_VERSION);
     int idx[N_SCORE_SYSTEMS], n = 0;
     for (int i = 0; i < N_SCORE_SYSTEMS; i++)
         if (score_systems[i].version == SCORE_VERSION) idx[n++] = i;
-    if (n > 0) {
+    if (n == 0) {
+        printf(GRAY "  no known systems for this score version\n" RESET);
+    } else {
         for (int i = 1; i < n; i++)        /* insertion sort, descending */
             for (int j = i; j > 0 && score_systems[idx[j]].score > score_systems[idx[j - 1]].score; j--) {
                 int t = idx[j]; idx[j] = idx[j - 1]; idx[j - 1] = t;
             }
-        printf("\n" BOLD WHITE "  %5s  " RESET ORANGE "%5s  " RESET CYAN "%5s  " RESET
+        printf(BOLD WHITE "  %5s  " RESET ORANGE "%5s  " RESET CYAN "%5s  " RESET
                BOLD WHITE "%-9s%-25s%-8s%s\n" RESET,
                "Score", "DRAM", "Cache", "CPU", "Memory", "OS", "Note");
         for (int k = 0; k < n; k++) {
@@ -6295,6 +6344,21 @@ static void print_score_compare(const BenchScore *bs) {
         }
     }
     sep(0, 80);
+}
+
+/* Menu entry Score List: the comparison without a run - the last
+ * Benchmarks of this CPU from summary_logs/, then the known systems.
+ * Return value: 1 = back to the menu, 0 = EOF. */
+static int show_score_list(void) {
+    LastRuns lr;
+    last_run_find(&lr);
+    printf("\n");
+    sep(0, 80);
+    print_score_own_head();
+    print_score_own(NULL, &lr);
+    sep(0, 80);
+    print_score_list();
+    return wait_return_to_menu(0);
 }
 
 /* Score block below the summary: the loaded latency points and the R/W
@@ -7283,7 +7347,7 @@ int main(int argc, char *argv[]) {
 #endif
             return rc;
         }
-        if (!wait_return_to_menu()) break;          /* EOF */
+        if (!wait_return_to_menu(set == SET_BENCH)) break;   /* EOF */
     }
 #ifdef _WIN32
     win_pause_exit();

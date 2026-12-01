@@ -3,6 +3,23 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.10.1  -  Score-Liste auf Abruf
+--------------------------------------------------------------------------------
+  - Das Benchmark-Ergebnis zeigt unter dem Score nur noch den eigenen
+    Block mit den letzten drei Benchmarks dieser CPU; die Liste bekannter
+    Systeme steht nicht mehr darunter, das Ergebnis passt so kompakt auf
+    einen Screenshot.
+  - Die Liste gibt es auf Abruf: S + Enter an der Abfrage nach einem
+    Benchmark hängt sie unter dem Ergebnis an, der neue Menüpunkt [12]
+    Score List zeigt sie jederzeit ohne Lauf, zusammen mit den letzten
+    Benchmarks dieser CPU aus summary_logs/.
+  - Kernel Width rückt auf [13]; der immer vorhandene Punkt steht davor,
+    so bleibt die Nummerierung auf CPUs ohne AVX-512 lückenlos.
+  - Das Linux-Binary heißt RAMmler_v<Version>_linux: endet der Name auf
+    .1 bis .9, halten Dateimanager es für eine Handbuchseite und öffnen
+    es im Manpage-Betrachter.
+
+--------------------------------------------------------------------------------
 0.10.0  -  Benchmark mit RAMmler Score
 --------------------------------------------------------------------------------
   - Neues Testset [1] Benchmark (vorausgewählt, Standard für -y,
@@ -168,56 +185,7 @@
     würden mitgezählt.
 
 --------------------------------------------------------------------------------
-0.9.0  -  Random-Kernel je Cache-Ebene, getrennte DRAM-Punkte, Latenz-Kern
---------------------------------------------------------------------------------
-  - Random-Bandbreite misst jede Ebene mit einem eigenen Kernel fester
-    Kettenzahl: L2 mit allen Cursorn in Registern (Read 14, Write 13,
-    Copy 12 Ketten), L3 und DRAM mit 32 Ketten als Cursor-Array, Copy
-    auf allen Ebenen mit 12 Ketten in Registern. Ein einziger Kernel mit
-    16 Ketten und Kettenzahl als Laufzeitwert hielt die Cursor auf dem
-    Stack und war damit auf den Cache-Ebenen selbst die Grenze, sättigte
-    den L3 nicht und hing bei Copy am Store-Puffer. Die Uhr wird im L2
-    alle 8192, im L3 und DRAM alle 1024 Runden gelesen statt alle 32.
-  - Random zählt 64 Byte je Zugriff (Copy 128), also die Zeile, die
-    tatsächlich bewegt wird, statt der 8 Nutzbytes - die Werte sind
-    damit direkt mit den Sequential-Spalten vergleichbar. Das CSV führt
-    zusätzlich Zugriffe je Sekunde (`Macc/s`). L1 hat keine
-    Random-Spalten mehr: bei vorab bekannten Adressen liefert der L1
-    zufällige und fortlaufende Zugriffe gleich schnell, eine eigene
-    Random-Bandbreite gibt es dort nicht. In der Sweep-Tabelle bleibt
-    eine Zelle leer, solange der Anteil eines Kerns noch in dessen
-    eigenen L1 passt - je Kern geprüft, weil auf Hybrid-CPUs die E-Kerne
-    weniger tragen und einen kleineren L1 haben als die P-Kerne.
-  - Der DRAM-Punkt ist getrennt: Bandbreite bei 16x aggregiertem L3,
-    Latenz weiter bei 8x. Ein Puffer von 8x L3 wird zyklisch
-    durchlaufen und bezieht einen Teil jeder Runde noch aus dem Cache,
-    was Sequential Read und Write im DRAM um rund ein Zehntel anhob; die
-    Latenz bleibt bei 8x, weil sie mit der Puffergröße weiter steigt und
-    mit anderen Werkzeugen vergleichbar bleiben soll.
-  - Die Latenz läuft auf dem bestausgestatteten Kern der größten
-    L3-Domain (größter L2, dann L1, dann niedrigste CPU-Nummer) - auf
-    Hybrid-CPUs also auf einem P-Kern, unter Linux und Windows
-    demselben. L1 und L2 werden bei 75 % der Caches dieses Kerns
-    gemessen. Der Latenzpuffer wird einmal beim Start vor allen
-    Bandbreitenpuffern geholt und sein Anteil großer Seiten eigens
-    bestimmt, weil ein später geholter Puffer nur teilweise auf großen
-    Seiten landen kann; CPU, Größen und Seitenanteil stehen in der
-    Zusammenfassung und im CSV-Kopf.
-  - Neues Testset [10] Chain Sweep (`-s chains`): Random Read über 1 bis
-    64 Ketten je Thread an den L2-, L3- und DRAM-Punkten der
-    Zusammenfassung - die Reihe, aus der die festen Kettenzahlen
-    stammen, auf jeder Maschine nachmessbar. Eigenständiger Modus ohne
-    CSV; Thread Count liegt dadurch auf [11].
-  - Build: `make static` linkt gegen x86-64-v3-Bibliotheken aus
-    `toolchain/x86-64-v3/` (geholt mit `misc/static_libs.sh`), sofern
-    vorhanden, und bricht ab, wenn das Binary AVX-512 außerhalb zur
-    Laufzeit gewählter Varianten enthält - gegen eine für AVX-512
-    übersetzte System-libc gelinkt, startet ein statisches Binary auf
-    CPUs ohne AVX-512 nicht. `make verify` prüft zusätzlich, dass die
-    heiße Schleife der vier Registerkernel keinen Stack-Zugriff enthält.
-
---------------------------------------------------------------------------------
- Ältere Versionen (0.8.6 abwärts bis v1.0): siehe GitHub Releases,
+ Ältere Versionen (0.9.0 abwärts bis v1.0): siehe GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - dort trägt jede Version
  seit v1.0 die vollständigen Notes dieses Changelogs.
 --------------------------------------------------------------------------------
