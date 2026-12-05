@@ -26,10 +26,8 @@ CSV format, measurement method, known limitations, build) is in
 ## Support
 
 RAMmler is free and open source. If you find it useful, you can support
-its development on [Ko-fi](https://ko-fi.com/jaffech). This is entirely
-voluntary; all features are available either way.
-
-<a href="https://ko-fi.com/jaffech"><img src="https://storage.ko-fi.com/cdn/kofi2.png?v=6" alt="Support RAMmler on Ko-fi" height="36"></a>
+its development: <a href="https://ko-fi.com/jaffech"><img src="https://storage.ko-fi.com/cdn/kofi2.png?v=6" alt="Support RAMmler on Ko-fi" height="36" align="absmiddle"></a><br>
+This is entirely voluntary; all features are available either way.
 
 ## Usage
 

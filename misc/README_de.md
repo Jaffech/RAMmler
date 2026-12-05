@@ -25,10 +25,8 @@ Detail, CSV-Format, Messmethode, bekannte Einschränkungen, Build) steht in
 ## Unterstützen
 
 RAMmler ist kostenlos und quelloffen. Wenn dir das Programm nützt, kannst du
-die Entwicklung über [Ko-fi](https://ko-fi.com/jaffech) unterstützen. Das ist
-völlig freiwillig; alle Funktionen stehen so oder so zur Verfügung.
-
-<a href="https://ko-fi.com/jaffech"><img src="https://storage.ko-fi.com/cdn/kofi2.png?v=6" alt="RAMmler auf Ko-fi unterstützen" height="36"></a>
+die Entwicklung unterstützen: <a href="https://ko-fi.com/jaffech"><img src="https://storage.ko-fi.com/cdn/kofi2.png?v=6" alt="RAMmler auf Ko-fi unterstützen" height="36" align="absmiddle"></a><br>
+Das ist völlig freiwillig; alle Funktionen stehen so oder so zur Verfügung.
 
 ## Verwendung
 
