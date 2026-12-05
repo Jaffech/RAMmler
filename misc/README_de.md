@@ -565,6 +565,12 @@ einem Single-Thread-Lauf lässt sich zusätzlich der Kern festlegen
 sudo taskset -c 0 ./RAMmler -t 1
 ```
 
+## Unterstützen
+
+RAMmler ist kostenlos und quelloffen. Wenn dir das Programm nützt, kannst du
+die Entwicklung über [Ko-fi](https://ko-fi.com/jaffech) unterstützen. Das ist
+völlig freiwillig; alle Funktionen stehen so oder so zur Verfügung.
+
 ## Lizenz
 
 RAMmler steht unter der Apache-Lizenz 2.0. Der vollständige Text liegt im

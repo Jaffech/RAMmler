@@ -531,6 +531,12 @@ worker is pinned by default):
 sudo taskset -c 0 ./RAMmler -t 1
 ```
 
+## Support
+
+RAMmler is free and open source. If you find it useful, you can support
+its development on [Ko-fi](https://ko-fi.com/jaffech). This is entirely
+voluntary; all features are available either way.
+
 ## License
 
 RAMmler is released under the Apache License 2.0. The full text is in
