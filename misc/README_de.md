@@ -3,6 +3,9 @@
 <p align="center">
   <img src="../assets/RAMmler_logo.png" alt="RAMmler Logo" width="500">
 </p>
+<p align="center">
+  <a href="https://ko-fi.com/jaffech"><img src="https://storage.ko-fi.com/cdn/kofi2.png?v=6" alt="RAMmler auf Ko-fi unterstützen" height="36"></a>
+</p>
 
 RAM-Bandbreiten- und Latenz-Benchmark für Linux und Windows, im Stil von
 AIDA64: Sequential- und Random-Bandbreite (Read/Write/Copy) von 16 KiB bis
@@ -34,8 +37,15 @@ RAMmler_v<version>_linux    (Linux: chmod +x, dann in einem Terminal starten,
                              z.B. Rechtsklick -> "In Konsole öffnen")
 ```
 
-Das Linux-Binary ist voll statisch und hat keine Abhängigkeiten. Alles
-wird im Menü des Programms eingestellt:
+Das Linux-Binary ist voll statisch und hat keine Abhängigkeiten. Die
+Binaries sind nicht signiert: Beim ersten Start warnt Windows SmartScreen
+womöglich ("Weitere Informationen" -> "Trotzdem ausführen"), und
+Defenders ML-Heuristik meldet unsignierte, statisch gelinkte
+MinGW-Builds vereinzelt als Trojaner (etwa `Trojan:Win32/Wacatac`). Das
+hängt am Hash der Datei, nicht an ihrem Code. Im Zweifel selbst aus den
+Quellen bauen ([Build](Details_de.md#build)).
+
+Alles wird im Menü des Programms eingestellt:
 
 ```
   Actual Testsettings
@@ -172,7 +182,10 @@ völlig freiwillig; alle Funktionen stehen so oder so zur Verfügung.
 RAMmler steht unter der Apache-Lizenz 2.0. Der vollständige Text liegt im
 Repository-Wurzelverzeichnis in `LICENSE`, der Copyright- und
 Attributionshinweis in `NOTICE`. Der Quellbaum bindet keinen
-Fremdcode ein.
+Fremdcode ein; die Windows-`.exe` enthält die MinGW-w64-Runtime, deren
+Lizenzhinweise in
+[`COPYING.MinGW-w64-runtime.txt`](COPYING.MinGW-w64-runtime.txt)
+stehen.
 
 ---
 

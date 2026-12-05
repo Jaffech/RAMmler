@@ -8,5 +8,10 @@
 // Beide Ressourcen werden von windres zu einer .o kompiliert und mit ins
 // Executable gelinkt - kein Einfluss auf den Linux-Build, komplett
 // optional/zusätzlich.
+// Dazu der Lizenztext der statisch gelinkten MinGW-w64-Runtime als
+// RCDATA-Ressource: dessen BSD-Bedingungen verlangen, die Hinweise jeder
+// weitergegebenen .exe beizulegen - so reisen sie mit der Datei selbst,
+// auch wenn sie ohne das Repo weitergegeben wird.
 IDI_ICON1 ICON "RAMmler.ico"
 1 24 "RAMmler.manifest"
+MINGW_LICENSE RCDATA "../misc/COPYING.MinGW-w64-runtime.txt"

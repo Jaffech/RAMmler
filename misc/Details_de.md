@@ -416,9 +416,11 @@ RAMmler <version>  -  RAM Bandwidth & Latency Benchmark
 
 ## Kommandozeilen-Optionen
 
-Optional - alles Folgende lässt sich auch im Menü einstellen. Die Optionen
-sind vor allem für Skriptläufe gedacht (unter Windows `RAMmler_v<version>.exe` statt
-`./RAMmler`); sie lassen sich frei kombinieren, z.B. `-fast 1024`.
+Optional - Test-Set (`-s`), Threadzahl (`-t`) und Kernel-Breite
+(`--avx2`) lassen sich auch im Menü einstellen; Puffergröße, `-fast`,
+`-y`, `--nolog` und `--nopin` gibt es nur als Option. Sie sind vor allem
+für Skriptläufe gedacht (unter Windows `RAMmler_v<version>.exe` statt
+`./RAMmler`) und lassen sich frei kombinieren, z.B. `-fast 1024`.
 
 ```bash
 ./RAMmler                   # interaktives Menü

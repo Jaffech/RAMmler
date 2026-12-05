@@ -1,6 +1,9 @@
 <p align="center">
   <img src="assets/RAMmler_logo.png" alt="RAMmler Logo" width="500">
 </p>
+<p align="center">
+  <a href="https://ko-fi.com/jaffech"><img src="https://storage.ko-fi.com/cdn/kofi2.png?v=6" alt="Support RAMmler on Ko-fi" height="36"></a>
+</p>
 
 
 # RAMmler
@@ -35,8 +38,15 @@ RAMmler_v<version>_linux    (Linux: chmod +x, then run it in a terminal,
                              e.g. right-click -> "Open in Console")
 ```
 
-The Linux binary is fully static and has no dependencies. Everything is
-set in the program's menu:
+The Linux binary is fully static and has no dependencies. The binaries
+are not code-signed: on first start Windows SmartScreen may warn ("More
+info" -> "Run anyway"), and Defender's machine-learning heuristic now and
+then flags unsigned, statically linked MinGW builds as a trojan (e.g.
+`Trojan:Win32/Wacatac`). That depends on the file's hash, not on its
+code. If in doubt, build it yourself from the source
+([Build](misc/Details.md#build)).
+
+Everything is set in the program's menu:
 
 ```
   Actual Testsettings
@@ -165,7 +175,10 @@ voluntary; all features are available either way.
 
 RAMmler is released under the Apache License 2.0. The full text is in
 [`LICENSE`](LICENSE); the copyright and attribution notice is in
-[`NOTICE`](NOTICE). The source tree bundles no third-party code.
+[`NOTICE`](NOTICE). The source tree bundles no third-party code; the
+Windows executable contains the MinGW-w64 runtime, whose licence notices
+are in
+[`misc/COPYING.MinGW-w64-runtime.txt`](misc/COPYING.MinGW-w64-runtime.txt).
 
 ---
 

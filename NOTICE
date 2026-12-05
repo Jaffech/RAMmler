@@ -10,10 +10,11 @@ the privilege calls used to acquire large pages (OpenProcessToken /
 AdjustTokenPrivileges) and is statically linked against the MinGW-w64 runtime,
 which is distributed under its own permissive terms (mostly public domain and
 BSD-style, with the MinGW-w64 winpthreads component under the zlib/libpng
-licence).
+licence). Its copyright and licence notices, which apply to every distributed
+Windows executable, are reproduced in misc/COPYING.MinGW-w64-runtime.txt.
 
-The Linux release binary (RAMmler_v<version>) is statically linked against the
-GNU C Library (glibc, including libm) and libgcc, taken from the x86-64-v3
+The Linux release binary (RAMmler_v<version>_linux) is statically linked against
+the GNU C Library (glibc, including libm) and libgcc, taken from the x86-64-v3
 packages of CachyOS (fetched by misc/static_libs.sh). glibc is licensed under
 the GNU Lesser General Public License, version 2.1 or later; its source code is
 available at https://sourceware.org/glibc/ and from the CachyOS package

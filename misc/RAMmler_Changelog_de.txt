@@ -3,6 +3,18 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.10.2  -  Lizenzhinweise für das Windows-Binary
+--------------------------------------------------------------------------------
+  - Die Windows-.exe trägt die Lizenzhinweise der MinGW-w64-Runtime als
+    Ressource; deren BSD-Bedingungen verlangen sie bei jedem Binary. Die
+    Datei misc/COPYING.MinGW-w64-runtime.txt hängt zusätzlich an jedem
+    Release, NOTICE verweist darauf.
+  - README: Ko-fi-Button unter dem Logo, Hinweis auf SmartScreen- und
+    Defender-Warnungen bei den unsignierten Binaries.
+  - Messcode unverändert: Werte und Score (Version 1) bleiben mit 0.10.1
+    vergleichbar.
+
+--------------------------------------------------------------------------------
 0.10.1  -  Score-Liste auf Abruf
 --------------------------------------------------------------------------------
   - Das Benchmark-Ergebnis zeigt unter dem Score nur noch den eigenen
@@ -168,24 +180,7 @@
     nicht ausgerichteten Stack entsteht (Linux und .exe).
 
 --------------------------------------------------------------------------------
-0.9.1  -  Zurück ins Menü nach jedem Lauf
---------------------------------------------------------------------------------
-  - Nach einem Lauf kehrt RAMmler ins Menü zurück, sobald Enter
-    gedrückt wird, statt sich zu beenden - Test-Set und Threadzahl
-    bleiben wie zuletzt gewählt, mehrere Messungen brauchen keinen
-    Neustart mehr. Ctrl+C oder EOF beenden; -y bleibt ein Einzellauf mit
-    dessen Exit-Code, damit Skripte nicht im Menü hängen bleiben.
-  - Der Messlauf ist eine eigene Funktion, die alle Puffer selbst holt
-    und wieder freigibt; Cache, Topologie und DRAM-Punkte werden nur
-    einmal beim Start bestimmt.
-  - Der Seitenmodus wird vor jedem Lauf zurückgesetzt und der Anteil
-    großer Seiten nur aus dem bestimmt, was dieser Lauf hinzugeholt hat -
-    sonst bliebe ein einmaliger 4-KiB-Fallback für alle folgenden Läufe
-    stehen, und Reste früherer Läufe (z. B. gecachte Thread-Stacks)
-    würden mitgezählt.
-
---------------------------------------------------------------------------------
- Ältere Versionen (0.9.0 abwärts bis v1.0): siehe GitHub Releases,
+ Ältere Versionen (0.9.1 abwärts bis v1.0): siehe GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - dort trägt jede Version
  seit v1.0 die vollständigen Notes dieses Changelogs.
 --------------------------------------------------------------------------------

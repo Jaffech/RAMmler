@@ -3,6 +3,18 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.10.2  -  Licence notices for the Windows binary
+--------------------------------------------------------------------------------
+  - The Windows executable carries the MinGW-w64 runtime licence notices
+    as a resource; their BSD terms require them with every binary. The
+    file misc/COPYING.MinGW-w64-runtime.txt is also attached to every
+    release, NOTICE points to it.
+  - README: Ko-fi button below the logo, note on SmartScreen and
+    Defender warnings for the unsigned binaries.
+  - Measurement code unchanged: figures and score (version 1) remain
+    comparable with 0.10.1.
+
+--------------------------------------------------------------------------------
 0.10.1  -  Score list on demand
 --------------------------------------------------------------------------------
   - Below the score, the Benchmark result now shows only the own block
@@ -161,23 +173,7 @@
     stack (Linux and .exe).
 
 --------------------------------------------------------------------------------
-0.9.1  -  Back to the menu after every run
---------------------------------------------------------------------------------
-  - After a run RAMmler returns to the menu once Enter is pressed
-    instead of exiting - test set and thread count stay as last chosen,
-    several measurements no longer need a restart. Ctrl+C or EOF exit;
-    -y stays a single run with that run's exit code, so scripts don't
-    end up waiting in the menu.
-  - The measurement run is a function of its own that allocates and
-    frees all its buffers; caches, topology and DRAM points are
-    determined once at startup.
-  - The page mode is reset before every run, and the large-page share
-    is rated only on what this run added - otherwise a single 4-KiB
-    fallback would stick for all following runs, and leftovers of
-    earlier runs (e.g. cached thread stacks) would be counted along.
-
---------------------------------------------------------------------------------
- Older versions (0.9.0 down to v1.0): see GitHub Releases,
+ Older versions (0.9.1 down to v1.0): see GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - every version since v1.0
  carries this changelog's full notes there.
 --------------------------------------------------------------------------------

@@ -65,6 +65,7 @@ ASSETS_DIR   := assets
 WIN_RC       := $(ASSETS_DIR)/RAMmler.rc
 WIN_ICO      := $(ASSETS_DIR)/RAMmler.ico
 WIN_MANIFEST := $(ASSETS_DIR)/RAMmler.manifest
+WIN_LICENSE  := misc/COPYING.MinGW-w64-runtime.txt
 WIN_RES      := RAMmler_res.o
 
 # Linux-Verteilbinary: voll statisch, keine Laufzeitabhaengigkeit, ein
@@ -262,7 +263,7 @@ verify: $(TARGET)
 	  && x86_64-w64-mingw32-objdump -d --no-show-raw-insn $(WIN_FULL) | awk "$$SEQ512_AWK"; \
 	fi
 
-$(WIN_RES): $(WIN_RC) $(WIN_ICO) $(WIN_MANIFEST)
+$(WIN_RES): $(WIN_RC) $(WIN_ICO) $(WIN_MANIFEST) $(WIN_LICENSE)
 	$(WIN_WINDRES) $(WIN_RC) -O coff -o $(WIN_RES)
 
 windows: $(SRC) $(WIN_RES)
