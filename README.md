@@ -151,34 +151,9 @@ and test settings. `--nolog` disables them. Format:
 
 ## Command-Line Options
 
-Optional - everything below can also be set in the menu. The options are
-mainly useful for scripted runs (use `RAMmler_v<version>.exe` instead of `./RAMmler`
-on Windows); they combine freely, e.g. `-fast 1024`.
-
-```bash
-./RAMmler                   # interactive menu
-./RAMmler 1024              # max. 1 GiB buffer (e.g. when free RAM is limited)
-./RAMmler -fast             # faster run, 0.5s instead of 1.5s per test
-./RAMmler -y                # skip the menu, start immediately (for scripts)
-./RAMmler -s rnd            # pre-select a test set (bench/seq/rnd/lat/dram/sum/sum5/loadlat/rwmix/chains), menu still shows
-./RAMmler -y -s rnd         # fully automated Random Test run, no interaction
-./RAMmler -s dram           # DRAM range only: last L3 point + all DRAM sizes
-./RAMmler -s bench          # Benchmark: RAMmler Score from summary x3 + loaded latency
-./RAMmler -s sum            # summary block only, no sweep table or latency curve
-./RAMmler -s sum5           # summary block, repeated 5x back-to-back
-./RAMmler -s loadlat        # pointer-chasing latency under background memory load (DRAM + L3)
-./RAMmler -s rwmix          # sequential DRAM bandwidth at fixed read/write ratios
-./RAMmler -s chains         # random read over the chain count (L2, L3, DRAM)
-./RAMmler -t 1              # single-threaded (comparison/reference)
-./RAMmler -t 8              # fixed thread count instead of auto-detection
-./RAMmler --nolog           # do not write CSV log files
-./RAMmler --nopin           # do not pin worker threads to cores
-./RAMmler --avx2            # start with AVX2 sequential kernels even on CPUs with AVX-512
-```
-
-`-y`/`--yes` skips the menu entirely and starts with the test set given
-via `-s`/`--set` (default `bench`); the program exits after that single run
-instead of returning to the menu.
+A normal run is set up entirely in the menu. For scripted runs (`-y`,
+`-s <set>`, `-t <threads>`, buffer size, `--nolog`, ...) see
+[Command-line options](misc/Details.md#command-line-options).
 
 ## Support
 

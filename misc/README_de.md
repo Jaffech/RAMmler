@@ -157,34 +157,9 @@ Testeinstellungen. `--nolog` schaltet sie ab. Format:
 
 ## Kommandozeilen-Optionen
 
-Optional - alles Folgende lässt sich auch im Menü einstellen. Die Optionen
-sind vor allem für Skriptläufe gedacht (unter Windows `RAMmler_v<version>.exe` statt
-`./RAMmler`); sie lassen sich frei kombinieren, z.B. `-fast 1024`.
-
-```bash
-./RAMmler                   # interaktives Menü
-./RAMmler 1024              # max. 1 GiB Puffer (z.B. bei wenig freiem RAM)
-./RAMmler -fast             # schneller Durchlauf, 0.5s statt 1.5s pro Test
-./RAMmler -y                # Menü überspringen, direkt starten (für Skripte)
-./RAMmler -s rnd            # Test-Set vorwählen (bench/seq/rnd/lat/dram/sum/sum5/loadlat/rwmix/chains), Menü erscheint trotzdem
-./RAMmler -y -s rnd         # vollautomatischer Random-Test-Lauf ohne Interaktion
-./RAMmler -s dram           # nur DRAM-Bereich: letzter L3-Punkt + alle DRAM-Größen
-./RAMmler -s bench          # Benchmark: RAMmler Score aus Zusammenfassung x3 + Loaded Latency
-./RAMmler -s sum            # nur Zusammenfassung, keine Sweep-Tabelle/Latenzkurve
-./RAMmler -s sum5           # Zusammenfassung, 5x hintereinander
-./RAMmler -s loadlat        # Pointer-Chasing-Latenz unter Hintergrundlast (DRAM + L3)
-./RAMmler -s rwmix          # sequentielle DRAM-Bandbreite bei festen Lese/Schreib-Verhältnissen
-./RAMmler -s chains         # Random Read über die Kettenzahl (L2, L3, DRAM)
-./RAMmler -t 1              # single-threaded (Vergleich/Referenz)
-./RAMmler -t 8              # feste Thread-Anzahl statt Auto-Erkennung
-./RAMmler --nolog           # keine CSV-Logdateien schreiben
-./RAMmler --nopin           # Worker-Threads nicht auf Kerne pinnen
-./RAMmler --avx2            # mit AVX2-Sequential-Kernel starten, auch auf CPUs mit AVX-512
-```
-
-`-y`/`--yes` überspringt das Menü komplett und startet direkt mit dem per
-`-s`/`--set` vorgewählten Test-Set (Default `bench`); nach diesem einen Lauf
-endet das Programm, statt ins Menü zurückzukehren.
+Ein normaler Lauf wird ganz im Menü eingestellt. Für Skriptläufe (`-y`,
+`-s <Set>`, `-t <Threads>`, Puffergröße, `--nolog`, ...) siehe
+[Kommandozeilen-Optionen](Details_de.md#kommandozeilen-optionen).
 
 ## Unterstützen
 
