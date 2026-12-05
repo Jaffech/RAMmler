@@ -1,9 +1,6 @@
 <p align="center">
   <img src="assets/RAMmler_logo.png" alt="RAMmler Logo" width="500">
 </p>
-<p align="center">
-  <a href="https://ko-fi.com/jaffech"><img src="https://storage.ko-fi.com/cdn/kofi2.png?v=6" alt="Support RAMmler on Ko-fi" height="36"></a>
-</p>
 
 
 # RAMmler
@@ -25,6 +22,14 @@ CSV format, measurement method, known limitations, build) is in
 > semantics (the changelog says what changed and why). Figures are
 > **not** comparable across a minor version boundary unless the changelog
 > entry says otherwise.
+
+## Support
+
+RAMmler is free and open source. If you find it useful, you can support
+its development on [Ko-fi](https://ko-fi.com/jaffech). This is entirely
+voluntary; all features are available either way.
+
+<a href="https://ko-fi.com/jaffech"><img src="https://storage.ko-fi.com/cdn/kofi2.png?v=6" alt="Support RAMmler on Ko-fi" height="36"></a>
 
 ## Usage
 
@@ -164,12 +169,6 @@ and test settings. `--nolog` disables them. Format:
 A normal run is set up entirely in the menu. For scripted runs (`-y`,
 `-s <set>`, `-t <threads>`, buffer size, `--nolog`, ...) see
 [Command-line options](misc/Details.md#command-line-options).
-
-## Support
-
-RAMmler is free and open source. If you find it useful, you can support
-its development on [Ko-fi](https://ko-fi.com/jaffech). This is entirely
-voluntary; all features are available either way.
 
 ## License
 

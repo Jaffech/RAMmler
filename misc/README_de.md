@@ -3,9 +3,6 @@
 <p align="center">
   <img src="../assets/RAMmler_logo.png" alt="RAMmler Logo" width="500">
 </p>
-<p align="center">
-  <a href="https://ko-fi.com/jaffech"><img src="https://storage.ko-fi.com/cdn/kofi2.png?v=6" alt="RAMmler auf Ko-fi unterstützen" height="36"></a>
-</p>
 
 RAM-Bandbreiten- und Latenz-Benchmark für Linux und Windows, im Stil von
 AIDA64: Sequential- und Random-Bandbreite (Read/Write/Copy) von 16 KiB bis
@@ -24,6 +21,14 @@ Detail, CSV-Format, Messmethode, bekannte Einschränkungen, Build) steht in
 > Mess-Semantik ändern (der Changelog nennt, was sich geändert hat und
 > warum). Werte sind über eine Minor-Versionsgrenze hinweg **nicht**
 > vergleichbar, sofern der Changelog-Eintrag nichts anderes sagt.
+
+## Unterstützen
+
+RAMmler ist kostenlos und quelloffen. Wenn dir das Programm nützt, kannst du
+die Entwicklung über [Ko-fi](https://ko-fi.com/jaffech) unterstützen. Das ist
+völlig freiwillig; alle Funktionen stehen so oder so zur Verfügung.
+
+<a href="https://ko-fi.com/jaffech"><img src="https://storage.ko-fi.com/cdn/kofi2.png?v=6" alt="RAMmler auf Ko-fi unterstützen" height="36"></a>
 
 ## Verwendung
 
@@ -170,12 +175,6 @@ Testeinstellungen. `--nolog` schaltet sie ab. Format:
 Ein normaler Lauf wird ganz im Menü eingestellt. Für Skriptläufe (`-y`,
 `-s <Set>`, `-t <Threads>`, Puffergröße, `--nolog`, ...) siehe
 [Kommandozeilen-Optionen](Details_de.md#kommandozeilen-optionen).
-
-## Unterstützen
-
-RAMmler ist kostenlos und quelloffen. Wenn dir das Programm nützt, kannst du
-die Entwicklung über [Ko-fi](https://ko-fi.com/jaffech) unterstützen. Das ist
-völlig freiwillig; alle Funktionen stehen so oder so zur Verfügung.
 
 ## Lizenz
 
