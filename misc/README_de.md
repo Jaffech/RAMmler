@@ -4,6 +4,8 @@
   <img src="../assets/RAMmler_logo.png" alt="RAMmler Logo" width="500">
 </p>
 
+*English version: [README.md](../README.md)*
+
 RAM-Bandbreiten- und Latenz-Benchmark für Linux und Windows, im Stil von
 AIDA64: Sequential- und Random-Bandbreite (Read/Write/Copy) von 16 KiB bis
 2 GiB, eine Latenz-Kurve per Pointer-Chasing und eine Zusammenfassung je

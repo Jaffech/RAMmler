@@ -5,6 +5,8 @@
 
 # RAMmler
 
+*Deutsche Version: [misc/README_de.md](misc/README_de.md)*
+
 RAM bandwidth and latency benchmark for Linux and Windows, in the style of
 AIDA64: sequential and random bandwidth (read/write/copy) from 16 KiB to
 2 GiB, a latency curve via pointer chasing, and a summary per cache level
