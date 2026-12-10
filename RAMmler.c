@@ -1,5 +1,5 @@
 /*
- * RAMmler 0.10.2 - RAM Bandwidth & Latency Benchmark
+ * RAMmler 0.10.3 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy across all test sizes
  *
  * Copyright 2026 Jaffech
@@ -54,7 +54,7 @@
  * as a literal in three places (header, CSV); a version bump that
  * misses one spot would otherwise only surface later, when comparing
  * two runs, not at build time. */
-#define RAMMLER_VERSION "0.10.2"
+#define RAMMLER_VERSION "0.10.3"
 #define BENCH_SEC_DEFAULT  1.5
 static double BENCH_SEC = 1.5;
 #define KB              (1024ULL)
@@ -6293,12 +6293,13 @@ static void print_score_own(const BenchScore *bs, const LastRuns *lr) {
 
     for (int k = 0; k < lr->n; k++) {
         const LastRun *e = &lr->r[k];
-        printf(GRAY "  %-*s" RESET "%5.0f  ", CMP_W_LABEL, k ? "" : "Last runs", e->total);
+        /* All gray: the own run above stays the only colored row. */
+        printf(GRAY "  %-*s%5.0f  ", CMP_W_LABEL, k ? "" : "Last runs", e->total);
         for (int g = 0; g < 2; g++) {
-            if (e->group[g] > 0) printf("%s%5.0f  " RESET, gcol[g], e->group[g]);
-            else                 printf(GRAY "%5s  " RESET, "-");
+            if (e->group[g] > 0) printf("%5.0f  ", e->group[g]);
+            else                 printf("%5s  ", "-");
         }
-        printf(GRAY "   %s" RESET "%s\n", e->when,
+        printf("   %s" RESET "%s\n", e->when,
                e->official ? "" : YELLOW "   unofficial" RESET);
     }
     if (lr->n == 0) {

@@ -3,6 +3,17 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.10.3  -  Frühere Läufe im Vergleich grau
+--------------------------------------------------------------------------------
+  - Im Vergleichsblock unter dem Score stehen die Zeilen "Last runs"
+    vollständig in Grau, auch Score, DRAM und Cache. Farbig bleibt nur
+    die Zeile des aktuellen Laufs mit der Abweichung zum letzten, so
+    hebt sich das Ergebnis des Laufs sofort ab.
+  - Gilt ebenso für den Menüpunkt Score List.
+  - Messcode unverändert: Werte und Score (Version 1) bleiben mit 0.10.2
+    vergleichbar.
+
+--------------------------------------------------------------------------------
 0.10.2  -  Lizenzhinweise für das Windows-Binary
 --------------------------------------------------------------------------------
   - Die Windows-.exe trägt die Lizenzhinweise der MinGW-w64-Runtime als
@@ -149,38 +160,7 @@
     Rahmenzeichen (├─/└─) statt "+-".
 
 --------------------------------------------------------------------------------
-0.9.2  -  AVX-512 für Sequential, Copy-Kernel misst den Cache
---------------------------------------------------------------------------------
-  - Sequential Read/Write/Copy laufen auf CPUs mit AVX-512 mit
-    512-Bit-Vektoren, sonst mit AVX2 - einmal beim Start gewählt, nach
-    CPU-Flags und Unterstützung durch das Betriebssystem. Mit
-    256-Bit-Loads lieferte der L1 eines Zen 5 nicht mehr als dessen L2
-    (zwei Loads je Takt sind 64 Byte, so viel gibt auch der L2 an den
-    L1): L1 Read lag gleichauf mit L2 Read, die L1-Zeile zeigte die
-    Befehlsbreite statt des Caches. L2, L3 und DRAM hängen nicht an der
-    Breite.
-  - Das Binary bleibt x86-64-v3 und startet weiter auf jeder AVX2-CPU;
-    nur die drei Sequential-Messfunktionen werden zusätzlich für AVX-512
-    übersetzt. Random, DRAM NT, R/W-Mix und die Hintergrundlast bleiben
-    einfach - dort entscheidet die Breite nichts.
-  - Der Menüpunkt [12] Kernel Width schaltet zwischen den Läufen
-    zwischen AVX-512 und AVX2 um, --avx2 startet mit AVX2 - für
-    Vergleiche mit CPUs ohne AVX-512 bei gleicher Breite. Der Eintrag
-    erscheint nur auf CPUs mit AVX-512. Die Build-Zeile in System-Block
-    und CSV nennt die verwendete Breite ("sequential kernels AVX-512"
-    bzw. "AVX-512 off").
-  - Der Copy-Kernel bewegt 128 Byte je Schleifendurchlauf statt eines
-    einzelnen 32-Byte-Paars. Mit einem Durchlauf je Takt war die
-    Schleife selbst auf 64 Byte gezählt je Takt und Kern begrenzt,
-    unterhalb dessen, was L1 und L2 liefern - L1 Copy lag dadurch unter
-    L2 Copy. Die innere Schleife wird vor der Vektorisierung vollständig
-    entrollt, die Zugriffsbreite folgt damit weiter dem Befehlssatz.
-  - make verify prüft zusätzlich, dass die AVX-512-Varianten
-    512-Bit-Register benutzen und kein ausgerichteter Zugriff auf einen
-    nicht ausgerichteten Stack entsteht (Linux und .exe).
-
---------------------------------------------------------------------------------
- Ältere Versionen (0.9.1 abwärts bis v1.0): siehe GitHub Releases,
+ Ältere Versionen (0.9.2 abwärts bis v1.0): siehe GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - dort trägt jede Version
  seit v1.0 die vollständigen Notes dieses Changelogs.
 --------------------------------------------------------------------------------
