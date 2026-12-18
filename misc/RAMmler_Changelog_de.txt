@@ -3,6 +3,33 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.10.4  -  L3 unabhängig von der Lage der großen Seiten
+--------------------------------------------------------------------------------
+  - L3-Punkte laufen auf Seiten, die gleichmäßig über die Seitenfarben
+    des L3 verteilt sind (Weg / Seite, auf 96 MiB V-Cache drei). Seiten
+    einer Farbe nutzen nur ein Drittel des Caches; nach einer
+    Speicher-Umwälzung (z. B. RAMpage) vergibt Windows große Seiten in
+    langen Läufen einer Farbe, die L3-Latenz lag dann bis zum Neustart
+    bei 30 statt 10 ns und der Cache-Score um ein Fünftel tiefer.
+  - Dafür ordnet RAMmler seine Seiten einmal je Lauf per
+    Verdrängungstest den Farben zu (unter einer Sekunde, nur bei großen
+    Seiten und ganzzahligem Weg / Seite ab zwei). Die Latenzkette läuft
+    über abwechselnde Farben, die Abschnitte der L3-Bandbreite liegen auf
+    danach gewählten Seiten; ebenso die L3-Größen von Tabellen und
+    Kurve, Loaded Latency und Chain Sweep.
+  - Die acht L3-Platzierungen sind eigene Seitensätze in den
+    Hauptpuffern statt zusätzlicher Puffer. Ein Hinweis unter der
+    Zusammenfassung und "L3 page colours" im CSV-Kopf nennen die
+    Sortierung, eine gelbe Warnung erscheint, wenn sie scheitert.
+  - -h/--help listet die Optionen. Falsche Kommandozeilen (unbekannte
+    Option, fehlender Wert nach -t/-s, ungültige Threadzahl oder
+    Puffergröße, auch "512abc") enden mit klarer Meldung und Exit-Code
+    1, statt still mit Puffergröße 0 oder automatischer Threadzahl
+    weiterzulaufen.
+  - Score bleibt Version 1: Bei gemischter Seitenlage misst RAMmler
+    dieselben Werte wie 0.10.3.
+
+--------------------------------------------------------------------------------
 0.10.3  -  Frühere Läufe im Vergleich grau
 --------------------------------------------------------------------------------
   - Im Vergleichsblock unter dem Score stehen die Zeilen "Last runs"
@@ -141,26 +168,7 @@
     weiterhin.
 
 --------------------------------------------------------------------------------
-0.9.3  -  Übersichtlichere Zusammenfassung, Summary x5 in einer Tabelle
---------------------------------------------------------------------------------
-  - Die Zusammenfassung passt in 80 Spalten: die Gruppenköpfe
-    "Sequential" und "Random" stehen über Read/Write/Copy, die Einheiten
-    einmal im Titel statt hinter jedem Wert, farbig ist nur noch der
-    Ebenenname. Die Erläuterungen darunter sind umbrochene Notizen statt
-    langer Klammerzeilen, die die Konsole mitten im Wort trennte.
-  - Summary x5 zeigt die fünf Läufe am Ende untereinander unter einem
-    gemeinsamen Kopf, System-Block und Notizen nur einmal; eine
-    Stabilitätswarnung nennt den betroffenen Lauf.
-  - Summary x5 schreibt eine einzige Datei
-    summary_logs/RAMmler_<Zeit>_x5.csv statt fünf Dateipaaren: die
-    Streuung je Lauf als eigener Block, die Zusammenfassungen als eine
-    Tabelle mit der Laufnummer als zusätzlicher Spalte ganz rechts. Die
-    übrigen Spalten stehen wie in den Einzeldateien.
-  - System-Block und Testeinstellungen zeichnen den Baum mit
-    Rahmenzeichen (├─/└─) statt "+-".
-
---------------------------------------------------------------------------------
- Ältere Versionen (0.9.2 abwärts bis v1.0): siehe GitHub Releases,
+ Ältere Versionen (0.9.3 abwärts bis v1.0): siehe GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - dort trägt jede Version
  seit v1.0 die vollständigen Notes dieses Changelogs.
 --------------------------------------------------------------------------------

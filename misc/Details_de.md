@@ -89,8 +89,8 @@ Trennzeichen `;` mit Dezimalkomma - die Kombination, die Excel und
 LibreOffice bei deutscher Gebietsschema-Einstellung ohne Import-Dialog
 direkt als Zahlen einlesen. Beide Dateien tragen denselben Kopfblock
 (CPU, Cache-Größen, Anzahl physischer Kerne, Seitenmodus, Latenz-CPU und
-Seitenmodus des Latenzpuffers, Pinning-Status, ISA-Level, Test-Set, Zeit
-je Test), damit die Zusammenfassung auch allein interpretierbar bleibt.
+Seitenmodus des Latenzpuffers, die L3-Seitenfarben, wo der L3 welche hat,
+Pinning-Status, ISA-Level, Test-Set, Zeit je Test), damit die Zusammenfassung auch allein interpretierbar bleibt.
 Nicht gemessene Werte stehen als leere Zelle, nicht als `n/a` oder `0`,
 damit die Spaltenstruktur über alle Test-Sets identisch bleibt. Die
 Random-Spalten stehen doppelt: in GB/s wie auf dem Bildschirm und als
@@ -217,9 +217,21 @@ sudo taskset -c 0 ./RAMmler -t 1
   Wege größer ist als eine 2-MiB-Seite (X3D: 6 MiB je Weg): Dann
   entscheidet die physische Lage der Seiten, wie gleichmäßig sich die
   Sets füllen, und bei 75 % laufen bei jedem Start andere Sets über. Die
-  L3-Bandbreite ist der Mittelwert über acht gleichzeitig gehaltene
-  Pufferplatzierungen, weil eine einzelne zwischen den Starts weiter
-  streut. Die Farbgebung folgt überall der
+  L3-Bandbreite ist der Mittelwert über acht Pufferplatzierungen auf
+  jeweils eigenen Seiten, weil eine einzelne zwischen den Starts weiter
+  streut. Auf einem solchen L3 erreicht jede 2-MiB-Seite nur eine von
+  Weg / Seite Gruppen von Sets, ihre Farbe (X3D: drei); Seiten einer
+  einzigen Farbe nutzen ein Drittel des Caches. RAMmler sortiert seine
+  Seiten deshalb einmal je Lauf nach Farben (per Zeitmessung, unter einer
+  Sekunde) und misst jeden L3-Punkt - Latenz, Bandbreite, die L3-Größen
+  von Tabellen und Kurve - auf Seiten, die gleichmäßig über die Farben
+  verteilt sind. Sonst hinge das Ergebnis davon ab, wohin das
+  Betriebssystem die Seiten gelegt hat: Nach einem Stresstest, der den
+  Speicher umgewälzt hat, vergibt Windows lange Läufe einer Farbe, und die
+  L3-Latenz lag bis zum nächsten Neustart bei 30 statt 10 ns. Ein Hinweis
+  unter der Zusammenfassung und `L3 page colours` im CSV-Kopf nennen die
+  Sortierung; konnten die Farben nicht bestimmt werden, erscheint eine
+  gelbe Warnung. Die Farbgebung folgt überall der
   Cache-Ebene der Testgröße (L1 grün, L2 cyan, L3 gelb, DRAM orange). Der
   System-Info-Block wird direkt vor der Zusammenfassung wiederholt, damit
   ein Screenshot von nur dem unteren Teil trotzdem den vollständigen
@@ -361,6 +373,8 @@ RAMmler <version>  -  RAM Bandwidth & Latency Benchmark
     to 75%, L3 to 50% (mean of 8 placements); DRAM = 16x total L3
   · Random: pointer chase, 64 B per access; DRAM NT: non-temporal stores
   · Latency on CPU 0, DRAM at 768 MiB, 2 MiB large pages (100% THP)
+  · L3 has 3 page colours: L3 points use pages spread evenly over them
+    (1122 pages sorted in 0.8 s)
 
   Summary log   summary_logs/RAMmler_120826_1552.csv
   Complete log  complete_logs/RAMmler_120826_1552.csv
@@ -441,6 +455,7 @@ für Skriptläufe gedacht (unter Windows `RAMmler_v<version>.exe` statt
 ./RAMmler --nolog           # keine CSV-Logdateien schreiben
 ./RAMmler --nopin           # Worker-Threads nicht auf Kerne pinnen
 ./RAMmler --avx2            # mit AVX2-Sequential-Kernel starten, auch auf CPUs mit AVX-512
+./RAMmler --help            # Optionen auflisten und beenden (falsche Optionen enden mit Hinweis)
 ```
 
 `-y`/`--yes` überspringt das Menü komplett und startet direkt mit dem per

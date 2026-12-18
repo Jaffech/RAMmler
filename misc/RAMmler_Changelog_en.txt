@@ -3,6 +3,33 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.10.4  -  L3 independent of where the large pages lie
+--------------------------------------------------------------------------------
+  - L3 points run on pages spread evenly over the L3's page colours
+    (way / page, three on a 96 MiB V-Cache). Pages of one colour use
+    only a third of the cache; after memory has been churned through
+    (e.g. RAMpage), Windows hands out large pages in long runs of one
+    colour, and L3 latency then read 30 instead of 10 ns and the cache
+    score a fifth lower until the next reboot.
+  - For this RAMmler sorts its pages by colour once per run with an
+    eviction test (under a second, only on large pages and where way / page
+    is a whole number of at least two). The latency chain alternates
+    between the colours, the L3 bandwidth chunks sit on pages chosen
+    accordingly; likewise the L3 sizes of the tables and the curve,
+    Loaded Latency and Chain Sweep.
+  - The eight L3 placements are sets of pages of their own within the
+    main buffers instead of extra buffers. A note below the summary and
+    "L3 page colours" in the CSV header report the sort, a yellow
+    warning appears if it fails.
+  - -h/--help lists the options. Wrong command lines (unknown option,
+    missing value after -t/-s, invalid thread count or buffer size,
+    also "512abc") end with a clear message and exit code 1 instead of
+    silently running on with buffer size 0 or the automatic thread
+    count.
+  - Score stays at version 1: with mixed page placement RAMmler
+    measures the same figures as 0.10.3.
+
+--------------------------------------------------------------------------------
 0.10.3  -  Earlier runs in gray in the comparison
 --------------------------------------------------------------------------------
   - In the comparison block below the score, the "Last runs" rows are
@@ -136,26 +163,7 @@
     windows) and was otherwise always the same. The CSV still carries it.
 
 --------------------------------------------------------------------------------
-0.9.3  -  Clearer summary, Summary x5 in one table
---------------------------------------------------------------------------------
-  - The summary fits into 80 columns: group headers "Sequential" and
-    "Random" sit above Read/Write/Copy, the units appear once in the
-    title instead of after every figure, and only the level name is
-    colored. The explanations below are word-wrapped notes instead of
-    long parenthesized lines the console broke mid-word.
-  - Summary x5 shows the five runs one below the other at the end under
-    a single header, with the system block and the notes only once; a
-    stability warning names the run it concerns.
-  - Summary x5 writes a single file summary_logs/RAMmler_<time>_x5.csv
-    instead of five pairs of files: the spread of each run as a block of
-    its own, the summaries as one table with the run number as an extra
-    rightmost column. All other columns sit where they do in the
-    single-run files.
-  - The system block and test settings draw their tree with box
-    characters (├─/└─) instead of "+-".
-
---------------------------------------------------------------------------------
- Older versions (0.9.2 down to v1.0): see GitHub Releases,
+ Older versions (0.9.3 down to v1.0): see GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - every version since v1.0
  carries this changelog's full notes there.
 --------------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 /*
- * RAMmler 0.10.3 - RAM Bandwidth & Latency Benchmark
+ * RAMmler 0.10.4 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy across all test sizes
  *
  * Copyright 2026 Jaffech
@@ -54,7 +54,7 @@
  * as a literal in three places (header, CSV); a version bump that
  * misses one spot would otherwise only surface later, when comparing
  * two runs, not at build time. */
-#define RAMMLER_VERSION "0.10.3"
+#define RAMMLER_VERSION "0.10.4"
 #define BENCH_SEC_DEFAULT  1.5
 static double BENCH_SEC = 1.5;
 #define KB              (1024ULL)
@@ -3391,19 +3391,20 @@ static double run_copy_plan(const WorkPlan *p, CopyFn fn, PrepFn prep,
  * on the 9800X3D it varied by 2-3.6% (CV) between process starts, flat
  * within one process, and the columns grouped by buffer (buf_a vs. the
  * copy pair). One placement per process makes that a lottery; the mean
- * over L3_PLACEMENTS buffer sets held at the same time averages it out.
- * Set 0 is buf_a/buf_b itself, the others are allocated next to them in
- * run_test(). Random kernels run for BENCH_SEC / n per set so the row
- * keeps its runtime; sequential points are window-based and run in
- * full per set. Mean, not median: the placements are samples of one
+ * over L3_PLACEMENTS buffer sets averages it out. Each set is a plan of
+ * its own over buf_a (read/write, copy source) and buf_b (copy
+ * destination, same offsets): set 0 at the start of the buffers, the
+ * others on pages of their own further up - next to each other, or,
+ * where the L3 has page colours, on pages chosen per colour
+ * (col_l3_places()). Random kernels run for BENCH_SEC / n per set so
+ * the row keeps its runtime; sequential points are window-based and run
+ * in full per set. Mean, not median: the placements are samples of one
  * distribution, not outliers to be filtered. */
 #define L3_PLACEMENTS 8
 typedef struct {
-    int    n;                       /* sets in use, >= 1 */
-    char  *a[L3_PLACEMENTS];        /* read/write region and copy source */
-    char  *b[L3_PLACEMENTS];        /* copy destination (copy_dst_place()) */
-    char  *b_base[L3_PLACEMENTS];   /* allocation behind b[k], for mem_free */
-    size_t a_len, b_len;            /* bytes of the extra sets (k >= 1) */
+    int      n;                     /* sets in use, 0 = no L3 bandwidth row */
+    WorkPlan rw[L3_PLACEMENTS];     /* read/write plan of set k (buf_a) */
+    WorkPlan cp[L3_PLACEMENTS];     /* copy plan of set k (buf_b <- buf_a) */
 } L3Places;
 
 /* Where a copy destination sits relative to its source. AMD's L1D way
@@ -3428,14 +3429,15 @@ static char *copy_dst_place(const char *src, char *dst_base) {
     return (d & COPY_DST_SHIFT) ? dst_base : dst_base + COPY_DST_SHIFT;
 }
 
-static double run_l3_places(const L3Places *pl, const WorkPlan *p,
+static double run_l3_places(const L3Places *pl, char *buf_a, char *buf_b,
                             ReadFn rfn, WriteFn wfn, CopyFn cfn, PrepFn prep) {
     double saved = BENCH_SEC, sum = 0.0;
     int m = 0;
+    if (pl->n < 1) return -1.0;
     BENCH_SEC = saved / pl->n;
     for (int k = 0; k < pl->n; k++) {
-        double r = cfn ? run_plan(p, NULL, NULL, cfn, prep, pl->b[k], pl->a[k])
-                       : run_plan(p, rfn, wfn, NULL, prep, pl->a[k], NULL);
+        double r = cfn ? run_plan(&pl->cp[k], NULL, NULL, cfn, prep, buf_b, buf_a)
+                       : run_plan(&pl->rw[k], rfn, wfn, NULL, prep, buf_a, NULL);
         if (r > 0) { sum += r; m++; }
     }
     BENCH_SEC = saved;
@@ -3476,13 +3478,22 @@ typedef struct {
     int      cpu;       /* logical CPU the measurements are pinned to */
     int      thp_pct;   /* share on large pages in percent, -1 = unknown */
     PageMode mode;
+    /* Order of the block's 2-MiB pages for the chains, NULL = address
+     * order. Set by col_lat_order() where the L3 has page colours: the
+     * pages alternate between the colours, so every chain - built over
+     * the first pages of this order - fills them evenly. */
+    int     *pg;
+    int      npg;       /* entries in pg[] = whole pages of the block */
 } LatBlock;
-static LatBlock g_lat = { NULL, 0, -1, -1, PAGE_UNKNOWN };
+static LatBlock g_lat = { NULL, 0, -1, -1, PAGE_UNKNOWN, NULL, 0 };
 /* Size of the chain the latency block currently holds (bench_latency()
  * leaves it intact after measuring), 0 = none. The Benchmark walks the
  * DRAM chain of the last summary run again under load instead of
  * building a second one - see bench_latency_reuse(). */
 static size_t g_lat_chain = 0;
+/* Element the chain starts at: 0 in address order, otherwise the first
+ * element of the first page in g_lat.pg[]. */
+static size_t g_lat_start = 0;
 
 /* Allocates and faults in the latency block. Must run BEFORE any other
  * large allocation: under Linux the share of large pages is read from
@@ -3494,7 +3505,8 @@ static int lat_block_init(size_t bytes, int cpu) {
     if (g_nopin) cpu = -1;
     g_lat.buf = NULL; g_lat.bytes = 0; g_lat.cpu = cpu;
     g_lat.thp_pct = -1; g_lat.mode = PAGE_UNKNOWN;
-    g_lat_chain = 0;
+    g_lat.pg = NULL; g_lat.npg = 0;
+    g_lat_chain = 0; g_lat_start = 0;
     if (bytes < 2 * sizeof(size_t)) return 0;
 
     /* The block's allocation must not decide the page mode reported for
@@ -3539,8 +3551,10 @@ static int lat_block_init(size_t bytes, int cpu) {
 
 static void lat_block_free(void) {
     mem_free(g_lat.buf, g_lat.bytes);
+    free(g_lat.pg);
     g_lat.buf = NULL; g_lat.bytes = 0;
-    g_lat_chain = 0;
+    g_lat.pg = NULL; g_lat.npg = 0;
+    g_lat_chain = 0; g_lat_start = 0;
 }
 
 /* Page mode of the latency block as text, same wording as the Pages
@@ -3590,10 +3604,10 @@ typedef struct {
 static LoadWatch g_load_watch = { NULL, 0, 0, 0 };
 static uint64_t loadgen_bytes(const struct LoadJob *jobs, int n);
 
-/* The timed walk over a finished chain, starting at element 0, for
+/* The timed walk over a finished chain, starting at g_lat_start, for
  * `sec` seconds. */
 static double lat_chain_time(const size_t *chain, double sec) {
-    volatile size_t pos = 0;
+    volatile size_t pos = g_lat_start;
     uint64_t iters = 0;
     uint64_t b0 = g_load_watch.jobs ? loadgen_bytes(g_load_watch.jobs, g_load_watch.n) : 0;
     uint64_t t0 = ns_now(), deadline = t0 + (uint64_t)(sec*1e9);
@@ -3609,19 +3623,39 @@ static double lat_chain_time(const size_t *chain, double sec) {
     return (double)(t1-t0) / (double)iters;
 }
 
+/* Element e of the chain in page order (g_lat.pg[]) -> its index in the
+ * block. Without an order, and for the partial last page, e itself. */
+#define LAT_PG_SHIFT 18   /* elements per 2-MiB page: 2^21 / sizeof(size_t) */
+static inline size_t lat_idx(size_t e) {
+    size_t p = e >> LAT_PG_SHIFT;
+    if (!g_lat.pg || p >= (size_t)g_lat.npg) return e;
+    return ((size_t)g_lat.pg[p] << LAT_PG_SHIFT) | (e & (((size_t)1 << LAT_PG_SHIFT) - 1));
+}
+
+/* The chain is a Sattolo cycle over the first n elements in page order:
+ * built over element numbers, then turned into block indices. In
+ * address order (no g_lat.pg) that is the same chain as before the page
+ * order existed. */
 static double bench_latency(size_t size_bytes) {
     size_t n = size_bytes / sizeof(size_t);
     if (n < 2 || !g_lat.buf || size_bytes > g_lat.bytes) return -1.0;
     size_t *chain = g_lat.buf;
     g_lat_chain = 0;
-    for (size_t i = 0; i < n; i++) chain[i] = i;
+    for (size_t i = 0; i < n; i++) chain[lat_idx(i)] = i;
     uint64_t st = 0x5A5A5A5A5A5A5A5AULL;
     for (size_t i = n - 1; i > 0; i--) {
         size_t j = (size_t)sm64_below(&st, (uint64_t)i);   /* j < i */
-        size_t tmp = chain[i]; chain[i] = chain[j]; chain[j] = tmp;
+        size_t *ci = &chain[lat_idx(i)], *cj = &chain[lat_idx(j)];
+        size_t tmp = *ci; *ci = *cj; *cj = tmp;
     }
+    if (g_lat.pg)
+        for (size_t i = 0; i < n; i++) {
+            size_t *c = &chain[lat_idx(i)];
+            *c = lat_idx(*c);
+        }
+    g_lat_start = lat_idx(0);
     g_lat_chain = size_bytes;
-    volatile size_t pos = 0;
+    volatile size_t pos = g_lat_start;
     for (size_t i = 0; i < n; i++) pos = chain[pos];
     (void)pos;
     return lat_chain_time(chain, BENCH_SEC);
@@ -3645,7 +3679,7 @@ static double bench_latency_reuse(size_t size_bytes) {
     if (!g_lat.buf || g_lat_chain != size_bytes) return -1.0;
     PinState p = pin_to_cpu(g_lat.cpu);
     const size_t *chain = g_lat.buf;
-    volatile size_t pos = 0;
+    volatile size_t pos = g_lat_start;
     uint64_t deadline = ns_now() + LOADLAT_WARM_NS;
     while (ns_now() < deadline)
         for (size_t i = 0; i < 512; i++) pos = chain[pos];
@@ -3666,6 +3700,567 @@ static double bench_latency_pinned(size_t size_bytes) {
     double r = bench_latency(size_bytes);
     pin_restore(&p);
     return r;
+}
+
+/* ─── L3 page colours (since 0.10.4) ──────────────────────────────────
+ *
+ * Where one way of the L3 spans several large pages (9800X3D, 9950X3D:
+ * 96 MiB, 16 ways, 6 MiB per way), a 2-MiB page does not reach every
+ * set: it covers one of way/page = 3 groups of sets, its "colour", which
+ * follows from its physical address. A working set fills the L3 only as
+ * far as its pages spread over the colours. Pages of ONE colour hold at
+ * most a third of the cache - 48 MiB of them measured 30-32 ns of L3
+ * latency instead of 10-11 (9800X3D under Linux, 9950X3D under Windows),
+ * the same 48 MiB spread evenly 10-11 ns, and even 72 and 90 MiB stayed
+ * there.
+ *
+ * Which colours a buffer gets is up to the operating system. After
+ * memory has been churned through (a stress test committing nearly all
+ * RAM), Windows hands out large pages in long runs of the same colour,
+ * 80-120 MiB at a stretch; the first 48 MiB of the latency block were
+ * then all one colour, L3 latency read 30 ns and the cache score lost
+ * a fifth until the next reboot. Linux mixes them, but by chance.
+ *
+ * So RAMmler sorts its pages itself, by timing alone (physical
+ * addresses are not available to a program under Windows): a page
+ * belongs to colour c if walking a reference set of colour c - more
+ * pages of that colour than the L3 has ways - evicts it. The latency
+ * chains then run over pages that alternate between the colours
+ * (col_lat_order()), and the L3 bandwidth chunks are placed on pages
+ * chosen so each colour gets the same share (col_place_sets()). Sorting
+ * runs once per run on the latency core, well under a second, and only where
+ * way/page is a whole number of at least two and the pages are large;
+ * everywhere else nothing changes. */
+#define COL_PAGE     ((size_t)2 * 1024 * 1024)
+#define COL_LINES    ((int)(COL_PAGE / 64))
+#define COL_PROBE    256     /* lines per page timed to see if it was evicted */
+#define COL_MAX_K    8
+#define COL_MAX_MAPS 4
+#define COL_SAMPLE   144     /* pages the reference sets are searched in */
+#define COL_REF_MAX  64
+#define COL_BATCH    8       /* pages tested against a reference at once */
+#define COL_TRIES    6
+
+typedef struct {
+    int      k;                       /* colours, 0 = off */
+    int      ways;
+    int      cpu;                     /* sorting runs pinned here */
+    unsigned char dom_on[MAX_DOMAINS];/* domains whose L3 has these colours */
+    double   thr_ns;                  /* timed probe above this = evicted */
+    int      n_maps;
+    char    *base[COL_MAX_MAPS];
+    int      npg[COL_MAX_MAPS];
+    int      first[COL_MAX_MAPS];     /* global index of the map's page 0 */
+    int      total;
+    signed char   *col;               /* per page, -1 = not sorted yet */
+    unsigned char *ring;              /* per page: probe ring written */
+    int      ref[COL_MAX_K][COL_REF_MAX];
+    int      nref[COL_MAX_K];
+    int      sorted;                  /* pages sorted (report) */
+    uint64_t ns;                      /* time spent sorting (report) */
+} ColState;
+static ColState g_col;
+
+/* What the last run did, for the summary note and the CSV header:
+ * state 0 = L3 without page colours (nothing to do), 1 = sorted and
+ * balanced, -1 = colours expected but not determined (address order). */
+typedef struct { int state, k, pages; double sec; } ColReport;
+static ColReport g_col_rep = { 0, 0, 0, 0.0 };
+
+static unsigned short g_col_perm[COL_LINES]; /* all lines of a page, random order */
+static int g_col_line[COL_PROBE];    /* line numbers of the probe ring */
+
+static int topo_phys_of_cpu(const Topology *topo, int cpu);
+
+static int col_dom_of_cpu(const Topology *topo, int cpu) {
+    if (!topo || cpu < 0 || cpu >= MAX_TOPO_CPUS) return -1;
+    int c = topo->cpu_core[cpu];
+    if (c < 0) c = topo_phys_of_cpu(topo, cpu);
+    return (c >= 0 && c < topo->phys_cores) ? topo->core_domain[c] : -1;
+}
+
+/* Colours of one domain's L3: way size / page size when that is a whole
+ * number of at least two, else 0. */
+static int col_k_of(const Topology *topo, int d) {
+    int w = topo->domain_l3_ways[d];
+    if (w <= 0) return 0;
+    size_t way = topo->domain_l3[d] / (size_t)w;
+    if (way % COL_PAGE != 0) return 0;
+    size_t k = way / COL_PAGE;
+    return (k >= 2 && k <= COL_MAX_K) ? (int)k : 0;
+}
+
+/* Largest L3 of one domain - the latency pages are spread over the
+ * colours up to twice that, past the end of the cache. */
+static size_t l3_largest(const Topology *topo) {
+    size_t m = 0;
+    for (int d = 0; topo && d < topo->n_domains; d++)
+        if (topo->domain_l3[d] > m) m = topo->domain_l3[d];
+    return m;
+}
+
+/* Starts a sort for this run: decides the colours from the domain of the
+ * latency core. Returns them, 0 = nothing to sort. */
+static int col_begin(const Topology *topo) {
+    memset(&g_col, 0, sizeof(g_col));
+    g_col_rep.state = 0; g_col_rep.k = 0; g_col_rep.pages = 0; g_col_rep.sec = 0.0;
+    if (!topo || g_nopin || topo->lat_cpu < 0) return 0;
+    int d = col_dom_of_cpu(topo, topo->lat_cpu);
+    if (d < 0) return 0;
+    int k = col_k_of(topo, d);
+    if (k == 0) return 0;
+    g_col.k    = k;
+    g_col.ways = topo->domain_l3_ways[d];
+    g_col.cpu  = topo->lat_cpu;
+    for (int i = 0; i < topo->n_domains && i < MAX_DOMAINS; i++)
+        g_col.dom_on[i] = (col_k_of(topo, i) == k);
+    g_col_rep.state = -1;
+    g_col_rep.k     = k;
+    static int lines_ready = 0;
+    if (!lines_ready) {
+        /* All lines of a page in random order, the same for every page;
+         * the first COL_PROBE of them form the probe ring */
+        for (int i = 0; i < COL_LINES; i++) g_col_perm[i] = (unsigned short)i;
+        uint64_t st = 0xC0105EEDULL;
+        for (int i = 0; i < COL_LINES - 1; i++) {
+            int j = i + (int)sm64_below(&st, (uint64_t)(COL_LINES - i));
+            unsigned short t = g_col_perm[i]; g_col_perm[i] = g_col_perm[j]; g_col_perm[j] = t;
+        }
+        for (int i = 0; i < COL_PROBE; i++) g_col_line[i] = g_col_perm[i];
+        lines_ready = 1;
+    }
+    return k;
+}
+
+/* Adds a buffer whose pages may be sorted (2-MiB aligned, on large
+ * pages; only whole pages count). Returns its map number, -1 if not. */
+static int col_map_add(void *base, size_t bytes) {
+    if (!g_col.k || g_col.col || !base || g_col.n_maps >= COL_MAX_MAPS) return -1;
+    if (((uintptr_t)base & (COL_PAGE - 1)) != 0 || bytes < COL_PAGE) return -1;
+    int m = g_col.n_maps++;
+    g_col.base[m]  = (char *)base;
+    g_col.npg[m]   = (int)(bytes / COL_PAGE);
+    g_col.first[m] = g_col.total;
+    g_col.total   += g_col.npg[m];
+    return m;
+}
+
+static char *col_addr(int g) {
+    for (int m = 0; m < g_col.n_maps; m++)
+        if (g >= g_col.first[m] && g < g_col.first[m] + g_col.npg[m])
+            return g_col.base[m] + (size_t)(g - g_col.first[m]) * COL_PAGE;
+    return NULL;
+}
+
+/* Writes the probe ring (a pointer cycle over the probe lines) into a
+ * page. Overwrites buffer contents, which nothing reads before the
+ * kernels or chain builders write them anew. */
+static void col_ring(int g) {
+    if (g_col.ring[g]) return;
+    char *p = col_addr(g);
+    for (int i = 0; i < COL_PROBE; i++)
+        *(char **)(p + (size_t)g_col_line[i] * 64) =
+            p + (size_t)g_col_line[(i + 1) % COL_PROBE] * 64;
+    g_col.ring[g] = 1;
+}
+
+/* Walks the probe ring once; ns per line. */
+static double col_probe(int g) {
+    char *p = col_addr(g) + (size_t)g_col_line[0] * 64;
+    uint64_t t0 = ns_now();
+    for (int i = 0; i < COL_PROBE; i++) p = *(char **)p;
+    uint64_t t1 = ns_now();
+    __asm__ __volatile__("" :: "r"(p));
+    return (double)(t1 - t0) / COL_PROBE;
+}
+
+/* Reads every line of a page in random order, independent loads. The
+ * caches spread the lines of one offset over slices and sets by a hash,
+ * so a reference must cover whole pages; in address order the prefetcher
+ * fetches them as a stream and the caches keep such lines at low
+ * priority - they then hardly evict anything. */
+static void col_touch(int g) {
+    const char *p = col_addr(g);
+    uint64_t a0 = 0, a1 = 0, a2 = 0, a3 = 0;
+    for (int i = 0; i < COL_LINES; i += 4) {
+        a0 ^= *(const uint64_t *)(p + (size_t)g_col_perm[i + 0] * 64);
+        a1 ^= *(const uint64_t *)(p + (size_t)g_col_perm[i + 1] * 64);
+        a2 ^= *(const uint64_t *)(p + (size_t)g_col_perm[i + 2] * 64);
+        a3 ^= *(const uint64_t *)(p + (size_t)g_col_perm[i + 3] * 64);
+    }
+    __asm__ __volatile__("" :: "r"(a0 ^ a1 ^ a2 ^ a3));
+}
+
+/* gone[i] = 1 if q[i] was evicted by `rounds` passes over ref. */
+static void col_evict(const int *q, int n, const int *ref, int nr, int rounds,
+                      unsigned char *gone) {
+    for (int r = 0; r < 2; r++)
+        for (int i = 0; i < n; i++) col_probe(q[i]);
+    for (int r = 0; r < rounds; r++)
+        for (int j = 0; j < nr; j++) col_touch(ref[j]);
+    for (int i = 0; i < n; i++) gone[i] = col_probe(q[i]) > g_col.thr_ns;
+}
+
+/* Grows a cyclic set from cand[] until it starts to evict itself - one
+ * colour then holds more pages than the L3 has ways - and returns the
+ * pages that missed (that colour), 0 if none. */
+static int col_grow(const int *cand, int nc, int *out) {
+    static unsigned char ev[COL_SAMPLE];
+    if (nc > COL_SAMPLE) nc = COL_SAMPLE;
+    for (int m = g_col.ways + 1; m <= nc; m += 2) {
+        memset(ev, 0, (size_t)m);
+        for (int r = 0; r < 3; r++)
+            for (int i = 0; i < m; i++) {
+                if (r > 0 && col_probe(cand[i]) > g_col.thr_ns) ev[i]++;
+                col_touch(cand[i]);
+            }
+        int k = 0;
+        for (int i = 0; i < m; i++)
+            if (ev[i] == 2 && k < COL_REF_MAX) out[k++] = cand[i];
+        if (k >= g_col.ways - 4) return k;
+    }
+    return 0;
+}
+
+static void col_shuffle(int *v, int n, uint64_t *st) {
+    for (int i = n - 1; i > 0; i--) {
+        int j = (int)sm64_below(st, (uint64_t)i + 1), t = v[i];
+        v[i] = v[j]; v[j] = t;
+    }
+}
+
+/* Sorts n pages (q[] is reordered): against each reference in turn, the
+ * pages no reference evicts are the last colour. */
+static void col_sort_batch(int *q, int n) {
+    unsigned char gone[COL_BATCH];
+    for (int i = 0; i < n; i++) col_ring(q[i]);
+    for (int c = 0; c < g_col.k - 1 && n > 0; c++) {
+        col_evict(q, n, g_col.ref[c], g_col.nref[c], 2, gone);
+        int m = 0;
+        for (int i = 0; i < n; i++) {
+            if (gone[i]) { g_col.col[q[i]] = (signed char)c; g_col.sorted++; }
+            else q[m++] = q[i];
+        }
+        n = m;
+    }
+    for (int i = 0; i < n; i++) { g_col.col[q[i]] = (signed char)(g_col.k - 1); g_col.sorted++; }
+}
+
+/* Sorts pages [from, to) of map m that aren't sorted yet. */
+static void col_sort_range(int m, int from, int to) {
+    if (m < 0 || !g_col.col) return;
+    if (to > g_col.npg[m]) to = g_col.npg[m];
+    int q[COL_BATCH], n = 0;
+    uint64_t t0 = ns_now();
+    for (int p = from; p < to; p++) {
+        int g = g_col.first[m] + p;
+        if (g_col.col[g] >= 0) continue;
+        q[n++] = g;
+        if (n == COL_BATCH) { col_sort_batch(q, n); n = 0; }
+    }
+    if (n > 0) col_sort_batch(q, n);
+    g_col.ns += ns_now() - t0;
+    g_col_rep.pages = g_col.sorted;
+    g_col_rep.sec   = (double)g_col.ns / 1e9;
+}
+
+static int col_of(int m, int p) { return g_col.col[g_col.first[m] + p]; }
+
+/* Finds the reference sets in a random sample of all pages. Returns 0
+ * if the colours could not be told apart - the run then keeps address
+ * order. Pinned to the latency core. */
+static int col_prepare(void) {
+    int want = g_col.ways + g_col.ways / 2;
+    if (want > COL_REF_MAX) want = COL_REF_MAX;
+    if (g_col.k && g_col.total == 0) g_col_rep.state = 0;   /* no large pages: nothing to sort */
+    if (!g_col.k || g_col.total < g_col.k * want) { g_col.k = 0; return 0; }
+    g_col.col  = (signed char *)malloc((size_t)g_col.total);
+    g_col.ring = (unsigned char *)calloc((size_t)g_col.total, 1);
+    int *all   = (int *)malloc(sizeof(int) * (size_t)g_col.total);
+    if (!g_col.col || !g_col.ring || !all) { free(all); g_col.k = 0; return 0; }
+    memset(g_col.col, -1, (size_t)g_col.total);
+
+    PinState pin = pin_to_cpu(g_col.cpu);
+    uint64_t t0 = ns_now(), st = 0x5EEDC0105ULL;
+    int ok = 0;
+    for (int i = 0; i < g_col.total; i++) all[i] = i;
+    col_shuffle(all, g_col.total, &st);
+    int smp[COL_SAMPLE], ns = g_col.total < COL_SAMPLE ? g_col.total : COL_SAMPLE;
+    memcpy(smp, all, sizeof(int) * (size_t)ns);
+    free(all);
+    for (int i = 0; i < ns; i++) col_ring(smp[i]);
+
+    /* L3 hit time of a probe: ring loaded, L2 flushed by four other pages
+     * (too few of one colour to evict it from the L3) */
+    double hit[8];
+    for (int r = 0; r < 8; r++) {
+        col_probe(smp[r]); col_probe(smp[r]);
+        for (int j = 1; j <= 4; j++) col_touch(smp[r + 8 * j]);
+        hit[r] = col_probe(smp[r]);
+    }
+    qsort(hit, 8, sizeof(double), cmp_double);
+    g_col.thr_ns = 2.0 * (hit[3] + hit[4]) / 2.0;
+
+    int rest[COL_SAMPLE], nrest = ns, cnt[COL_MAX_K] = { 0 };
+    memcpy(rest, smp, sizeof(int) * (size_t)ns);
+    for (int c = 0; c < g_col.k - 1; c++) {
+        int *ref = g_col.ref[c], nr = 0, found = 0;
+        for (int t = 0; t < COL_TRIES && !found; t++) {
+            col_shuffle(rest, nrest, &st);
+            nr = col_grow(rest, nrest, ref);
+            if (nr == 0) break;
+            if (nr > want) continue;          /* two colours at once */
+            /* extend to 1.5x the ways: pages the set evicts */
+            int q[COL_BATCH], nq = 0;
+            unsigned char gone[COL_BATCH];
+            for (int i = 0; i < nrest && nr < want; i++) {
+                int in = 0;
+                for (int j = 0; j < nr; j++) if (ref[j] == rest[i]) { in = 1; break; }
+                if (!in) q[nq++] = rest[i];
+                if (nq == COL_BATCH || (i == nrest - 1 && nq > 0)) {
+                    col_evict(q, nq, ref, nr, 4, gone);
+                    for (int j = 0; j < nq && nr < want; j++) if (gone[j]) ref[nr++] = q[j];
+                    nq = 0;
+                }
+            }
+            found = (nr >= want);
+        }
+        if (!found) goto out;
+        g_col.nref[c] = nr;
+        for (int j = 0; j < nr; j++) g_col.col[ref[j]] = (signed char)c;
+        /* the rest of the sample against this reference */
+        int keep = 0;
+        for (int i = 0; i < nrest; i += COL_BATCH) {
+            int q[COL_BATCH], nq = 0;
+            unsigned char gone[COL_BATCH];
+            for (int j = i; j < i + COL_BATCH && j < nrest; j++)
+                if (g_col.col[rest[j]] < 0) q[nq++] = rest[j];
+            if (nq == 0) continue;
+            col_evict(q, nq, ref, nr, 2, gone);
+            for (int j = 0; j < nq; j++) {
+                if (gone[j]) g_col.col[q[j]] = (signed char)c;
+                else rest[keep++] = q[j];
+            }
+        }
+        nrest = keep;
+        for (int i = 0; i < ns; i++) if (g_col.col[smp[i]] == c) cnt[c]++;
+    }
+    cnt[g_col.k - 1] = nrest;
+    for (int i = 0; i < nrest; i++) g_col.col[rest[i]] = (signed char)(g_col.k - 1);
+    /* Every colour must show up in the sample about as often as it
+     * exists - a third each; far less means the groups are not colours. */
+    ok = 1;
+    for (int c = 0; c < g_col.k; c++)
+        if (cnt[c] < ns / (3 * g_col.k)) ok = 0;
+    g_col.sorted = ns;
+out:
+    g_col.ns += ns_now() - t0;
+    pin_restore(&pin);
+    g_col_rep.sec = (double)g_col.ns / 1e9;
+    if (!ok) {
+        free(g_col.col); free(g_col.ring);
+        g_col.col = NULL; g_col.ring = NULL;
+        g_col.k = 0;
+        return 0;
+    }
+    g_col_rep.state = 1;
+    g_col_rep.pages = g_col.sorted;
+    return g_col.k;
+}
+
+/* Page order of the latency block (g_lat.pg[]): the first `bal_bytes`
+ * alternate between the colours, page by page, so every chain the
+ * curve builds over them fills the L3 evenly; then all other pages in
+ * address order. Sorts block pages from the front until each colour
+ * has its share. */
+static void col_lat_order(int m, size_t bal_bytes) {
+    if (m < 0 || !g_col.col) return;
+    int npg = g_col.npg[m], k = g_col.k;
+    int want = (int)((bal_bytes + COL_PAGE - 1) / COL_PAGE);
+    if (want > npg) want = npg;
+    int quota = (want + k - 1) / k, done = 0, cnt[COL_MAX_K] = { 0 };
+    int *pg = (int *)malloc(sizeof(int) * (size_t)npg);
+    unsigned char *used = (unsigned char *)calloc((size_t)npg, 1);
+    if (!pg || !used) { free(pg); free(used); return; }
+    PinState pin = pin_to_cpu(g_col.cpu);
+    while (done < npg) {
+        int to = done + 32 < npg ? done + 32 : npg;
+        col_sort_range(m, done, to);
+        for (int p = done; p < to; p++) cnt[col_of(m, p)]++;
+        done = to;
+        int all = 1;
+        for (int c = 0; c < k; c++) if (cnt[c] < quota) all = 0;
+        if (all) break;
+    }
+    pin_restore(&pin);
+    int n = 0, pos[COL_MAX_K] = { 0 };
+    while (n < want) {
+        int moved = 0;
+        for (int c = 0; c < k && n < want; c++) {
+            while (pos[c] < done && (col_of(m, pos[c]) != c || used[pos[c]])) pos[c]++;
+            if (pos[c] < done) { pg[n++] = pos[c]; used[pos[c]] = 1; moved = 1; }
+        }
+        if (!moved) break;
+    }
+    for (int p = 0; p < npg; p++) if (!used[p]) pg[n++] = p;
+    free(used);
+    free(g_lat.pg);
+    g_lat.pg = pg; g_lat.npg = npg;
+}
+
+/* One set: the chunks of `in` on page-aligned windows of map ma (and
+ * the same offsets in map mb, page bsh on, for copy). Chunks of threads
+ * in a coloured domain take the free window that keeps that domain's
+ * pages most even over the colours (sum of squares, partial last pages
+ * by their share), the others the first free window. Only windows below
+ * page lim are considered; *spread receives the largest gap between
+ * two colours of a domain, in pages. 0 if a chunk found no window. */
+static int col_place(WorkPlan *out, const WorkPlan *in, const Topology *topo,
+                     int ma, int mb, int bsh, unsigned char *ua, unsigned char *ub,
+                     int lim, double *spread) {
+    static double cnt[MAX_DOMAINS][COL_MAX_K];
+    int k = g_col.k;
+    memset(cnt, 0, sizeof(cnt));
+    *out = *in;
+    if (mb >= 0 && lim > g_col.npg[mb] - bsh) lim = g_col.npg[mb] - bsh;
+    if (lim > g_col.npg[ma]) lim = g_col.npg[ma];
+    for (int i = 0; i < in->n; i++) {
+        size_t len = in->len[i];
+        int w = (int)((len + COL_PAGE - 1) / COL_PAGE);
+        if (w < 1) w = 1;
+        double last = (double)(len - (size_t)(w - 1) * COL_PAGE) / (double)COL_PAGE;
+        int d = col_dom_of_cpu(topo, in->cpu[i]);
+        int on = (d >= 0 && d < MAX_DOMAINS && g_col.dom_on[d]);
+        int best = -1;
+        double best_cost = 0.0, best_add[COL_MAX_K] = { 0 };
+        for (int j = 0; j + w <= lim; j++) {
+            int free_w = 1;
+            for (int t = 0; t < w && free_w; t++)
+                if (ua[j + t] || (mb >= 0 && ub[bsh + j + t])) free_w = 0;
+            if (!free_w) continue;
+            if (!on) { best = j; break; }
+            double add[COL_MAX_K] = { 0 };
+            for (int t = 0; t < w; t++) {
+                double f = (t == w - 1) ? last : 1.0;
+                add[col_of(ma, j + t)] += f;
+                if (mb >= 0) add[col_of(mb, bsh + j + t)] += f;
+            }
+            double cost = 0.0;
+            for (int c = 0; c < k; c++) cost += (cnt[d][c] + add[c]) * (cnt[d][c] + add[c]);
+            if (best < 0 || cost < best_cost - 1e-9) {
+                best = j; best_cost = cost;
+                memcpy(best_add, add, sizeof(add));
+            }
+        }
+        if (best < 0) return 0;
+        out->off[i] = (size_t)best * COL_PAGE;
+        for (int t = 0; t < w; t++) {
+            ua[best + t] = 1;
+            if (mb >= 0) ub[bsh + best + t] = 1;
+        }
+        if (on) for (int c = 0; c < k; c++) cnt[d][c] += best_add[c];
+    }
+    double gap = 0.0;
+    for (int d = 0; d < MAX_DOMAINS; d++) {
+        if (!g_col.dom_on[d]) continue;
+        double lo = cnt[d][0], hi = cnt[d][0];
+        for (int c = 1; c < k; c++) {
+            if (cnt[d][c] < lo) lo = cnt[d][c];
+            if (cnt[d][c] > hi) hi = cnt[d][c];
+        }
+        if (hi - lo > gap) gap = hi - lo;
+    }
+    *spread = gap;
+    return 1;
+}
+
+/* Up to `sets` disjoint sets of the plan rw on map ma and, if cp is
+ * given, of the copy plan cp on ma (source) and mb (destination, its
+ * page bsh lining up with page 0 of ma). Sorts pages from the front of
+ * the maps and widens the range until every set is even to within one
+ * page, or the maps end. Returns the number of sets placed, 0 without
+ * colours (callers keep their plans). */
+static int col_place_sets(int sets, const WorkPlan *rw, const WorkPlan *cp,
+                          WorkPlan *rw_out, WorkPlan *cp_out, const Topology *topo,
+                          int ma, int mb, int bsh) {
+    if (!g_col.col || ma < 0 || rw->n < 1 || (cp && (mb < 0 || cp->n < 1))) return 0;
+    int need = 0;
+    for (int i = 0; i < rw->n; i++) need += (int)((rw->len[i] + COL_PAGE - 1) / COL_PAGE);
+    int max_lim = g_col.npg[ma];
+    if (cp && g_col.npg[mb] - bsh < max_lim) max_lim = g_col.npg[mb] - bsh;
+    int lim = need * sets * 3 / 2 + 16;
+    if (lim > max_lim) lim = max_lim;
+    unsigned char *ua = (unsigned char *)malloc((size_t)g_col.npg[ma]);
+    unsigned char *uc = (unsigned char *)malloc((size_t)g_col.npg[ma]);
+    unsigned char *ub = cp ? (unsigned char *)malloc((size_t)g_col.npg[mb]) : NULL;
+    if (!ua || !uc || (cp && !ub)) { free(ua); free(uc); free(ub); return 0; }
+    PinState pin = pin_to_cpu(g_col.cpu);
+    int n = 0;
+    for (;;) {
+        col_sort_range(ma, 0, lim);
+        if (cp) col_sort_range(mb, bsh, bsh + lim);
+        memset(ua, 0, (size_t)g_col.npg[ma]);
+        memset(uc, 0, (size_t)g_col.npg[ma]);
+        if (ub) memset(ub, 0, (size_t)g_col.npg[mb]);
+        double worst = 0.0, s;
+        n = 0;
+        while (n < sets) {
+            if (!col_place(&rw_out[n], rw, topo, ma, -1, 0, ua, NULL, lim, &s)) break;
+            if (s > worst) worst = s;
+            if (cp) {
+                if (!col_place(&cp_out[n], cp, topo, ma, mb, bsh, uc, ub, lim, &s)) break;
+                if (s > worst) worst = s;
+            }
+            n++;
+        }
+        if ((n == sets && worst <= 1.0 + 1e-9) || lim >= max_lim) break;
+        lim = lim * 3 / 2 > max_lim ? max_lim : lim * 3 / 2;
+    }
+    pin_restore(&pin);
+    free(ua); free(uc); free(ub);
+    return n;
+}
+
+/* Whether a working set of this size can overfill a colour at all:
+ * larger than one colour's share of the largest L3. Smaller ones keep
+ * their plans. */
+static int col_matters(const Topology *topo, size_t size) {
+    return g_col.col && size * (size_t)g_col.k > l3_largest(topo);
+}
+
+/* The L3 bandwidth sets of a run (run_l3_places()): with page colours
+ * on pages chosen per colour, otherwise next to each other from the
+ * start of the buffers - set 0 exactly where the plans put it. Every
+ * set has pages of its own; fewer sets where the buffers end. */
+static void l3_places_build(L3Places *pl, const WorkPlan *rw, const WorkPlan *cp,
+                            const Topology *topo, size_t room, int ma, int mb, int bsh) {
+    pl->n = 0;
+    if (ma >= 0) {
+        int n = col_place_sets(L3_PLACEMENTS, rw, cp->n > 0 ? cp : NULL,
+                               pl->rw, pl->cp, topo, ma, mb, bsh);
+        if (n > 0) {
+            if (cp->n == 0) for (int k = 0; k < n; k++) pl->cp[k].n = 0;
+            pl->n = n;
+            return;
+        }
+    }
+    size_t ra = (rw->total + COL_PAGE - 1) / COL_PAGE * COL_PAGE;
+    size_t rc = (cp->n > 0) ? (cp->total + COL_PAGE - 1) / COL_PAGE * COL_PAGE : 0;
+    for (int k = 0; k < L3_PLACEMENTS; k++) {
+        if (k > 0 && ((size_t)(k + 1) * ra > room || (size_t)(k + 1) * rc > room)) break;
+        pl->rw[k] = *rw;
+        pl->cp[k] = *cp;
+        for (int i = 0; i < rw->n; i++) pl->rw[k].off[i] += (size_t)k * ra;
+        for (int i = 0; i < cp->n; i++) pl->cp[k].off[i] += (size_t)k * rc;
+        pl->n = k + 1;
+    }
+}
+
+/* Ends the run's sort; g_col_rep keeps what it did. */
+static void col_end(void) {
+    free(g_col.col); free(g_col.ring);
+    g_col.col = NULL; g_col.ring = NULL;
+    g_col.k = 0;
 }
 
 /* ─── Loaded latency support (since 0.7.8, menu [8]) ───────────────────
@@ -3945,6 +4540,7 @@ static double median_small(double *v, int n) {
  * start would measure a lighter load than the level says - the point
  * is then not used. */
 static void loadlat_measure(const int *cpus, int n_cpus, size_t buf_bytes, char *buf,
+                            const WorkPlan *bg_plan,
                             LoadKind kind, double target_gbps, int reps,
                             double (*lat_fn)(size_t), size_t lat_size,
                             LoadLatPoint *pt) {
@@ -3960,7 +4556,8 @@ static void loadlat_measure(const int *cpus, int n_cpus, size_t buf_bytes, char 
         started = 0;
         if (n_cpus > 0 && buf && buf_bytes > 0) {
             WorkPlan lp;
-            loadlat_plan_build(&lp, buf_bytes, n_cpus, cpus, n_cpus);
+            if (bg_plan) lp = *bg_plan;
+            else loadlat_plan_build(&lp, buf_bytes, n_cpus, cpus, n_cpus);
             planned = lp.n;
             started = loadgen_start(&lp, buf, &stop, jobs, tid, kind, target_gbps);
         }
@@ -3988,7 +4585,7 @@ static void loadlat_measure(const int *cpus, int n_cpus, size_t buf_bytes, char 
 static void fmt_size_precise(char *out, size_t sz);
 static void progress(const char *mode, const char *op, const char *szlbl);
 static void loadlat_levels(const int *cpus, int n_cpus, size_t buf_bytes, char *buf,
-                           LoadKind kind, double (*lat_fn)(size_t), size_t lat_size,
+                           const WorkPlan *bg_plan, LoadKind kind, double (*lat_fn)(size_t), size_t lat_size,
                            const char *scope, LoadLatPoint *out) {
     char szlbl[16], op[32];
     fmt_size_precise(szlbl, lat_size);
@@ -4000,7 +4597,7 @@ static void loadlat_levels(const int *cpus, int n_cpus, size_t buf_bytes, char *
         progress("Loaded Lat", op, szlbl);
         pt->pct = load_pct[i];
         if (i == full) {
-            loadlat_measure(cpus, n_cpus, buf_bytes, buf, kind, 0.0, LOADLAT_REPS,
+            loadlat_measure(cpus, n_cpus, buf_bytes, buf, bg_plan, kind, 0.0, LOADLAT_REPS,
                             lat_fn, lat_size, pt);
             continue;
         }
@@ -4011,7 +4608,7 @@ static void loadlat_levels(const int *cpus, int n_cpus, size_t buf_bytes, char *
             pt->target_gbps = pt->bg_gbps = pt->lat_ns = -1.0;
             continue;
         }
-        loadlat_measure(cpus, n_cpus, buf_bytes, buf, kind, bmax * load_pct[i] / 100.0,
+        loadlat_measure(cpus, n_cpus, buf_bytes, buf, bg_plan, kind, bmax * load_pct[i] / 100.0,
                         LOADLAT_REPS, lat_fn, lat_size, pt);
     }
 }
@@ -4581,18 +5178,19 @@ static void print_loaded_latency(const LoadLatPoint *dram_pts, int n_dram,
  * builds the chain, the loaded points walk it again (the same way as
  * the Benchmark). Returns the number of points. */
 static int loadlat_scope(const int *cpus, int n_cpus, size_t buf_bytes, char *buf,
+                         const WorkPlan *bg_plan,
                          size_t lat_size, const char *scope, LoadLatPoint *out) {
     char szlbl[16];
     fmt_size_precise(szlbl, lat_size);
     progress("Loaded Lat", scope, szlbl);
     out[0].pct = 0;
-    loadlat_measure(cpus, 0, 0, NULL, LOAD_WRITE, 0.0, 1, bench_latency_pinned,
+    loadlat_measure(cpus, 0, 0, NULL, NULL, LOAD_WRITE, 0.0, 1, bench_latency_pinned,
                     lat_size, &out[0]);
     out[0].bg_avail = n_cpus;
     if (n_cpus < 1 || !buf || !(out[0].lat_ns > 0)) return 1;
     for (int k = 0; k < LOAD_KINDS; k++)
-        loadlat_levels(cpus, n_cpus, buf_bytes, buf, (LoadKind)k, bench_latency_reuse,
-                       lat_size, scope, out + 1 + k * LOAD_FRAC_N);
+        loadlat_levels(cpus, n_cpus, buf_bytes, buf, bg_plan, (LoadKind)k,
+                       bench_latency_reuse, lat_size, scope, out + 1 + k * LOAD_FRAC_N);
     return LOADLAT_LEVELS;
 }
 
@@ -4641,21 +5239,46 @@ static void run_loaded_latency_mode(const CacheInfo *cache, const Topology *topo
         dram_buf = (char *)mem_alloc(dram_target);
         if (dram_buf) memset(dram_buf, 0xAA, dram_target);
     }
-    if (do_l3 && n_l3_cpus > 0) {
+    if (dram_buf) page_mode_verify(dram_target);
+
+    /* Page colours (col_begin()): the chains run over pages spread over
+     * the colours, and the L3 background load gets pages chosen the
+     * same way from the DRAM buffer - the two halves of the L3 budget
+     * then fill every colour to the same degree. Without colours, or if
+     * that fails, the load runs on a buffer of its own as before. */
+    WorkPlan l3_bg_placed, *l3_bg_plan = NULL;
+    if (col_begin(topo)) {
+        int ml = (g_lat.buf && g_lat.mode == PAGE_LARGE)
+               ? col_map_add(g_lat.buf, g_lat.bytes) : -1;
+        int md = (dram_buf && g_page_mode == PAGE_LARGE)
+               ? col_map_add(dram_buf, dram_target) : -1;
+        if (col_prepare()) {
+            col_lat_order(ml, 2 * l3_largest(topo));
+            if (do_l3 && n_l3_cpus > 0 && md >= 0) {
+                WorkPlan lp;
+                loadlat_plan_build(&lp, l3_bg_bytes, n_l3_cpus, l3_cpus, n_l3_cpus);
+                if (col_place_sets(1, &lp, NULL, &l3_bg_placed, NULL, topo, md, -1, 0) == 1)
+                    l3_bg_plan = &l3_bg_placed;
+            }
+        }
+        col_end();
+    }
+    if (do_l3 && n_l3_cpus > 0 && !l3_bg_plan) {
         l3_buf = (char *)mem_alloc(l3_bg_bytes);
         if (l3_buf) memset(l3_buf, 0xAA, l3_bg_bytes);
     }
+    char *l3_bg_buf = l3_bg_plan ? dram_buf : l3_buf;
 
-    g_total = (do_dram ? (dram_buf ? LOADLAT_LEVELS : 1) : 0)
-            + (do_l3   ? (l3_buf   ? LOADLAT_LEVELS : 1) : 0);
+    g_total = (do_dram ? (dram_buf  ? LOADLAT_LEVELS : 1) : 0)
+            + (do_l3   ? (l3_bg_buf ? LOADLAT_LEVELS : 1) : 0);
     g_done  = 0;
 
     LoadLatPoint dram_pts[LOADLAT_LEVELS], l3_pts[LOADLAT_LEVELS];
     int n_dram_pts = do_dram ? loadlat_scope(dram_cpus, dram_buf ? n_dram_cpus : 0,
-                                             dram_target, dram_buf, lat_dram,
+                                             dram_target, dram_buf, NULL, lat_dram,
                                              "DRAM", dram_pts) : 0;
-    int n_l3_pts   = do_l3   ? loadlat_scope(l3_cpus, l3_buf ? n_l3_cpus : 0,
-                                             l3_bg_bytes, l3_buf, l3_bytes,
+    int n_l3_pts   = do_l3   ? loadlat_scope(l3_cpus, l3_bg_buf ? n_l3_cpus : 0,
+                                             l3_bg_bytes, l3_bg_buf, l3_bg_plan, l3_bytes,
                                              "L3", l3_pts) : 0;
 
     printf("\033[2K\r");
@@ -4689,8 +5312,8 @@ static int bench_loaded_latency(const Topology *topo, char *bg_buf, size_t bg_by
     int avail = loadlat_dram_cpus(topo, cpus);
     if (avail < 1 || !bg_buf || bg_bytes == 0) return 0;
     for (int k = 0; k < LOAD_KINDS; k++)
-        loadlat_levels(cpus, avail, bg_bytes, bg_buf, (LoadKind)k, bench_latency_reuse,
-                       lat_size, "DRAM", out + k * LOAD_FRAC_N);
+        loadlat_levels(cpus, avail, bg_bytes, bg_buf, NULL, (LoadKind)k,
+                       bench_latency_reuse, lat_size, "DRAM", out + k * LOAD_FRAC_N);
     return BENCH_LOAD_N;
 }
 
@@ -4836,6 +5459,10 @@ static void run_chain_sweep_mode(const CacheInfo *cache, const Topology *topo,
                "  configured size limit.\n" RESET);
         return;
     }
+    /* Room to pick the L3 chunks' pages by colour (col_place_sets()),
+     * where the DRAM plan doesn't already provide it. */
+    if (ok[1] && need < 8 * plan[1].total && 8 * plan[1].total <= max_size)
+        need = 8 * plan[1].total;
     g_total = n_ok * CHSWEEP_N;
     g_done  = 0;
 
@@ -4846,6 +5473,14 @@ static void run_chain_sweep_mode(const CacheInfo *cache, const Topology *topo,
     }
     memset(buf, 0xAA, need);
     page_mode_verify(need);
+    if (ok[1] && col_begin(topo)) {
+        int m = (g_page_mode == PAGE_LARGE) ? col_map_add(buf, need) : -1;
+        static WorkPlan placed;
+        if (col_prepare()
+            && col_place_sets(1, &plan[1], NULL, &placed, NULL, topo, m, -1, 0) == 1)
+            plan[1] = placed;
+        col_end();
+    }
 
     double gbps[CHSWEEP_LEVELS][CHSWEEP_N];
     for (int l = 0; l < CHSWEEP_LEVELS; l++) {
@@ -5054,6 +5689,13 @@ static void csv_write_meta(FILE *f, const CacheInfo *c, const Topology *topo,
         else                fprintf(f, "Latency CPU;not pinned\n");
         fprintf(f, "Latency buffer pages;%s\n", lat_pages_str());
     }
+    /* Whether the L3 points ran on pages spread over the L3's page
+     * colours (col_begin()) - only where the L3 has them. */
+    if (g_col_rep.state > 0)
+        fprintf(f, "L3 page colours;%d, spread evenly (%d pages sorted)\n",
+                g_col_rep.k, g_col_rep.pages);
+    else if (g_col_rep.state < 0)
+        fprintf(f, "L3 page colours;%d, not sorted (address order)\n", g_col_rep.k);
     fprintf(f, "Core pinning;%s\n", g_nopin ? "off (--nopin)" : "on");
     {
         char gov[64];
@@ -5852,6 +6494,28 @@ static void print_summary(const SumRow (*sums)[SUM_ROWS], int n_runs,
                            "comparable to runs with the same page mode");
         }
     }
+    /* Page colours of the L3 (col_begin()), where the L3 row ran: that
+     * they were evened out, or the warning that the L3 figures depend
+     * on where the pages happened to lie. */
+    {
+        int any_l3 = 0;
+        for (int r = 0; r < n_runs; r++) if (have_bw[r][2] || have_lat[r][2]) any_l3 = 1;
+        if (any_l3 && g_col_rep.state > 0) {
+            n = 0;
+            note_add(note, sizeof(note), &n,
+                     "L3 has %d~page~colours: L3 points use pages spread evenly over "
+                     "them (%d~pages sorted in %.1f~s)",
+                     g_col_rep.k, g_col_rep.pages, g_col_rep.sec);
+            print_note(GRAY, "\xc2\xb7", note);
+        } else if (any_l3 && g_col_rep.state < 0) {
+            n = 0;
+            note_add(note, sizeof(note), &n,
+                     "L3 has %d~page~colours, but the pages could not be sorted by "
+                     "them - the L3 figures depend on where the pages lie and can "
+                     "come out too low", g_col_rep.k);
+            print_note(YELLOW, "!", note);
+        }
+    }
     /* Spread of the measurement windows, summarized across all points
      * (interquartile range of the thread aggregate, see
      * bench_note_spread). The median sits at 1 to 2% on a quiet
@@ -6586,6 +7250,7 @@ static int run_test(TestSet set, const CacheInfo *cache, const CacheInfo *lat_ca
      * allocate/free their own buffers instead of the buf_a/buf_b pair
      * below. Dispatched here, before any of that classic-mode state is
      * built. */
+    g_col_rep.state = 0;   /* set again by col_begin() where it runs */
     if (set == SET_LOADLAT) {
         run_loaded_latency_mode(cache, topo, dram_target, dram_valid, lat_dram);
         return 0;
@@ -6660,9 +7325,10 @@ static int run_test(TestSet set, const CacheInfo *cache, const CacheInfo *lat_ca
     /* buf_b is the copy destination: allocated COPY_DST_SHIFT larger
      * and placed by copy_dst_place(), buf_b_base is what gets freed. */
     char *buf_a = NULL, *buf_b = NULL, *buf_b_base = NULL;
-    L3Places l3pl;
-    memset(&l3pl, 0, sizeof(l3pl));
-    l3pl.n = 1;
+    /* static: sixteen plans are too large for the stack, and run_test()
+     * never runs twice at once */
+    static L3Places l3pl;
+    l3pl.n = 0;
     g_l3_fill   = l3_fill_pct(topo);
     g_l3_places = 0;
     if (run_seq || run_rnd) {
@@ -6677,43 +7343,11 @@ static int run_test(TestSet set, const CacheInfo *cache, const CacheInfo *lat_ca
             return 1;
         }
         buf_b = copy_dst_place(buf_a, buf_b_base);
-        l3pl.a[0] = buf_a; l3pl.b[0] = buf_b; l3pl.b_base[0] = buf_b_base;
         memset(buf_a, 0xAA, max_size);
         memset(buf_b, 0x55, max_size);
-        /* Extra L3 placements (see run_l3_places()), sized to the L3
-         * plans; all held at once so each gets pages of its own. A
-         * failed allocation only lowers the count. DRAM Test has no L3
-         * row and allocates none. */
-        if (!dram_only) {
-            int base_t = (threads > 1) ? threads : 1;
-            WorkPlan pa, pc;
-            if (plan_l3(&pa, cache, topo, base_t, max_size, 0)) {
-                l3pl.a_len = pa.total;
-                l3pl.b_len = plan_l3(&pc, cache, topo, base_t, max_size, 1)
-                             ? pc.total : 0;
-                while (l3pl.n < L3_PLACEMENTS) {
-                    char *a  = (char *)mem_alloc(l3pl.a_len);
-                    char *bb = l3pl.b_len
-                             ? (char *)mem_alloc(l3pl.b_len + COPY_DST_SHIFT) : NULL;
-                    if (!a || (l3pl.b_len && !bb)) {
-                        mem_free(a, l3pl.a_len);
-                        mem_free(bb, l3pl.b_len + COPY_DST_SHIFT);
-                        break;
-                    }
-                    char *b = bb ? copy_dst_place(a, bb) : NULL;
-                    memset(a, 0xAA, l3pl.a_len);
-                    if (b) memset(b, 0x55, l3pl.b_len);
-                    l3pl.a[l3pl.n] = a; l3pl.b[l3pl.n] = b;
-                    l3pl.b_base[l3pl.n] = bb;
-                    l3pl.n++;
-                }
-            }
-        }
         /* Only after filling: under Linux the kernel decides whether a
          * region gets large pages when it's actually faulted in. */
-        page_mode_verify(2 * max_size
-                         + (size_t)(l3pl.n - 1) * (l3pl.a_len + l3pl.b_len));
-        if (l3pl.a_len > 0) g_l3_places = l3pl.n;
+        page_mode_verify(2 * max_size);
     } else {
         /* Latency-Only mode: the latency block is the only buffer, so
          * the Pages line of the system block describes it. Never call
@@ -6730,6 +7364,38 @@ static int run_test(TestSet set, const CacheInfo *cache, const CacheInfo *lat_ca
                        "/sys/kernel/mm/transparent_hugepage/enabled"
                      : "partial THP - reduced TLB coverage");
 #endif
+    }
+
+    /* Page colours of the L3 (col_begin()): sort the pages of the
+     * latency block and both buffers, order the latency pages, place
+     * the L3 bandwidth sets. ma/mb stay -1 without colours. */
+    int col_ma = -1, col_mb = -1, col_bsh = 0;
+    if (col_begin(topo)) {
+        int ml = (g_lat.buf && g_lat.mode == PAGE_LARGE)
+               ? col_map_add(g_lat.buf, g_lat.bytes) : -1;
+        if (buf_a && g_page_mode == PAGE_LARGE) {
+            col_ma  = col_map_add(buf_a, max_size);
+            col_mb  = col_map_add(buf_b_base, max_size + COPY_DST_SHIFT);
+            col_bsh = (int)((size_t)(buf_b - buf_b_base) / COL_PAGE);
+        }
+        printf(GRAY "  Sorting large pages by L3 colour...    " RESET "\r");
+        fflush(stdout);
+        if (col_prepare()) {
+            col_lat_order(ml, 2 * l3_largest(topo));
+        } else {
+            col_ma = col_mb = -1;
+        }
+        printf("\033[2K\r");
+    }
+    /* L3 bandwidth sets (run_l3_places()). DRAM Test has no L3 row. */
+    if (buf_a && !dram_only) {
+        int base_t = (threads > 1) ? threads : 1;
+        WorkPlan pa, pc;
+        if (plan_l3(&pa, cache, topo, base_t, max_size, 0)) {
+            if (!plan_l3(&pc, cache, topo, base_t, max_size, 1)) pc.n = 0;
+            l3_places_build(&l3pl, &pa, &pc, topo, max_size, col_ma, col_mb, col_bsh);
+            g_l3_places = l3pl.n;
+        }
     }
 
     /* DRAM Test: the sweep table and latency curve only start at the
@@ -6828,13 +7494,25 @@ static int run_test(TestSet set, const CacheInfo *cache, const CacheInfo *lat_ca
              * deliver L1-resident throughput") is its own valid metric -
              * just a different one from "throughput of a single core". */
             int t = (threads > 1) ? threads : 1;
-            WorkPlan plan;
+            /* Static: each plan is several KiB, and the sizes run one
+             * after the other. */
+            static WorkPlan plan, cplan, placed[2];
             plan_split(&plan, sz, t, topo);
+            cplan = plan;
+            /* Sizes within the L3 on pages spread over its colours,
+             * like the summary - the curve otherwise shows whatever the
+             * page placement gives (col_place_sets()). */
+            if (col_ma >= 0 && col_matters(topo, sz) && sz <= cache->l3_total
+                && col_place_sets(1, &plan, &plan, &placed[0], &placed[1],
+                                  topo, col_ma, col_mb, col_bsh) == 1) {
+                plan  = placed[0];
+                cplan = placed[1];
+            }
 
             if (run_seq) {
                 progress("Sequential","Read",  szlbl); rows[i].seq_read  = run_read_plan (&plan, g_seq_read,  NULL, buf_a);
                 progress("Sequential","Write", szlbl); rows[i].seq_write = run_write_plan(&plan, g_seq_write, NULL, buf_a);
-                progress("Sequential","Copy",  szlbl); rows[i].seq_copy  = run_copy_plan (&plan, g_seq_copy,  NULL, buf_b, buf_a);
+                progress("Sequential","Copy",  szlbl); rows[i].seq_copy  = run_copy_plan (&cplan, g_seq_copy, NULL, buf_b, buf_a);
             }
             if (run_rnd) {
                 /* The prep function builds the pointer chains before the
@@ -6849,7 +7527,7 @@ static int run_test(TestSet set, const CacheInfo *cache, const CacheInfo *lat_ca
                     progress("Random",    "Write", szlbl); rows[i].rnd_write = run_write_plan(&plan, ks->wr, ks->wr_prep, buf_a);
                 }
                 if (ksc) {
-                    progress("Random",    "Copy",  szlbl); rows[i].rnd_copy  = run_copy_plan (&plan, ksc->cp, ksc->cp_prep, buf_b, buf_a);
+                    progress("Random",    "Copy",  szlbl); rows[i].rnd_copy  = run_copy_plan (&cplan, ksc->cp, ksc->cp_prep, buf_b, buf_a);
                 }
             }
         }
@@ -6994,12 +7672,12 @@ static int run_test(TestSet set, const CacheInfo *cache, const CacheInfo *lat_ca
                     sum[l].bw.seq_copy  = run_copy_plan (&plan, seq_copy_nt_bench,  NULL, buf_b, buf_a);
                 } else if (run_seq && bw_ok && l == 2) {
                     progress(lvlname[l], "Read",  szlbl);
-                    sum[l].bw.seq_read  = run_l3_places(&l3pl, &plan, g_seq_read, NULL, NULL, NULL);
+                    sum[l].bw.seq_read  = run_l3_places(&l3pl, buf_a, buf_b, g_seq_read, NULL, NULL, NULL);
                     progress(lvlname[l], "Write", szlbl);
-                    sum[l].bw.seq_write = run_l3_places(&l3pl, &plan, NULL, g_seq_write, NULL, NULL);
+                    sum[l].bw.seq_write = run_l3_places(&l3pl, buf_a, buf_b, NULL, g_seq_write, NULL, NULL);
                     progress(lvlname[l], "Copy",  szlbl);
                     sum[l].bw.seq_copy  = cplan_ok
-                        ? run_l3_places(&l3pl, &cplan, NULL, NULL, g_seq_copy, NULL)
+                        ? run_l3_places(&l3pl, buf_a, buf_b, NULL, NULL, g_seq_copy, NULL)
                         : -1.0;
                 } else if (run_seq && bw_ok) {
                     progress(lvlname[l], "Read",  szlbl);
@@ -7017,12 +7695,12 @@ static int run_test(TestSet set, const CacheInfo *cache, const CacheInfo *lat_ca
                 if (run_rnd && bw_ok && l == 2) {
                     const RndSet *ks = &RND_SET_SHARED;
                     progress(lvlname[l], "RRead",  szlbl);
-                    sum[l].bw.rnd_read  = run_l3_places(&l3pl, &plan, ks->rd, NULL, NULL, ks->rd_prep);
+                    sum[l].bw.rnd_read  = run_l3_places(&l3pl, buf_a, buf_b, ks->rd, NULL, NULL, ks->rd_prep);
                     progress(lvlname[l], "RWrite", szlbl);
-                    sum[l].bw.rnd_write = run_l3_places(&l3pl, &plan, NULL, ks->wr, NULL, ks->wr_prep);
+                    sum[l].bw.rnd_write = run_l3_places(&l3pl, buf_a, buf_b, NULL, ks->wr, NULL, ks->wr_prep);
                     progress(lvlname[l], "RCopy",  szlbl);
                     sum[l].bw.rnd_copy  = cplan_ok
-                        ? run_l3_places(&l3pl, &cplan, NULL, NULL, ks->cp, ks->cp_prep)
+                        ? run_l3_places(&l3pl, buf_a, buf_b, NULL, NULL, ks->cp, ks->cp_prep)
                         : -1.0;
                 } else if (run_rnd && bw_ok && l != 4 && l != 0) {
                     const RndSet *ks = (l == 1) ? &RND_SET_PRIV : &RND_SET_SHARED;
@@ -7150,16 +7828,54 @@ static int run_test(TestSet set, const CacheInfo *cache, const CacheInfo *lat_ca
            "\n  Tip: for command-line flags & performance tips, see the README\n" RESET);
     sep(1, 80);
 
-    for (int k = 1; k < l3pl.n; k++) {
-        mem_free(l3pl.a[k], l3pl.a_len);
-        mem_free(l3pl.b_base[k], l3pl.b_len + COPY_DST_SHIFT);
-    }
+    col_end();
     mem_free(buf_a, max_size); mem_free(buf_b_base, max_size + COPY_DST_SHIFT);
     lat_block_free();
     return 0;
 }
 
 /* ─── main ───────────────────────────────────────────────────────── */
+
+/* -h/--help: the options in brief; misc/Details.md has them with examples
+ * and must be changed together with this list. */
+static void print_usage(void) {
+    printf("RAMmler " RAMMLER_VERSION " - RAM Bandwidth & Latency Benchmark\n"
+           "\n"
+           "Usage: RAMmler [options] [MiB]\n"
+           "\n"
+           "  MiB                 largest buffer size in MiB, e.g. 1024 (default 2048)\n"
+           "  -s, --set <set>     pre-select a test set, the menu still shows:\n"
+           "                      bench seq rnd lat dram sum sum5 loadlat rwmix chains\n"
+           "  -y, --yes           skip the menu, run the set once and exit\n"
+           "  -t, --threads <n>   fixed thread count instead of auto-detection\n"
+           "  -fast, --fast       0.5 s instead of 1.5 s per test (unofficial score)\n"
+           "  --avx2              AVX2 sequential kernels even on CPUs with AVX-512\n"
+           "  --nolog             do not write CSV log files\n"
+           "  --nopin             do not pin worker threads to cores\n"
+           "  -h, --help          show this list and exit\n"
+           "\n"
+           "Details and examples: misc/Details.md, section Command-Line Options\n"
+           "(https://github.com/Jaffech/RAMmler).\n");
+}
+
+/* A command-line number: the WHOLE argument a decimal integer in
+ * [1, max], else 0 - atoi() took "512abc" as 512 and "--help" as 0. */
+static long arg_count(const char *s, long max) {
+    char *end;
+    errno = 0;
+    long v = strtol(s, &end, 10);
+    if (end == s || *end != '\0' || errno != 0 || v < 1 || v > max) return 0;
+    return v;
+}
+
+/* Bad command line: message on stderr, hint to --help. The caller
+ * returns 1. */
+static void arg_error(const char *what, const char *arg) {
+    fprintf(stderr, "%s '%s'. Run with --help for the options.\n", what, arg);
+#ifdef _WIN32
+    win_pause_exit();
+#endif
+}
 
 int main(int argc, char *argv[]) {
 #ifdef _WIN32
@@ -7182,7 +7898,17 @@ int main(int argc, char *argv[]) {
     int     force_avx2      = 0;
     TestSet set             = SET_BENCH;
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "-fast") == 0 || strcmp(argv[i], "--fast") == 0)
+        int needs_value = strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "--threads") == 0
+                       || strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "--set") == 0;
+        if (needs_value && i + 1 >= argc) {
+            arg_error("Missing value after", argv[i]);
+            return 1;
+        }
+        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            print_usage();
+            return 0;
+        }
+        else if (strcmp(argv[i], "-fast") == 0 || strcmp(argv[i], "--fast") == 0)
             fast = 1;
         else if (strcmp(argv[i], "--nolog") == 0)
             write_logs = 0;
@@ -7192,11 +7918,15 @@ int main(int argc, char *argv[]) {
             force_avx2 = 1;
         else if (strcmp(argv[i], "-y") == 0 || strcmp(argv[i], "--yes") == 0)
             skip_menu = 1;
-        else if ((strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "--threads") == 0)
-                 && i + 1 < argc)
-            threads_override = atoi(argv[++i]);
-        else if ((strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "--set") == 0)
-                 && i + 1 < argc) {
+        else if (strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "--threads") == 0) {
+            /* Above MAX_THREADS is clamped below, as for auto-detection. */
+            threads_override = (int)arg_count(argv[++i], 1L << 20);
+            if (threads_override == 0) {
+                arg_error("Invalid thread count", argv[i]);
+                return 1;
+            }
+        }
+        else if (strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "--set") == 0) {
             const char *s = argv[++i];
             if      (strcmp(s, "bench") == 0) set = SET_BENCH;
             else if (strcmp(s, "seq")  == 0) set = SET_SEQ;
@@ -7209,15 +7939,22 @@ int main(int argc, char *argv[]) {
             else if (strcmp(s, "rwmix")   == 0) set = SET_RWMIX;
             else if (strcmp(s, "chains")  == 0) set = SET_CHAINS;
             else {
-                fprintf(stderr, "Unknown test set '%s' (use bench/seq/rnd/lat/dram/sum/sum5/loadlat/rwmix/chains).\n", s);
-#ifdef _WIN32
-                win_pause_exit();
-#endif
+                arg_error("Unknown test set", s);
                 return 1;
             }
         }
-        else
-            max_mb = (size_t)atoi(argv[i]);
+        else if (argv[i][0] == '-') {
+            arg_error("Unknown option", argv[i]);
+            return 1;
+        }
+        else {
+            /* Up to 1 TiB; the sizes stop at 2 GiB anyway. */
+            max_mb = (size_t)arg_count(argv[i], 1L << 20);
+            if (max_mb == 0) {
+                arg_error("Not a buffer size in MiB:", argv[i]);
+                return 1;
+            }
+        }
     }
     if (fast) BENCH_SEC = 0.5;
 #ifdef _WIN32

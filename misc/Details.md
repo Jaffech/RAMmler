@@ -86,8 +86,9 @@ overwriting the earlier file.
 Separator `;` with a decimal comma - the combination Excel and LibreOffice
 read as numbers without an import dialog under a German locale. Both files
 carry the same header block (CPU, cache sizes, physical core count, page
-mode, latency CPU and the page mode of the latency buffer, pinning status,
-ISA level, test set, time per test), so the summary alone stays
+mode, latency CPU and the page mode of the latency buffer, the L3 page
+colours where the L3 has them, pinning status, ISA level, test set, time
+per test), so the summary alone stays
 interpretable. Values that were not measured appear as an empty cell
 rather than `n/a` or `0`, keeping the column structure identical across
 all test sets. The random columns are listed twice: in GB/s as on screen,
@@ -203,8 +204,18 @@ sudo taskset -c 0 ./RAMmler -t 1
   2 MiB page (X3D: 6 MiB per way): the physical placement of the pages
   then decides how evenly the sets fill, and at 75 % single sets overflow
   differently with every start. L3 bandwidth is the mean over eight buffer
-  placements held at the same time, since a single one still varies
-  between starts. Colors follow the cache level of the test size
+  placements on pages of their own, since a single one still varies
+  between starts. On such an L3 every 2 MiB page reaches only one of
+  way / page groups of sets, its colour (X3D: three); pages of a single
+  colour use a third of the cache. RAMmler therefore sorts its pages by
+  colour once per run (by timing, under a second) and runs every L3 point -
+  latency, bandwidth, the L3 sizes of the tables and curve - on pages
+  spread evenly over the colours. Otherwise the result would depend on
+  where the operating system put the pages: after a stress test that
+  churned through memory, Windows hands out long runs of one colour, and
+  L3 latency read 30 instead of 10 ns until the next reboot. A note below
+  the summary and `L3 page colours` in the CSV header report the sort; a
+  yellow warning appears if the colours could not be determined. Colors follow the cache level of the test size
   everywhere (L1 green, L2 cyan, L3 yellow, DRAM orange). The system info
   block is repeated directly before the summary, so a screenshot of just
   the lower part still shows the full hardware context.
@@ -337,6 +348,8 @@ RAMmler <version>  -  RAM Bandwidth & Latency Benchmark
     to 75%, L3 to 50% (mean of 8 placements); DRAM = 16x total L3
   · Random: pointer chase, 64 B per access; DRAM NT: non-temporal stores
   · Latency on CPU 0, DRAM at 768 MiB, 2 MiB large pages (100% THP)
+  · L3 has 3 page colours: L3 points use pages spread evenly over them
+    (1122 pages sorted in 0.8 s)
 
   Summary log   summary_logs/RAMmler_120826_1552.csv
   Complete log  complete_logs/RAMmler_120826_1552.csv
@@ -413,6 +426,7 @@ Windows) and combine freely, e.g. `-fast 1024`.
 ./RAMmler --nolog           # do not write CSV log files
 ./RAMmler --nopin           # do not pin worker threads to cores
 ./RAMmler --avx2            # start with AVX2 sequential kernels even on CPUs with AVX-512
+./RAMmler --help            # list the options and exit (wrong options end with a message)
 ```
 
 `-y`/`--yes` skips the menu entirely and starts with the test set given
