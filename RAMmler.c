@@ -3730,7 +3730,9 @@ static double bench_latency_pinned(size_t size_bytes) {
  * chosen so each colour gets the same share (col_place_sets()). Sorting
  * runs once per run on the latency core, well under a second, and only where
  * way/page is a whole number of at least two and the pages are large;
- * everywhere else nothing changes. */
+ * everywhere else nothing changes. Being timing alone, it can be thrown
+ * off by other load on the machine, so a failed search is repeated once
+ * from scratch after a pause (COL_ATTEMPTS, COL_RETRY_MS). */
 #define COL_PAGE     ((size_t)2 * 1024 * 1024)
 #define COL_LINES    ((int)(COL_PAGE / 64))
 #define COL_PROBE    256     /* lines per page timed to see if it was evicted */
@@ -3740,6 +3742,9 @@ static double bench_latency_pinned(size_t size_bytes) {
 #define COL_REF_MAX  64
 #define COL_BATCH    8       /* pages tested against a reference at once */
 #define COL_TRIES    6
+#define COL_ATTEMPTS 2       /* searches for the reference sets before giving up */
+#define COL_RETRY_MS 2000    /* pause before the next one: lets a disturbance pass */
+#define COL_WARM_MS  50      /* load after the pause, the core clocked down in it */
 
 typedef struct {
     int      k;                       /* colours, 0 = off */
@@ -3966,28 +3971,17 @@ static void col_sort_range(int m, int from, int to) {
 
 static int col_of(int m, int p) { return g_col.col[g_col.first[m] + p]; }
 
-/* Finds the reference sets in a random sample of all pages. Returns 0
- * if the colours could not be told apart - the run then keeps address
- * order. Pinned to the latency core. */
-static int col_prepare(void) {
-    int want = g_col.ways + g_col.ways / 2;
-    if (want > COL_REF_MAX) want = COL_REF_MAX;
-    if (g_col.k && g_col.total == 0) g_col_rep.state = 0;   /* no large pages: nothing to sort */
-    if (!g_col.k || g_col.total < g_col.k * want) { g_col.k = 0; return 0; }
-    g_col.col  = (signed char *)malloc((size_t)g_col.total);
-    g_col.ring = (unsigned char *)calloc((size_t)g_col.total, 1);
-    int *all   = (int *)malloc(sizeof(int) * (size_t)g_col.total);
-    if (!g_col.col || !g_col.ring || !all) { free(all); g_col.k = 0; return 0; }
+/* One search for the reference sets in a random sample of all pages
+ * (all[], reshuffled). Starts from scratch, including the threshold.
+ * Returns 1 if every colour was found, 0 if they could not be told
+ * apart. */
+static int col_find_refs(int *all, int want, uint64_t *st) {
     memset(g_col.col, -1, (size_t)g_col.total);
-
-    PinState pin = pin_to_cpu(g_col.cpu);
-    uint64_t t0 = ns_now(), st = 0x5EEDC0105ULL;
-    int ok = 0;
-    for (int i = 0; i < g_col.total; i++) all[i] = i;
-    col_shuffle(all, g_col.total, &st);
+    memset(g_col.nref, 0, sizeof(g_col.nref));
+    g_col.sorted = 0;
+    col_shuffle(all, g_col.total, st);
     int smp[COL_SAMPLE], ns = g_col.total < COL_SAMPLE ? g_col.total : COL_SAMPLE;
     memcpy(smp, all, sizeof(int) * (size_t)ns);
-    free(all);
     for (int i = 0; i < ns; i++) col_ring(smp[i]);
 
     /* L3 hit time of a probe: ring loaded, L2 flushed by four other pages
@@ -4006,7 +4000,7 @@ static int col_prepare(void) {
     for (int c = 0; c < g_col.k - 1; c++) {
         int *ref = g_col.ref[c], nr = 0, found = 0;
         for (int t = 0; t < COL_TRIES && !found; t++) {
-            col_shuffle(rest, nrest, &st);
+            col_shuffle(rest, nrest, st);
             nr = col_grow(rest, nrest, ref);
             if (nr == 0) break;
             if (nr > want) continue;          /* two colours at once */
@@ -4025,7 +4019,7 @@ static int col_prepare(void) {
             }
             found = (nr >= want);
         }
-        if (!found) goto out;
+        if (!found) return 0;
         g_col.nref[c] = nr;
         for (int j = 0; j < nr; j++) g_col.col[ref[j]] = (signed char)c;
         /* the rest of the sample against this reference */
@@ -4049,12 +4043,51 @@ static int col_prepare(void) {
     for (int i = 0; i < nrest; i++) g_col.col[rest[i]] = (signed char)(g_col.k - 1);
     /* Every colour must show up in the sample about as often as it
      * exists - a third each; far less means the groups are not colours. */
-    ok = 1;
     for (int c = 0; c < g_col.k; c++)
-        if (cnt[c] < ns / (3 * g_col.k)) ok = 0;
+        if (cnt[c] < ns / (3 * g_col.k)) return 0;
     g_col.sorted = ns;
-out:
-    g_col.ns += ns_now() - t0;
+    return 1;
+}
+
+/* Pause before another search, then load until the core is back at its
+ * clock: the threshold is timed right after, and a slow core would set
+ * it too high. */
+static void col_retry_wait(int g) {
+#ifdef _WIN32
+    Sleep(COL_RETRY_MS);
+#else
+    struct timespec ts = { COL_RETRY_MS / 1000, (COL_RETRY_MS % 1000) * 1000000L };
+    nanosleep(&ts, NULL);
+#endif
+    uint64_t t0 = ns_now();
+    while (ns_now() - t0 < COL_WARM_MS * 1000000ULL) col_touch(g);
+}
+
+/* Finds the reference sets, after a pause in a second attempt with
+ * another sample if the first one fails. Returns 0 if the colours could
+ * not be told apart - the run then keeps address order. Pinned to the
+ * latency core. The time reported leaves out the pause. */
+static int col_prepare(void) {
+    int want = g_col.ways + g_col.ways / 2;
+    if (want > COL_REF_MAX) want = COL_REF_MAX;
+    if (g_col.k && g_col.total == 0) g_col_rep.state = 0;   /* no large pages: nothing to sort */
+    if (!g_col.k || g_col.total < g_col.k * want) { g_col.k = 0; return 0; }
+    g_col.col  = (signed char *)malloc((size_t)g_col.total);
+    g_col.ring = (unsigned char *)calloc((size_t)g_col.total, 1);
+    int *all   = (int *)malloc(sizeof(int) * (size_t)g_col.total);
+    if (!g_col.col || !g_col.ring || !all) { free(all); g_col.k = 0; return 0; }
+    for (int i = 0; i < g_col.total; i++) all[i] = i;
+
+    PinState pin = pin_to_cpu(g_col.cpu);
+    uint64_t st = 0x5EEDC0105ULL;
+    int ok = 0;
+    for (int a = 0; a < COL_ATTEMPTS && !ok; a++) {
+        if (a > 0) col_retry_wait(all[0]);
+        uint64_t t0 = ns_now();
+        ok = col_find_refs(all, want, &st);
+        g_col.ns += ns_now() - t0;
+    }
+    free(all);
     pin_restore(&pin);
     g_col_rep.sec = (double)g_col.ns / 1e9;
     if (!ok) {

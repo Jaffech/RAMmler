@@ -3,6 +3,18 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.X.X  -  Second attempt at sorting the L3 pages
+--------------------------------------------------------------------------------
+  - If the large pages cannot be matched to the L3's page colours, RAMmler
+    tries once more after a pause of 2 s, with another sample and a newly
+    measured threshold. The sort rests on timing alone, so a short
+    disturbance by other programs could prevent it for the whole run.
+  - If the second attempt fails as well, the pages stay in address order
+    and the yellow warning appears as before.
+  - If the first attempt succeeds, nothing changes; the score stays at
+    version 1.
+
+--------------------------------------------------------------------------------
 0.10.5  -  Score based on 1000 points
 --------------------------------------------------------------------------------
   - The reference system stands for 1000 instead of 10000 points. Total,

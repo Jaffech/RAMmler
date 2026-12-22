@@ -3,6 +3,19 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.X.X  -  Zweiter Versuch für die L3-Seitensortierung
+--------------------------------------------------------------------------------
+  - Scheitert die Zuordnung der großen Seiten zu den Seitenfarben des L3,
+    versucht RAMmler sie nach 2 s Pause einmal neu, mit anderer
+    Stichprobe und neu gemessener Schwelle. Sie beruht allein auf
+    Zeitmessung, eine kurze Störung durch andere Programme konnte sie
+    bisher für den ganzen Lauf verhindern.
+  - Scheitert auch der zweite Versuch, bleibt es bei der Adressreihenfolge
+    und der gelben Warnung.
+  - Gelingt der erste Versuch, ist der Ablauf unverändert; der Score
+    bleibt Version 1.
+
+--------------------------------------------------------------------------------
 0.10.5  -  Score mit 1000 Punkten als Basis
 --------------------------------------------------------------------------------
   - Das Referenzsystem entspricht 1000 statt 10000 Punkten. Gesamt-, DRAM-
