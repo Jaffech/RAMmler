@@ -3,6 +3,19 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.10.5  -  Score based on 1000 points
+--------------------------------------------------------------------------------
+  - The reference system stands for 1000 instead of 10000 points. Total,
+    DRAM and cache score and the list of known systems are one digit
+    shorter. One point is 0.1 %, about the smallest spread between two
+    runs; more digits only showed noise.
+  - Components, weights and reference values are unchanged, the score
+    stays version 1: figures up to 0.10.4 divided by 10 compare directly.
+  - "Last runs" converts older logs by the reference points named in the
+    log, so the change to the last run is right across the switch as
+    well.
+
+--------------------------------------------------------------------------------
 0.10.4  -  L3 independent of where the large pages lie
 --------------------------------------------------------------------------------
   - L3 points run on pages spread evenly over the L3's page colours
@@ -153,17 +166,7 @@
     shipped .exe.
 
 --------------------------------------------------------------------------------
-0.9.4  -  Summary in level colors, Time/Test only with -fast
---------------------------------------------------------------------------------
-  - The summary rows carry the color of their level (L1 green, L2 cyan,
-    L3 yellow, DRAM and DRAM NT orange), not just the level name - as in
-    the sweep tables. The size column and placeholders stay gray.
-  - Time/Test appears in the test settings only with -fast: the value
-    only governs Random and Latency (Sequential measures in fixed 10 ms
-    windows) and was otherwise always the same. The CSV still carries it.
-
---------------------------------------------------------------------------------
- Older versions (0.9.3 down to v1.0): see GitHub Releases,
+ Older versions (0.9.4 down to v1.0): see GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - every version since v1.0
  carries this changelog's full notes there.
 --------------------------------------------------------------------------------

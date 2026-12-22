@@ -3,6 +3,20 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.10.5  -  Score mit 1000 Punkten als Basis
+--------------------------------------------------------------------------------
+  - Das Referenzsystem entspricht 1000 statt 10000 Punkten. Gesamt-, DRAM-
+    und Cache-Score sowie die Liste bekannter Systeme sind damit eine
+    Stelle kürzer. Ein Punkt sind 0,1 %, etwa die kleinste Streuung
+    zwischen zwei Läufen; mehr Stellen zeigten nur Rauschen.
+  - Komponenten, Gewichte und Referenzwerte sind unverändert, der Score
+    bleibt Version 1: Werte bis 0.10.4 geteilt durch 10 sind direkt
+    vergleichbar.
+  - "Last runs" rechnet ältere Logs über die im Log genannte Punktzahl
+    des Referenzsystems um, die Abweichung zum letzten Lauf stimmt also
+    auch über den Wechsel hinweg.
+
+--------------------------------------------------------------------------------
 0.10.4  -  L3 unabhängig von der Lage der großen Seiten
 --------------------------------------------------------------------------------
   - L3-Punkte laufen auf Seiten, die gleichmäßig über die Seitenfarben
@@ -157,18 +171,7 @@
     gefunden, derselbe Code wie in der ausgelieferten .exe.
 
 --------------------------------------------------------------------------------
-0.9.4  -  Zusammenfassung in Ebenenfarben, Time/Test nur bei -fast
---------------------------------------------------------------------------------
-  - Die Zeilen der Zusammenfassung tragen die Farbe ihrer Ebene (L1 grün,
-    L2 cyan, L3 gelb, DRAM und DRAM NT orange), nicht nur der Ebenenname -
-    wie in den Sweep-Tabellen. Größenspalte und Platzhalter bleiben grau.
-  - Time/Test steht in den Testeinstellungen nur noch bei -fast: der Wert
-    gilt nur für Random und Latenz (Sequential misst in festen
-    10-ms-Fenstern) und war sonst immer derselbe. Die CSV führt ihn
-    weiterhin.
-
---------------------------------------------------------------------------------
- Ältere Versionen (0.9.3 abwärts bis v1.0): siehe GitHub Releases,
+ Ältere Versionen (0.9.4 abwärts bis v1.0): siehe GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - dort trägt jede Version
  seit v1.0 die vollständigen Notes dieses Changelogs.
 --------------------------------------------------------------------------------

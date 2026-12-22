@@ -120,7 +120,7 @@ and how it is measured:
 The Benchmark measures the summary three times and takes the median of
 every figure, then the DRAM bandwidth at mixed read/write ratios and the
 DRAM latency under write and read load. The score is a weighted
-geometric mean against a reference system (10000 points): 75 % DRAM,
+geometric mean against a reference system (1000 points): 75 % DRAM,
 25 % caches, shown as total, DRAM and cache score.
 
 Below the score your own system stands in a block of its own, together

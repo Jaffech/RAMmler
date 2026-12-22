@@ -26,7 +26,7 @@ while the other cores run a sequential write load, then a read load
 (unthrottled, and paced to 25/50/75 % of that bandwidth; every level the
 median of three starts).
 
-The score is a weighted geometric mean against a reference system (10000
+The score is a weighted geometric mean against a reference system (1000
 points): 75 % DRAM (sequential and random bandwidth, R/W mix, latency,
 loaded latency), 25 % caches (L1/L2/L3, bandwidth and latency half each);
 shown as total, DRAM and cache score, with the range of the single runs.

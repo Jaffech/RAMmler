@@ -1,5 +1,5 @@
 /*
- * RAMmler 0.10.4 - RAM Bandwidth & Latency Benchmark
+ * RAMmler 0.10.5 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy across all test sizes
  *
  * Copyright 2026 Jaffech
@@ -54,7 +54,7 @@
  * as a literal in three places (header, CSV); a version bump that
  * misses one spot would otherwise only surface later, when comparing
  * two runs, not at build time. */
-#define RAMMLER_VERSION "0.10.4"
+#define RAMMLER_VERSION "0.10.5"
 #define BENCH_SEC_DEFAULT  1.5
 static double BENCH_SEC = 1.5;
 #define KB              (1024ULL)
@@ -6583,9 +6583,12 @@ static void print_summary(const SumRow (*sums)[SUM_ROWS], int n_runs,
  *
  * SCORE_VERSION goes up with every change to components, weights,
  * references or the kernels behind them: scores are only comparable
- * within one score version. */
+ * within one score version. SCORE_REF_POINTS is a plain scale factor
+ * and not part of that: every log names its own, last_run_read()
+ * converts. 1000 points make one point 0.1%, about the smallest spread
+ * between runs - more digits would only show noise. */
 #define SCORE_VERSION    1
-#define SCORE_REF_POINTS 10000.0
+#define SCORE_REF_POINTS 1000.0
 
 typedef enum {
     SC_SEQ_R, SC_SEQ_W, SC_SEQ_C, SC_RND_R, SC_RND_W, SC_RND_C,
@@ -6606,12 +6609,12 @@ typedef struct {
 /* Reference values: medians of three Benchmark runs on the reference
  * system (9800X3D, 2x16 GiB DDR5-6000 30-38-38, FCLK 2000, Gear Down Mode
  * on, Curve Optimizer off, no tuning, CachyOS), so a default system
- * lands near 10000 points. The L3 rows are derived instead of measured:
+ * lands near 1000 points. The L3 rows are derived instead of measured:
  * medians of ten process starts with the L3 rule of l3_target() and
  * run_l3_places() on the same machine with PBO +200 MHz, divided by
  * 1.0357, the core clock ratio its L1/L2 latency showed against the
  * reference (L3 hits run at core clock; at the 50% fill RAM and FCLK
- * barely enter). Expected error a few points of score, within the
+ * barely enter). Expected error about two points of score, within the
  * spread between boots. */
 static const ScoreComp score_comp[] = {
     { "DRAM Seq Read",        0, 3, SC_SEQ_R,  7.5,   59.050 },
@@ -6660,6 +6663,7 @@ static const char *score_group_name[2] = { "DRAM", "Cache" };
  * DRAM and cache score come from the same start, so the three stay
  * consistent (total = DRAM^0.75 x cache^0.25). CPU as model number
  * only, the row has to fit 80 columns next to the three scores.
+ * The points are on the SCORE_REF_POINTS scale.
  * An entry counts only for the score version it was measured with:
  * after raising SCORE_VERSION the old entries drop out of the list
  * until they are recomputed or measured again. */
@@ -6676,18 +6680,18 @@ typedef struct {
 } ScoreSystem;
 
 static const ScoreSystem score_systems[] = {
-    { 1, 13895.0, 13657.0, 14635.0, "9950X3D", "2x24 GiB DDR5-6600 CL30", "Windows", "hard tuned" },
-    { 1, 13796.0, 13490.0, 14760.0, "9950X3D", "2x24 GiB DDR5-6600 CL30", "Linux", "hard tuned" },
-    { 1, 12319.0, 12328.0, 12295.0, "7950X",   "4x16 GiB DDR5-6000 CL34", "Linux", "slightly tuned" },
-    { 1, 12215.0, 12163.0, 12371.0, "7950X",   "4x16 GiB DDR5-6000 CL34", "Windows", "slightly tuned" },
-    { 1, 11766.0, 13803.0,  7288.0, "8700F",   "2x16 GiB DDR5-9000 CL40", "Windows", "hard tuned" },
-    { 1, 11507.0, 11932.0, 10322.0, "9800X3D", "2x16 GiB DDR5-6000 CL28", "Linux", "hard tuned" },
-    { 1, 11048.0, 10671.0, 12262.0, "7950X",   "4x16 GiB DDR5-6000 CL34", "Linux", "EXPO" },
-    { 1, 10882.0, 10431.0, 12355.0, "7950X",   "4x16 GiB DDR5-6000 CL34", "Windows", "EXPO" },
-    { 1, 10000.0, 10000.0, 10000.0, "9800X3D", "2x16 GiB DDR5-6000 CL30", "Linux", "EXPO, reference" },
-    { 1,  9975.0,  8831.0, 14378.0, "9950X3D", "2x24 GiB DDR5-6000 CL30", "Windows", "EXPO" },
-    { 1,  9894.0,  8703.0, 14538.0, "9950X3D", "2x24 GiB DDR5-6000 CL30", "Linux", "EXPO" },
-    { 1,  9783.0, 10592.0,  7708.0, "8700F",   "2x16 GiB DDR5-6000 CL30", "Windows", "EXPO" },
+    { 1, 1390.0, 1366.0, 1463.0, "9950X3D", "2x24 GiB DDR5-6600 CL30", "Windows", "hard tuned" },
+    { 1, 1380.0, 1349.0, 1476.0, "9950X3D", "2x24 GiB DDR5-6600 CL30", "Linux", "hard tuned" },
+    { 1, 1232.0, 1233.0, 1230.0, "7950X",   "4x16 GiB DDR5-6000 CL34", "Linux", "slightly tuned" },
+    { 1, 1221.0, 1216.0, 1237.0, "7950X",   "4x16 GiB DDR5-6000 CL34", "Windows", "slightly tuned" },
+    { 1, 1177.0, 1380.0,  729.0, "8700F",   "2x16 GiB DDR5-9000 CL40", "Windows", "hard tuned" },
+    { 1, 1151.0, 1193.0, 1032.0, "9800X3D", "2x16 GiB DDR5-6000 CL28", "Linux", "hard tuned" },
+    { 1, 1105.0, 1067.0, 1226.0, "7950X",   "4x16 GiB DDR5-6000 CL34", "Linux", "EXPO" },
+    { 1, 1088.0, 1043.0, 1235.0, "7950X",   "4x16 GiB DDR5-6000 CL34", "Windows", "EXPO" },
+    { 1, 1000.0, 1000.0, 1000.0, "9800X3D", "2x16 GiB DDR5-6000 CL30", "Linux", "EXPO, reference" },
+    { 1,  998.0,  883.0, 1438.0, "9950X3D", "2x24 GiB DDR5-6000 CL30", "Windows", "EXPO" },
+    { 1,  989.0,  870.0, 1454.0, "9950X3D", "2x24 GiB DDR5-6000 CL30", "Linux", "EXPO" },
+    { 1,  978.0, 1059.0,  771.0, "8700F",   "2x16 GiB DDR5-6000 CL30", "Windows", "EXPO" },
 };
 #define N_SCORE_SYSTEMS ((int)(sizeof(score_systems) / sizeof(score_systems[0])))
 
@@ -6806,7 +6810,8 @@ static void bench_score_compute(const SumRow (*sums)[SUM_ROWS], int n_runs,
  * by the Timestamp line, not by file time (copying a log changes that).
  * Looked up before the own log is written, so it never finds the current
  * run. Logs from another working directory are not seen - the logs live
- * relative to it. */
+ * relative to it. A log written with another number of reference points
+ * is converted to SCORE_REF_POINTS, the scale changes no ratio. */
 #define LAST_RUNS 3
 typedef struct {
     double    total, group[2];   /* -1 = cell empty */
@@ -6842,22 +6847,25 @@ static void last_run_read(const char *path, const char *cpu, LastRuns *lr) {
     char line[512];
     int ver = -1, ts = 0, cpu_ok = 0, official = 0;
     int d = 0, mo = 0, y = 0, h = 0, mi = 0, s = 0;
-    double tot = -1.0, grp[2] = { -1.0, -1.0 };
+    double tot = -1.0, grp[2] = { -1.0, -1.0 }, ref_pts = -1.0;
     while (fgets(line, sizeof(line), f)) {
         line[strcspn(line, "\r\n")] = '\0';
         if (strncmp(line, "Timestamp;", 10) == 0)
             ts = sscanf(line + 10, "%d.%d.%d %d:%d:%d", &d, &mo, &y, &h, &mi, &s) == 6;
         else if (strncmp(line, "CPU;", 4) == 0)
             cpu_ok = strcmp(line + 4, cpu) == 0;
-        else if (strncmp(line, "Score (version ", 15) == 0)
+        else if (strncmp(line, "Score (version ", 15) == 0) {
+            const char *rp = strstr(line, "reference system = ");
             ver = atoi(line + 15);
+            if (rp) ref_pts = csv_cell_num(rp + 19);
+        }
         else if (strncmp(line, "Score;Total;", 12) == 0) tot    = csv_cell_num(line + 12);
         else if (strncmp(line, "Score;DRAM;", 11) == 0)  grp[0] = csv_cell_num(line + 11);
         else if (strncmp(line, "Score;Cache;", 12) == 0) grp[1] = csv_cell_num(line + 12);
         else if (strcmp(line, "Official;yes") == 0)       official = 1;
     }
     fclose(f);
-    if (!ts || !cpu_ok || ver != SCORE_VERSION || !(tot > 0)) return;
+    if (!ts || !cpu_ok || ver != SCORE_VERSION || !(tot > 0) || !(ref_pts > 0)) return;
     long long key = (((((long long)y * 100 + mo) * 100 + d) * 100 + h) * 100 + mi) * 100 + s;
     int pos = lr->n;                         /* insert sorted, newest first */
     while (pos > 0 && key > lr->r[pos - 1].key) pos--;
@@ -6867,9 +6875,10 @@ static void last_run_read(const char *path, const char *cpu, LastRuns *lr) {
     if (lr->n < LAST_RUNS) lr->n++;
     LastRun *e = &lr->r[pos];
     e->key      = key;
-    e->total    = tot;
-    e->group[0] = grp[0];
-    e->group[1] = grp[1];
+    double scale = SCORE_REF_POINTS / ref_pts;
+    e->total    = tot * scale;
+    e->group[0] = grp[0] * scale;            /* -1 (empty) stays below 0 */
+    e->group[1] = grp[1] * scale;
     e->official = official;
     snprintf(e->when, sizeof(e->when), "%02d.%02d.%04d %02d:%02d", d, mo, y, h, mi);
 }

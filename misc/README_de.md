@@ -122,7 +122,7 @@ Der Benchmark misst die Zusammenfassung dreimal und nimmt je Messwert den
 Median, danach die DRAM-Bandbreite bei gemischten Lese/Schreib-
 Verhältnissen und die DRAM-Latenz unter Schreib- und Leselast. Der Score
 ist ein gewichtetes geometrisches Mittel gegen ein Referenzsystem
-(10000 Punkte): 75 % DRAM, 25 % Caches, ausgewiesen als Gesamt-, DRAM-
+(1000 Punkte): 75 % DRAM, 25 % Caches, ausgewiesen als Gesamt-, DRAM-
 und Cache-Score.
 
 Unter dem Score steht das eigene System in einem eigenen Block, zusammen

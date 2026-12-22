@@ -27,7 +27,7 @@ lesen (ungedrosselt und auf 25/50/75 % dieser Bandbreite getaktet, jede
 Stufe der Median aus drei Starts).
 
 Der Score ist ein gewichtetes geometrisches Mittel gegen ein
-Referenzsystem (10000 Punkte): 75 % DRAM (sequentielle und
+Referenzsystem (1000 Punkte): 75 % DRAM (sequentielle und
 Random-Bandbreite, R/W Mix, Latenz, Loaded Latency), 25 % Caches
 (L1/L2/L3, Bandbreite und Latenz je zur Hälfte); ausgewiesen als Gesamt-,
 DRAM- und Cache-Score, mit der Spanne der Einzelläufe. Die Latenz bei
