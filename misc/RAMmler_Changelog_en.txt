@@ -13,6 +13,8 @@
     and the yellow warning appears as before.
   - If the first attempt succeeds, nothing changes; the score stays at
     version 1.
+  - Windows: the prompt at program exit names the Enter key instead of
+    any key, only Enter closes the window.
 
 --------------------------------------------------------------------------------
 0.10.5  -  Score based on 1000 points

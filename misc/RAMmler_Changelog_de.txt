@@ -14,6 +14,8 @@
     und der gelben Warnung.
   - Gelingt der erste Versuch, ist der Ablauf unverändert; der Score
     bleibt Version 1.
+  - Windows: Der Hinweis am Programmende nennt die Enter-Taste statt
+    einer beliebigen Taste, nur Enter schließt das Fenster.
 
 --------------------------------------------------------------------------------
 0.10.5  -  Score mit 1000 Punkten als Basis

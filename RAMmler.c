@@ -6109,7 +6109,7 @@ static void raise_process_priority(void) {
  * instead (wait_return_to_menu()). Not needed under Linux, since it's
  * usually started from an already-open terminal there. */
 static void win_pause_exit(void) {
-    printf(GRAY "\n  Press any key to exit..." RESET);
+    printf(GRAY "\n  Press Enter to exit..." RESET);
     fflush(stdout);
     getchar();
 }
