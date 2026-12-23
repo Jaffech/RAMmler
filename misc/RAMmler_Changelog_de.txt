@@ -3,7 +3,7 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
-0.X.X  -  Zweiter Versuch für die L3-Seitensortierung
+0.10.6  -  Zweiter Versuch für die L3-Seitensortierung
 --------------------------------------------------------------------------------
   - Scheitert die Zuordnung der großen Seiten zu den Seitenfarben des L3,
     versucht RAMmler sie nach 2 s Pause einmal neu, mit anderer
@@ -173,20 +173,7 @@
     Zeilen bleiben unverändert, `Macc/s` wird aus dem Mittel berechnet.
 
 --------------------------------------------------------------------------------
-0.9.5  -  Windows-Binary ohne Symbole
---------------------------------------------------------------------------------
-  - Die ausgelieferte .exe wird gestrippt, wie das statische
-    Linux-Binary: keine Symboltabelle und keine Debug-Sektionen mehr
-    (Funktions-, Variablen-, Typnamen, Zeilentabelle, Quelldateiname),
-    sie ist mit 354 statt 830 KB weniger als halb so groß. Programm und
-    Messwerte bleiben unverändert.
-  - make windows linkt zuerst RAMmler_<version>_unstripped.exe und
-    erzeugt daraus per Strip die .exe. make verify prüft die
-    ungestrippte Datei - die Kernel werden dort per Funktionsname
-    gefunden, derselbe Code wie in der ausgelieferten .exe.
-
---------------------------------------------------------------------------------
- Ältere Versionen (0.9.4 abwärts bis v1.0): siehe GitHub Releases,
+ Ältere Versionen (0.9.5 abwärts bis v1.0): siehe GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - dort trägt jede Version
  seit v1.0 die vollständigen Notes dieses Changelogs.
 --------------------------------------------------------------------------------

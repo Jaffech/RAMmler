@@ -3,7 +3,7 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
-0.X.X  -  Second attempt at sorting the L3 pages
+0.10.6  -  Second attempt at sorting the L3 pages
 --------------------------------------------------------------------------------
   - If the large pages cannot be matched to the L3's page colours, RAMmler
     tries once more after a pause of 2 s, with another sample and a newly
@@ -167,20 +167,7 @@
     is computed from the mean.
 
 --------------------------------------------------------------------------------
-0.9.5  -  Windows binary without symbols
---------------------------------------------------------------------------------
-  - The shipped .exe is stripped, like the static Linux binary: no
-    symbol table and no debug sections any more (function, variable and
-    type names, line table, source file name), and it is less than half
-    the size (354 instead of 830 KB). Program and measured values are
-    unchanged.
-  - make windows first links RAMmler_<version>_unstripped.exe and strips
-    it into the .exe. make verify checks the unstripped file - the
-    kernels are found there by function name, same code as in the
-    shipped .exe.
-
---------------------------------------------------------------------------------
- Older versions (0.9.4 down to v1.0): see GitHub Releases,
+ Older versions (0.9.5 down to v1.0): see GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - every version since v1.0
  carries this changelog's full notes there.
 --------------------------------------------------------------------------------

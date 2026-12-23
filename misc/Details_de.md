@@ -230,8 +230,8 @@ sudo taskset -c 0 ./RAMmler -t 1
   Speicher umgewälzt hat, vergibt Windows lange Läufe einer Farbe, und die
   L3-Latenz lag bis zum nächsten Neustart bei 30 statt 10 ns. Ein Hinweis
   unter der Zusammenfassung und `L3 page colours` im CSV-Kopf nennen die
-  Sortierung; konnten die Farben nicht bestimmt werden, erscheint eine
-  gelbe Warnung. Die Farbgebung folgt überall der
+  Sortierung; scheitert sie, versucht RAMmler es nach 2 s einmal neu, und
+  scheitert auch das, erscheint eine gelbe Warnung. Die Farbgebung folgt überall der
   Cache-Ebene der Testgröße (L1 grün, L2 cyan, L3 gelb, DRAM orange). Der
   System-Info-Block wird direkt vor der Zusammenfassung wiederholt, damit
   ein Screenshot von nur dem unteren Teil trotzdem den vollständigen

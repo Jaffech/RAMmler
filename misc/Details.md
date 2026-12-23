@@ -214,8 +214,9 @@ sudo taskset -c 0 ./RAMmler -t 1
   where the operating system put the pages: after a stress test that
   churned through memory, Windows hands out long runs of one colour, and
   L3 latency read 30 instead of 10 ns until the next reboot. A note below
-  the summary and `L3 page colours` in the CSV header report the sort; a
-  yellow warning appears if the colours could not be determined. Colors follow the cache level of the test size
+  the summary and `L3 page colours` in the CSV header report the sort; if
+  it fails, RAMmler tries once more after 2 s, and a yellow warning
+  appears if the second attempt fails as well. Colors follow the cache level of the test size
   everywhere (L1 green, L2 cyan, L3 yellow, DRAM orange). The system info
   block is repeated directly before the summary, so a screenshot of just
   the lower part still shows the full hardware context.
