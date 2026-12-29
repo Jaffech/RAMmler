@@ -175,9 +175,12 @@ A normal run is set up entirely in the menu. For scripted runs (`-y`,
 RAMmler is released under the Apache License 2.0. The full text is in
 [`LICENSE`](LICENSE); the copyright and attribution notice is in
 [`NOTICE`](NOTICE). The source tree bundles no third-party code; the
-Windows executable contains the MinGW-w64 runtime, whose licence notices
-are in
-[`misc/COPYING.MinGW-w64-runtime.txt`](misc/COPYING.MinGW-w64-runtime.txt).
+release binaries contain runtime libraries, whose licence notices are in
+`misc/`:
+- Windows: [MinGW-w64 runtime](misc/COPYING.MinGW-w64-runtime.txt) and
+  [winpthreads](misc/COPYING.winpthreads.txt)
+- Linux: glibc ([LGPL 2.1](misc/COPYING.glibc-LGPL-2.1.txt) and
+  [further notices](misc/COPYING.glibc-LICENSES.txt))
 
 ---
 

@@ -181,10 +181,12 @@ Ein normaler Lauf wird ganz im Menü eingestellt. Für Skriptläufe (`-y`,
 RAMmler steht unter der Apache-Lizenz 2.0. Der vollständige Text liegt im
 Repository-Wurzelverzeichnis in `LICENSE`, der Copyright- und
 Attributionshinweis in `NOTICE`. Der Quellbaum bindet keinen
-Fremdcode ein; die Windows-`.exe` enthält die MinGW-w64-Runtime, deren
-Lizenzhinweise in
-[`COPYING.MinGW-w64-runtime.txt`](COPYING.MinGW-w64-runtime.txt)
-stehen.
+Fremdcode ein; die Release-Binaries enthalten Laufzeitbibliotheken, deren
+Lizenzhinweise in `misc/` liegen:
+- Windows: [MinGW-w64-Runtime](COPYING.MinGW-w64-runtime.txt) und
+  [winpthreads](COPYING.winpthreads.txt)
+- Linux: glibc ([LGPL 2.1](COPYING.glibc-LGPL-2.1.txt) und
+  [weitere Hinweise](COPYING.glibc-LICENSES.txt))
 
 ---
 

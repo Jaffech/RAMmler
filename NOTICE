@@ -9,15 +9,18 @@ threads library and libm; the Windows build additionally links advapi32 for
 the privilege calls used to acquire large pages (OpenProcessToken /
 AdjustTokenPrivileges) and is statically linked against the MinGW-w64 runtime,
 which is distributed under its own permissive terms (mostly public domain and
-BSD-style, with the MinGW-w64 winpthreads component under the zlib/libpng
-licence). Its copyright and licence notices, which apply to every distributed
-Windows executable, are reproduced in misc/COPYING.MinGW-w64-runtime.txt.
+BSD-style, with the MinGW-w64 winpthreads component under the MIT and 3-clause
+BSD licences). The copyright and licence notices, which apply to every
+distributed Windows executable, are reproduced in
+misc/COPYING.MinGW-w64-runtime.txt and misc/COPYING.winpthreads.txt.
 
 The Linux release binary (RAMmler_v<version>_linux) is statically linked against
 the GNU C Library (glibc, including libm) and libgcc, taken from the x86-64-v3
 packages of CachyOS (fetched by misc/static_libs.sh). glibc is licensed under
-the GNU Lesser General Public License, version 2.1 or later; its source code is
-available at https://sourceware.org/glibc/ and from the CachyOS package
+the GNU Lesser General Public License, version 2.1 or later; the licence text is
+in misc/COPYING.glibc-LGPL-2.1.txt, the notices for the parts of glibc under
+other licences are in misc/COPYING.glibc-LICENSES.txt. The source code of glibc
+is available at https://sourceware.org/glibc/ and from the CachyOS package
 sources. libgcc is covered by the GNU General Public License with the GCC
 Runtime Library Exception, which permits this use. The complete source code and
 build files of RAMmler are published with it, so the binary can be relinked
