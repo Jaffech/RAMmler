@@ -3,6 +3,19 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.10.7  -  Licence notices for glibc and winpthreads
+--------------------------------------------------------------------------------
+  - Linux: the program header names the built-in GNU C Library with its
+    copyright and a reference to its licence. The LGPL requires this of
+    programs that display a copyright notice of their own.
+  - Windows: besides the licence text of the MinGW-w64 runtime, the .exe
+    now carries the one of winpthreads as well.
+  - The licence texts of all built-in libraries are in misc/ and attached
+    to the release. NOTICE names the correct licences for winpthreads
+    (MIT and BSD).
+  - Measurements are unchanged, the score stays at version 1.
+
+--------------------------------------------------------------------------------
 0.10.6  -  Second attempt at sorting the L3 pages
 --------------------------------------------------------------------------------
   - If the large pages cannot be matched to the L3's page colours, RAMmler
@@ -152,22 +165,9 @@
     same v prefix as the Git tags and GitHub Releases.
   - Makefile, READMEs (DE+EN) and CLAUDE.md switched to the new names;
     program and measurements are unchanged.
---------------------------------------------------------------------------------
-0.9.6  -  Mean in Summary x5
---------------------------------------------------------------------------------
-  - Summary x5 shows a sixth block "Mean of 5 runs" below the five runs:
-    the arithmetic mean of every cell over all runs, with the same
-    columns, level colors and notes as a single run. A single run varies
-    even on a quiet machine; the mean is the figure to quote.
-  - Cells a run did not measure (L1 without random, NT without read) do
-    not enter the mean as 0: it averages only the runs that have a
-    value, and a cell with no value in any run stays empty.
-  - The x5 CSV ends its table with the rows of the mean, `Mean` in the
-    `Run` column; the columns and the other rows are unchanged, `Macc/s`
-    is computed from the mean.
 
 --------------------------------------------------------------------------------
- Older versions (0.9.5 down to v1.0): see GitHub Releases,
+ Older versions (0.9.6 down to v1.0): see GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - every version since v1.0
  carries this changelog's full notes there.
 --------------------------------------------------------------------------------

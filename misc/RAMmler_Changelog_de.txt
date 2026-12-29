@@ -3,6 +3,19 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.10.7  -  Lizenzhinweise für glibc und winpthreads
+--------------------------------------------------------------------------------
+  - Linux: Der Programmkopf nennt die fest eingebaute GNU C Library mit
+    Copyright und Verweis auf ihre Lizenz. Die LGPL verlangt das von
+    Programmen, die selbst einen Copyright-Hinweis anzeigen.
+  - Windows: Die .exe trägt neben dem Lizenztext der MinGW-w64-Runtime
+    auch den von winpthreads in sich.
+  - Die Lizenztexte aller eingebauten Bibliotheken liegen in misc/ und
+    hängen am Release. NOTICE nennt für winpthreads die richtigen
+    Lizenzen (MIT und BSD).
+  - Die Messung ist unverändert, der Score bleibt Version 1.
+
+--------------------------------------------------------------------------------
 0.10.6  -  Zweiter Versuch für die L3-Seitensortierung
 --------------------------------------------------------------------------------
   - Scheitert die Zuordnung der großen Seiten zu den Seitenfarben des L3,
@@ -156,24 +169,9 @@
     einheitlichem v-Präfix wie die Git-Tags und GitHub Releases.
   - Makefile, READMEs (DE+EN) und CLAUDE.md auf die neuen Namen
     umgestellt; Programm und Messwerte bleiben unverändert.
---------------------------------------------------------------------------------
-0.9.6  -  Mittelwert in Summary x5
---------------------------------------------------------------------------------
-  - Summary x5 zeigt unter den fünf Läufen einen sechsten Block "Mean of
-    5 runs": das arithmetische Mittel jeder Zelle über alle Läufe, mit
-    denselben Spalten, Ebenenfarben und Notizen wie ein einzelner Lauf.
-    Ein einzelner Lauf schwankt auch auf ruhiger Maschine; der Mittelwert
-    ist die Zahl, die man weitergibt.
-  - Zellen, die ein Lauf nicht gemessen hat (L1 ohne Random, NT ohne
-    Read), gehen nicht als 0 in das Mittel ein: gemittelt wird nur über
-    die Läufe mit Messwert, ohne Messwert in allen Läufen bleibt die
-    Zelle leer.
-  - Die x5-CSV schließt die Tabelle mit den Zeilen des Mittelwerts ab,
-    `Mean` in der Spalte `Run`; Spalten und Reihenfolge der übrigen
-    Zeilen bleiben unverändert, `Macc/s` wird aus dem Mittel berechnet.
 
 --------------------------------------------------------------------------------
- Ältere Versionen (0.9.5 abwärts bis v1.0): siehe GitHub Releases,
+ Ältere Versionen (0.9.6 abwärts bis v1.0): siehe GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - dort trägt jede Version
  seit v1.0 die vollständigen Notes dieses Changelogs.
 --------------------------------------------------------------------------------

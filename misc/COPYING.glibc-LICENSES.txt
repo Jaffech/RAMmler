@@ -5,7 +5,7 @@ be included in the accompanying documentation and be distributed with
 binary distributions of the code, so be sure to include this file along
 with any binary distributions derived from the GNU C Library.
 
-^L
+
 All code incorporated from 4.4 BSD is distributed under the following
 license:
 
@@ -37,7 +37,7 @@ HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
 LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
 OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 SUCH DAMAGE.
-^L
+
 The DNS resolver code, taken from BIND 4.9.5, is copyrighted by UC
 Berkeley, by Digital Equipment Corporation and by Internet Software
 Consortium.  The DEC portions are under the following license:
@@ -59,7 +59,7 @@ INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING
 FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
 NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION
 WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
-^L
+
 The ISC portions are under the following license:
 
 Portions Copyright (c) 1996-1999 by Internet Software Consortium.
@@ -76,7 +76,7 @@ DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR
 PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS
 ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS
 SOFTWARE.
-^L
+
 The Sun RPC support (from rpcsrc-4.0) is covered by the following
 license:
 
@@ -109,7 +109,7 @@ met:
   NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-^L
+
 The following CMU license covers some of the support code for Mach,
 derived from Mach 3.0:
 
@@ -137,7 +137,7 @@ Carnegie Mellon requests users of this software to return to
 or Software.Distribution@CS.CMU.EDU any improvements or
 extensions that they make and grant Carnegie Mellon the rights to
 redistribute these changes.
-^L
+
 The file if_ppp.h is under the following CMU license:
 
  Redistribution and use in source and binary forms, with or without
@@ -164,7 +164,7 @@ The file if_ppp.h is under the following CMU license:
  IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
  OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
  IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-^L
+
 The files nss/getnameinfo.c and nss/getaddrinfo.c are copyright (C) by
 Craig Metz and are distributed under the following license:
 
@@ -202,7 +202,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
   If these license terms cause you a real problem, contact the author.  */
-^L
+
 The file sunrpc/des_impl.c is copyright Eric Young:
 
 Copyright (C) 1992 Eric Young
@@ -211,7 +211,7 @@ This file is distributed under the terms of the GNU Lesser General
 Public License, version 2.1 or later - see the file COPYING.LIB for details.
 If you did not receive a copy of the license with this program, please
 see <https://www.gnu.org/licenses/> to obtain a copy.
-^L
+
 The file inet/rcmd.c is under a UCB copyright and the following:
 
 Copyright (C) 1998 WIDE Project.
@@ -240,7 +240,7 @@ HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
 LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
 OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 SUCH DAMAGE.
-^L
+
 The file posix/runtests.c is copyright Tom Lord:
 
 Copyright 1995 by Tom Lord
@@ -262,7 +262,7 @@ CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF
 USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
 OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
-^L
+
 The posix/rxspencer tests are copyright Henry Spencer:
 
 Copyright 1992, 1993, 1994, 1997 Henry Spencer.  All rights reserved.
@@ -285,7 +285,7 @@ to the following restrictions:
    ever read sources, credits must appear in the documentation.
 
 4. This notice may not be removed or altered.
-^L
+
 The file posix/PCRE.tests is copyright University of Cambridge:
 
 Copyright (c) 1997-2003 University of Cambridge
@@ -326,7 +326,7 @@ restrictions:
   General Purpose Licence (GPL), or Lesser General Purpose Licence (LGPL),
   then the terms of that licence shall supersede any condition above with
   which it is incompatible.
-^L
+
 Files from Sun fdlibm are copyright Sun Microsystems, Inc.:
 
 Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
@@ -335,7 +335,7 @@ Developed at SunPro, a Sun Microsystems, Inc. business.
 Permission to use, copy, modify, and distribute this
 software is freely granted, provided that this notice
 is preserved.
-^L
+
 Various long double libm functions are copyright Stephen L. Moshier:
 
 Copyright 2001 by Stephen L. Moshier <moshier@na-net.ornl.gov>
@@ -353,7 +353,7 @@ Copyright 2001 by Stephen L. Moshier <moshier@na-net.ornl.gov>
  You should have received a copy of the GNU Lesser General Public
  License along with this library; if not, see
  <https://www.gnu.org/licenses/>.  */
-^L
+
 Copyright (c) 1995 IBM Corporation
 
 Permission is hereby granted, free of charge, to any person obtaining
@@ -374,7 +374,7 @@ IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
 CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
 TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-^L
+
 Various files in sysdeps/ieee754/flt-32, taken from the CORE-MATH project
 <https://core-math.gitlabpages.inria.fr/>, are distributed under the
 following license:

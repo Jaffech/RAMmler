@@ -65,7 +65,7 @@ ASSETS_DIR   := assets
 WIN_RC       := $(ASSETS_DIR)/RAMmler.rc
 WIN_ICO      := $(ASSETS_DIR)/RAMmler.ico
 WIN_MANIFEST := $(ASSETS_DIR)/RAMmler.manifest
-WIN_LICENSE  := misc/COPYING.MinGW-w64-runtime.txt
+WIN_LICENSE  := misc/COPYING.MinGW-w64-runtime.txt misc/COPYING.winpthreads.txt
 WIN_RES      := RAMmler_res.o
 
 # Linux-Verteilbinary: voll statisch, keine Laufzeitabhaengigkeit, ein

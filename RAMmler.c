@@ -1,5 +1,5 @@
 /*
- * RAMmler 0.10.6 - RAM Bandwidth & Latency Benchmark
+ * RAMmler 0.10.7 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy across all test sizes
  *
  * Copyright 2026 Jaffech
@@ -54,7 +54,7 @@
  * as a literal in three places (header, CSV); a version bump that
  * misses one spot would otherwise only surface later, when comparing
  * two runs, not at build time. */
-#define RAMMLER_VERSION "0.10.6"
+#define RAMMLER_VERSION "0.10.7"
 #define BENCH_SEC_DEFAULT  1.5
 static double BENCH_SEC = 1.5;
 #define KB              (1024ULL)
@@ -4676,11 +4676,18 @@ static void fmt_size_precise(char *out, size_t sz) {
     sprintf(out, "%.1f GiB", (double)sz / (double)GB);
 }
 
+/* The Linux binary contains glibc. LGPL 2.1, section 6: a program that
+ * displays copyright notices has to show the library's among them, with
+ * a reference to the copy of the licence. */
 static void print_header(void) {
     sep(1, 80);
     printf(BOLD CYAN
         "  RAMmler " RAMMLER_VERSION RESET "  -  RAM Bandwidth & Latency Benchmark\n"
         GRAY "  Copyright © 2026 Jaffech\n" RESET
+#ifdef __GLIBC__
+        GRAY "  Uses the GNU C Library, Copyright © 2026 Free Software Foundation, Inc.\n"
+             "  (LGPL 2.1 or later, see COPYING.glibc-LGPL-2.1.txt)\n" RESET
+#endif
         GRAY "  Sequential & Random  |  Read / Write / Copy  |  16 KiB --> 2 GiB\n" RESET);
     sep(1, 80);
 }
