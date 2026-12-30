@@ -163,8 +163,8 @@
     RAMmler_v<version>.exe (Windows), the unstripped intermediate
     RAMmler_v<version>_unstripped.exe - no architecture suffix, with the
     same v prefix as the Git tags and GitHub Releases.
-  - Makefile, READMEs (DE+EN) and CLAUDE.md switched to the new names;
-    program and measurements are unchanged.
+  - Makefile and READMEs (DE+EN) switched to the new names; program and
+    measurements are unchanged.
 
 --------------------------------------------------------------------------------
  Older versions (0.9.6 down to v1.0): see GitHub Releases,

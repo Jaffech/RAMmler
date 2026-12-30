@@ -42,6 +42,10 @@ RAMmler_v<version>_linux    (Linux: chmod +x, dann in einem Terminal starten,
                              z.B. Rechtsklick -> "In Konsole öffnen")
 ```
 
+Einzige CPU-Voraussetzung ist **AVX2**: jedes AMD Zen (Ryzen 1000 und
+neuer) und Intel Core ab Haswell (2013); vielen Pentium- und
+Celeron-Modellen fehlt es.
+
 Das Linux-Binary ist voll statisch und hat keine Abhängigkeiten. Die
 Binaries sind nicht signiert: Beim ersten Start warnt Windows SmartScreen
 womöglich ("Weitere Informationen" -> "Trotzdem ausführen"), und

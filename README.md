@@ -43,6 +43,10 @@ RAMmler_v<version>_linux    (Linux: chmod +x, then run it in a terminal,
                              e.g. right-click -> "Open in Console")
 ```
 
+The only CPU requirement is **AVX2**: every AMD Zen (Ryzen 1000 and
+newer) and Intel Core since Haswell (2013); many Pentium and Celeron
+models lack it.
+
 The Linux binary is fully static and has no dependencies. The binaries
 are not code-signed: on first start Windows SmartScreen may warn ("More
 info" -> "Run anyway"), and Defender's machine-learning heuristic now and

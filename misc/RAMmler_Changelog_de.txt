@@ -167,8 +167,8 @@
     RAMmler_v<Version>.exe (Windows), die ungestrippte Zwischenstufe
     RAMmler_v<Version>_unstripped.exe - ohne Architektur-Suffix, mit
     einheitlichem v-Präfix wie die Git-Tags und GitHub Releases.
-  - Makefile, READMEs (DE+EN) und CLAUDE.md auf die neuen Namen
-    umgestellt; Programm und Messwerte bleiben unverändert.
+  - Makefile und READMEs (DE+EN) auf die neuen Namen umgestellt;
+    Programm und Messwerte bleiben unverändert.
 
 --------------------------------------------------------------------------------
  Ältere Versionen (0.9.6 abwärts bis v1.0): siehe GitHub Releases,

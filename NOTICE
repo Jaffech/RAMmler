@@ -27,6 +27,12 @@ build files of RAMmler are published with it, so the binary can be relinked
 against a modified glibc with "make static" (static libraries from
 toolchain/x86-64-v3/), as the LGPL requires.
 
+The git history still contains older binaries that are no longer offered as
+releases. The notices above for the MinGW-w64 runtime, glibc (version 2.44) and
+libgcc apply to them as well, including the Linux binaries before 0.10.7, which
+do not yet show the glibc notice in their program header. They can be relinked
+with "make static" from the source of the same commit.
+
 The Windows executable additionally embeds an application icon
 (assets/RAMmler.ico) and a side-by-side manifest (assets/RAMmler.manifest),
 both original to this project and covered by the same license.
