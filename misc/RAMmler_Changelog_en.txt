@@ -3,6 +3,20 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.10.9  -  Smaller buffers for the Benchmark
+--------------------------------------------------------------------------------
+  - Benchmark, Summary Test and Summary x5 allocate only as much memory as
+    their measurement points cover, instead of twice the full size limit.
+    With 18 MiB of L3 that is twice 288 MiB instead of twice 2 GiB.
+  - Windows grants large pages only from contiguous free memory. It is
+    more likely to suffice for smaller buffers; without large pages the
+    score is "unofficial".
+  - CPUs whose L3 has page colours (X3D) keep the full size, because the
+    L3 pages are picked from the whole buffer there.
+  - Measurement points and kernels are unchanged, the score stays at
+    version 1.
+
+--------------------------------------------------------------------------------
 0.10.8  -  Version details in the Windows file
 --------------------------------------------------------------------------------
   - Windows: the .exe carries file description, file version, product
@@ -155,17 +169,7 @@
     New program icon.
 
 --------------------------------------------------------------------------------
-0.9.8  -  Revised program icon
---------------------------------------------------------------------------------
-  - New, more restrained program icon: the .exe carries a multi-size
-    icon (16 to 512 px), the logo in the README and the desktop entry
-    (make install) is the same artwork at 512 px.
-  - Asset file names are unchanged, so the resource file, Makefile and
-    READMEs keep pointing at them; program and measurements are
-    unchanged.
-
---------------------------------------------------------------------------------
- Older versions (0.9.7 down to v1.0): see GitHub Releases,
+ Older versions (0.9.8 down to v1.0): see GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - every version since v1.0
  carries this changelog's full notes there.
 --------------------------------------------------------------------------------

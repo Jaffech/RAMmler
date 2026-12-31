@@ -3,6 +3,19 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.10.9  -  Kleinere Puffer für den Benchmark
+--------------------------------------------------------------------------------
+  - Benchmark, Summary Test und Summary x5 holen nur so viel Speicher, wie
+    ihre Messpunkte belegen, statt zweimal der vollen Größengrenze. Bei
+    18 MiB L3 sind das zweimal 288 MiB statt zweimal 2 GiB.
+  - Windows vergibt große Seiten nur aus zusammenhängend freiem Speicher.
+    Für kleinere Puffer reicht er eher; ohne große Seiten ist der Score
+    "unofficial".
+  - Auf CPUs mit L3-Seitenfarben (X3D) bleibt die volle Größe, weil die
+    L3-Seiten dort aus dem ganzen Puffer ausgewählt werden.
+  - Messpunkte und Kernel sind unverändert, der Score bleibt Version 1.
+
+--------------------------------------------------------------------------------
 0.10.8  -  Versionsangaben in der Windows-Datei
 --------------------------------------------------------------------------------
   - Windows: Die .exe trägt Dateibeschreibung, Dateiversion, Produktname,
@@ -159,17 +172,7 @@
     Programm-Icon.
 
 --------------------------------------------------------------------------------
-0.9.8  -  Überarbeitetes Programm-Icon
---------------------------------------------------------------------------------
-  - Neues, dezenteres Programm-Icon: die .exe trägt ein Multi-Size-Icon
-    (16 bis 512 px), das Logo in README und Desktop-Eintrag (make
-    install) ist dasselbe Motiv mit 512 px.
-  - Dateinamen der Assets unverändert, Resource-Datei, Makefile und
-    READMEs zeigen weiter darauf; Programm und Messwerte bleiben
-    unverändert.
-
---------------------------------------------------------------------------------
- Ältere Versionen (0.9.7 abwärts bis v1.0): siehe GitHub Releases,
+ Ältere Versionen (0.9.8 abwärts bis v1.0): siehe GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - dort trägt jede Version
  seit v1.0 die vollständigen Notes dieses Changelogs.
 --------------------------------------------------------------------------------

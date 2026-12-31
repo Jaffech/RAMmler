@@ -1,5 +1,5 @@
 /*
- * RAMmler 0.10.8 - RAM Bandwidth & Latency Benchmark
+ * RAMmler 0.10.9 - RAM Bandwidth & Latency Benchmark
  * Sequential + Random x Read / Write / Copy across all test sizes
  *
  * Copyright 2026 Jaffech
@@ -54,7 +54,7 @@
  * as a literal in three places (header, CSV); a version bump that
  * misses one spot would otherwise only surface later, when comparing
  * two runs, not at build time. */
-#define RAMMLER_VERSION "0.10.8"
+#define RAMMLER_VERSION "0.10.9"
 #define BENCH_SEC_DEFAULT  1.5
 static double BENCH_SEC = 1.5;
 #define KB              (1024ULL)
@@ -4289,6 +4289,42 @@ static void l3_places_build(L3Places *pl, const WorkPlan *rw, const WorkPlan *cp
     }
 }
 
+/* Size of buf_a (and of buf_b before its COPY_DST_SHIFT) for the test
+ * sets that measure nothing but the summary: Benchmark, Summary Test
+ * and Summary x5. They need what the summary's plans cover, not the
+ * whole size limit - 288 MiB instead of 2 GiB with 18 MiB of L3.
+ * Windows only grants large pages from contiguous free memory: two
+ * buffers of 2 GiB can fail where two small ones still fit, and a
+ * Benchmark on 4 KiB pages has no official score.
+ *
+ * The plans are the ones of the measurement loop in run_test(), taken
+ * at the same limit, and the L3 sets get the room l3_places_build()
+ * asks for: every point keeps its size, its offsets and its number of
+ * placements. Where an L3 has page colours the limit stays - the sets
+ * are picked from the pages of the whole buffer there, and a smaller
+ * one would narrow that choice. */
+static size_t sum_buf_bytes(const CacheInfo *cache, const Topology *topo,
+                            int threads, size_t max_size,
+                            size_t dram_target, int dram_valid) {
+    for (int d = 0; d < topo->n_domains; d++)
+        if (col_k_of(topo, d) > 0) return max_size;
+
+    int base_t = (threads > 1) ? threads : 1;
+    size_t need = dram_valid ? dram_target : 0;
+    WorkPlan p;
+    plan_private(&p, level_target(cache->l1), base_t, topo, max_size);
+    if (p.total > need) need = p.total;
+    plan_private(&p, level_target(cache->l2), base_t, topo, max_size);
+    if (p.total > need) need = p.total;
+    for (int copy = 0; copy < 2; copy++) {
+        if (!plan_l3(&p, cache, topo, base_t, max_size, copy)) continue;
+        size_t sets = (p.total + COL_PAGE - 1) / COL_PAGE * COL_PAGE * L3_PLACEMENTS;
+        if (sets > need) need = sets;
+    }
+    need = (need + COL_PAGE - 1) / COL_PAGE * COL_PAGE;
+    return (need > 0 && need < max_size) ? need : max_size;
+}
+
 /* Ends the run's sort; g_col_rep keeps what it did. */
 static void col_end(void) {
     free(g_col.col); free(g_col.ring);
@@ -7370,7 +7406,12 @@ static int run_test(TestSet set, const CacheInfo *cache, const CacheInfo *lat_ca
      * needed; the 2x buffer size otherwise reserved here (default: 2x
      * 2 GiB) would go completely unused and would needlessly restrict
      * that mode on RAM-constrained systems. free(NULL) is harmless, so
-     * no special case is needed at the end. */
+     * no special case is needed at the end. The sweep table needs the
+     * whole size limit, the summary alone mostly far less
+     * (sum_buf_bytes()). */
+    size_t buf_size = run_sweep ? max_size
+                    : sum_buf_bytes(cache, topo, threads, max_size,
+                                    dram_target, dram_valid);
     /* buf_b is the copy destination: allocated COPY_DST_SHIFT larger
      * and placed by copy_dst_place(), buf_b_base is what gets freed. */
     char *buf_a = NULL, *buf_b = NULL, *buf_b_base = NULL;
@@ -7381,22 +7422,22 @@ static int run_test(TestSet set, const CacheInfo *cache, const CacheInfo *lat_ca
     g_l3_fill   = l3_fill_pct(topo);
     g_l3_places = 0;
     if (run_seq || run_rnd) {
-        buf_a      = (char *)mem_alloc(max_size);
-        buf_b_base = (char *)mem_alloc(max_size + COPY_DST_SHIFT);
+        buf_a      = (char *)mem_alloc(buf_size);
+        buf_b_base = (char *)mem_alloc(buf_size + COPY_DST_SHIFT);
         if (!buf_a || !buf_b_base) {
             fprintf(stderr,"Allocation failed (%zu MiB).\n"
-                    "Use a smaller limit: ./RAMmler <MiB>\n", max_mb);
-            mem_free(buf_a, max_size);
-            mem_free(buf_b_base, max_size + COPY_DST_SHIFT);
+                    "Use a smaller limit: ./RAMmler <MiB>\n", (size_t)(buf_size / MB));
+            mem_free(buf_a, buf_size);
+            mem_free(buf_b_base, buf_size + COPY_DST_SHIFT);
             lat_block_free();
             return 1;
         }
         buf_b = copy_dst_place(buf_a, buf_b_base);
-        memset(buf_a, 0xAA, max_size);
-        memset(buf_b, 0x55, max_size);
+        memset(buf_a, 0xAA, buf_size);
+        memset(buf_b, 0x55, buf_size);
         /* Only after filling: under Linux the kernel decides whether a
          * region gets large pages when it's actually faulted in. */
-        page_mode_verify(2 * max_size);
+        page_mode_verify(2 * buf_size);
     } else {
         /* Latency-Only mode: the latency block is the only buffer, so
          * the Pages line of the system block describes it. Never call
@@ -7423,8 +7464,8 @@ static int run_test(TestSet set, const CacheInfo *cache, const CacheInfo *lat_ca
         int ml = (g_lat.buf && g_lat.mode == PAGE_LARGE)
                ? col_map_add(g_lat.buf, g_lat.bytes) : -1;
         if (buf_a && g_page_mode == PAGE_LARGE) {
-            col_ma  = col_map_add(buf_a, max_size);
-            col_mb  = col_map_add(buf_b_base, max_size + COPY_DST_SHIFT);
+            col_ma  = col_map_add(buf_a, buf_size);
+            col_mb  = col_map_add(buf_b_base, buf_size + COPY_DST_SHIFT);
             col_bsh = (int)((size_t)(buf_b - buf_b_base) / COL_PAGE);
         }
         printf(GRAY "  Sorting large pages by L3 colour...    " RESET "\r");
@@ -7442,7 +7483,7 @@ static int run_test(TestSet set, const CacheInfo *cache, const CacheInfo *lat_ca
         WorkPlan pa, pc;
         if (plan_l3(&pa, cache, topo, base_t, max_size, 0)) {
             if (!plan_l3(&pc, cache, topo, base_t, max_size, 1)) pc.n = 0;
-            l3_places_build(&l3pl, &pa, &pc, topo, max_size, col_ma, col_mb, col_bsh);
+            l3_places_build(&l3pl, &pa, &pc, topo, buf_size, col_ma, col_mb, col_bsh);
             g_l3_places = l3pl.n;
         }
     }
@@ -7878,7 +7919,7 @@ static int run_test(TestSet set, const CacheInfo *cache, const CacheInfo *lat_ca
     sep(1, 80);
 
     col_end();
-    mem_free(buf_a, max_size); mem_free(buf_b_base, max_size + COPY_DST_SHIFT);
+    mem_free(buf_a, buf_size); mem_free(buf_b_base, buf_size + COPY_DST_SHIFT);
     lat_block_free();
     return 0;
 }

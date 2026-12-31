@@ -329,8 +329,11 @@ Bedingungen selbst:
   nach einmaligem Ab- und Anmelden; Läufe mit `-y` fragen nie und ändern
   nichts. Ohne das Recht fällt das Tool automatisch auf gewöhnliche
   4-KiB-Seiten zurück (siehe Bekannte Einschränkungen).
-- Ausreichend freier RAM für den gewünschten Puffer (Default 2048 MiB,
-  über das Größenargument reduzierbar).
+- Ausreichend freier RAM für zwei Bandbreitenpuffer von je der
+  Größengrenze (Default 2048 MiB, über das Größenargument reduzierbar).
+  Benchmark, Summary Test und Summary x5 holen nur, was ihre Messpunkte
+  belegen, meist das 16-Fache des gesamten L3 je Puffer; CPUs mit
+  L3-Seitenfarben (X3D) behalten die volle Größe.
 
 ## Ausgabe-Beispiel (Kurzform)
 

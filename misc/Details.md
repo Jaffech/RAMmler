@@ -305,8 +305,11 @@ conditions, so the tool measures and reports the conditions themselves:
   takes effect after signing out and back in once; runs with `-y` never
   ask and change nothing. Without it, the tool falls back to ordinary
   4 KiB pages automatically (see Known Limitations).
-- Enough free RAM for the desired buffer (default 2048 MiB, reducible via
-  the size argument).
+- Enough free RAM for two bandwidth buffers of the size limit each
+  (default 2048 MiB, reducible via the size argument). Benchmark, Summary
+  Test and Summary x5 only allocate what their measurement points cover,
+  usually 16x the total L3 per buffer; CPUs whose L3 has page colors
+  (X3D) keep the full limit.
 
 ## Sample Output (Short Form)
 
