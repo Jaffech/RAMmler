@@ -67,6 +67,13 @@ WIN_ICO      := $(ASSETS_DIR)/RAMmler.ico
 WIN_MANIFEST := $(ASSETS_DIR)/RAMmler.manifest
 WIN_LICENSE  := misc/COPYING.MinGW-w64-runtime.txt misc/COPYING.winpthreads.txt
 WIN_RES      := RAMmler_res.o
+# Fuer die Versionsangaben in den Dateieigenschaften (VERSIONINFO in
+# RAMmler.rc). Windows verlangt dort zusaetzlich vier Zahlen: aus
+# "0.10.7" wird 0,10,7,0, ein Suffix wie "-pre" faellt dabei weg.
+comma        := ,
+WIN_VER_NUM  := $(subst .,$(comma),$(firstword $(subst -, ,$(VERSION)))),0
+WIN_RCDEFS   := -DRAMMLER_VER=$(VERSION) -DRAMMLER_VER_NUM=$(WIN_VER_NUM) \
+                -DRAMMLER_EXE=$(WIN_TARGET)
 
 # Linux-Verteilbinary: voll statisch, keine Laufzeitabhaengigkeit, ein
 # einziges File - das Gegenstueck zur im Repo liegenden .exe. Name traegt
@@ -263,8 +270,8 @@ verify: $(TARGET)
 	  && x86_64-w64-mingw32-objdump -d --no-show-raw-insn $(WIN_FULL) | awk "$$SEQ512_AWK"; \
 	fi
 
-$(WIN_RES): $(WIN_RC) $(WIN_ICO) $(WIN_MANIFEST) $(WIN_LICENSE)
-	$(WIN_WINDRES) $(WIN_RC) -O coff -o $(WIN_RES)
+$(WIN_RES): $(WIN_RC) $(WIN_ICO) $(WIN_MANIFEST) $(WIN_LICENSE) $(SRC)
+	$(WIN_WINDRES) $(WIN_RCDEFS) $(WIN_RC) -O coff -o $(WIN_RES)
 
 windows: $(SRC) $(WIN_RES)
 	$(WIN_CC) $(WIN_CFLAGS) -o $(WIN_FULL) $(SRC) $(WIN_RES) $(WIN_LDLIBS)

@@ -3,6 +3,17 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.10.8  -  Versionsangaben in der Windows-Datei
+--------------------------------------------------------------------------------
+  - Windows: Die .exe trägt Dateibeschreibung, Dateiversion, Produktname,
+    Produktversion und Copyright in sich. Der Reiter "Details" in den
+    Dateieigenschaften nennt damit Programm und Version, auch wenn die
+    Datei umbenannt wurde.
+  - Die Angaben entstehen beim Bauen aus derselben Versionsnummer wie der
+    Dateiname, beide passen also immer zusammen.
+  - Die Messung ist unverändert, der Score bleibt Version 1.
+
+--------------------------------------------------------------------------------
 0.10.7  -  Lizenzhinweise für glibc und winpthreads
 --------------------------------------------------------------------------------
   - Linux: Der Programmkopf nennt die fest eingebaute GNU C Library mit
@@ -158,20 +169,7 @@
     unverändert.
 
 --------------------------------------------------------------------------------
-0.9.7  -  Neue Icons, Binaries als RAMmler_v<Version>
---------------------------------------------------------------------------------
-  - Neues Programm-Icon: die .exe trägt ein Multi-Size-Icon (16 bis 512
-    px) statt des bisherigen, das Logo in README und Desktop-Eintrag
-    (make install) ist das neue Motiv mit 512 px.
-  - Die Binaries heißen jetzt RAMmler_v<Version> (Linux) und
-    RAMmler_v<Version>.exe (Windows), die ungestrippte Zwischenstufe
-    RAMmler_v<Version>_unstripped.exe - ohne Architektur-Suffix, mit
-    einheitlichem v-Präfix wie die Git-Tags und GitHub Releases.
-  - Makefile und READMEs (DE+EN) auf die neuen Namen umgestellt;
-    Programm und Messwerte bleiben unverändert.
-
---------------------------------------------------------------------------------
- Ältere Versionen (0.9.6 abwärts bis v1.0): siehe GitHub Releases,
+ Ältere Versionen (0.9.7 abwärts bis v1.0): siehe GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - dort trägt jede Version
  seit v1.0 die vollständigen Notes dieses Changelogs.
 --------------------------------------------------------------------------------

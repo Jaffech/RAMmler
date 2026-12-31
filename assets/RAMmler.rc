@@ -13,7 +13,46 @@
 // (BSD, MIT) verlangen, die Hinweise jeder
 // weitergegebenen .exe beizulegen - so reisen sie mit der Datei selbst,
 // auch wenn sie ohne das Repo weitergegeben wird.
+// Der VERSIONINFO-Block füllt die Seite "Details" in den
+// Dateieigenschaften. Die Version steht hier nicht, das Makefile
+// übergibt sie aus der Kopfzeile von RAMmler.c:
+//   RAMMLER_VER      0.10.7 (als Text angezeigt)
+//   RAMMLER_VER_NUM  0,10,7,0 (Windows verlangt vier Zahlen)
+//   RAMMLER_EXE      RAMmler_v0.10.7.exe
+#pragma code_page(65001)
+#define STR_(x) #x
+#define STR(x)  STR_(x)
+
 IDI_ICON1 ICON "RAMmler.ico"
 1 24 "RAMmler.manifest"
 MINGW_LICENSE RCDATA "../misc/COPYING.MinGW-w64-runtime.txt"
 WINPTHREADS_LICENSE RCDATA "../misc/COPYING.winpthreads.txt"
+
+1 VERSIONINFO
+FILEVERSION    RAMMLER_VER_NUM
+PRODUCTVERSION RAMMLER_VER_NUM
+FILEFLAGSMASK  0x3f
+FILEFLAGS      0x0
+FILEOS         0x40004   // VOS_NT_WINDOWS32
+FILETYPE       0x1       // VFT_APP
+FILESUBTYPE    0x0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"     // Englisch (USA), Unicode
+    BEGIN
+      VALUE "CompanyName",      "Jaffech"
+      VALUE "FileDescription",  "RAMmler - RAM Bandwidth & Latency Benchmark"
+      VALUE "FileVersion",      STR(RAMMLER_VER)
+      VALUE "InternalName",     "RAMmler"
+      VALUE "LegalCopyright",   "Copyright © 2026 Jaffech"
+      VALUE "OriginalFilename", STR(RAMMLER_EXE)
+      VALUE "ProductName",      "RAMmler"
+      VALUE "ProductVersion",   STR(RAMMLER_VER)
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

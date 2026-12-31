@@ -3,6 +3,17 @@
 ================================================================================
 
 --------------------------------------------------------------------------------
+0.10.8  -  Version details in the Windows file
+--------------------------------------------------------------------------------
+  - Windows: the .exe carries file description, file version, product
+    name, product version and copyright. The "Details" tab of the file
+    properties thus names program and version, even if the file has been
+    renamed.
+  - The details are generated at build time from the same version number
+    as the file name, so the two always match.
+  - Measurements are unchanged, the score stays at version 1.
+
+--------------------------------------------------------------------------------
 0.10.7  -  Licence notices for glibc and winpthreads
 --------------------------------------------------------------------------------
   - Linux: the program header names the built-in GNU C Library with its
@@ -154,20 +165,7 @@
     unchanged.
 
 --------------------------------------------------------------------------------
-0.9.7  -  New icons, binaries named RAMmler_v<version>
---------------------------------------------------------------------------------
-  - New program icon: the .exe carries a multi-size icon (16 to 512 px)
-    instead of the previous one; the logo in the README and the desktop
-    entry (make install) is the new 512 px artwork.
-  - Binaries are now named RAMmler_v<version> (Linux) and
-    RAMmler_v<version>.exe (Windows), the unstripped intermediate
-    RAMmler_v<version>_unstripped.exe - no architecture suffix, with the
-    same v prefix as the Git tags and GitHub Releases.
-  - Makefile and READMEs (DE+EN) switched to the new names; program and
-    measurements are unchanged.
-
---------------------------------------------------------------------------------
- Older versions (0.9.6 down to v1.0): see GitHub Releases,
+ Older versions (0.9.7 down to v1.0): see GitHub Releases,
  https://github.com/Jaffech/RAMmler/releases - every version since v1.0
  carries this changelog's full notes there.
 --------------------------------------------------------------------------------
